@@ -218,6 +218,27 @@ async function publishedFixture(
   });
 }
 const inventory = json(join(root, "docs/examples/contracts.json"));
+
+test("agent bootstrap guide defines isolated, fail-closed consumer setup", () => {
+  const guide = read(join(root, "docs/agent-bootstrap.md"));
+  for (const phrase of [
+    "clean consumer directory",
+    "empty user configuration",
+    "--install-dir",
+    "--version",
+    "SHA-256",
+    "explicit session PATH",
+    "Do not disable",
+    "Required hooks",
+  ]) {
+    assert.ok(guide.includes(phrase), `bootstrap guide must cover ${phrase}`);
+  }
+  assert.match(guide, /network.*credentials.*filesystem/is);
+  const posix = guide.match(/```sh\n([\s\S]*?)\n```/);
+  assert.ok(posix, "bootstrap guide must contain a POSIX recipe");
+  const syntax = spawnSync("sh", ["-n"], { input: posix[1], encoding: "utf8" });
+  assert.equal(syntax.status, 0, syntax.stderr);
+});
 const upgradeCapability = inventory.capabilities.find(c => c.id === "self-upgrade");
 const reviewedTags: string[] = upgradeCapability.expected_releases;
 const knownTags: string[] = [...new Set<string>(inventory.examples.flatMap(example =>
