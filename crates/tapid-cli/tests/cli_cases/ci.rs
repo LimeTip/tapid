@@ -588,6 +588,8 @@ fn ci_installs_mixed_verified_cached_and_downloaded_trees() {
     project
         .write("tapid.lock", lock.to_string().as_bytes())
         .unwrap();
+    let manifest_before_ci = fs::read(dir.join("package.json")).unwrap();
+    let lock_before_ci = fs::read(dir.join("tapid.lock")).unwrap();
     fs::remove_dir_all(store.join("trees").join(&digests[1])).unwrap();
 
     let output = run(
@@ -601,6 +603,11 @@ fn ci_installs_mixed_verified_cached_and_downloaded_trees() {
         ],
     );
     assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read(dir.join("package.json")).unwrap(),
+        manifest_before_ci
+    );
+    assert_eq!(fs::read(dir.join("tapid.lock")).unwrap(), lock_before_ci);
     assert!(dir.join("node_modules/h3/package.json").is_file());
     assert!(
         dir.join("node_modules/@actual/scoped/package.json")
