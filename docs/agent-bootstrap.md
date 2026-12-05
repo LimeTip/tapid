@@ -10,7 +10,7 @@ Run from the intended task workspace. Choose a version only after checking that 
 set -eu
 # Avoid inheriting release endpoint overrides from a developer or agent image.
 unset TAPID_RELEASE_RECORD_URL TAPID_RELEASE_BASE_URL TAPID_RELEASE_DISCOVERY_URL TAPID_REPO
-TASK_ROOT="$PWD/.tapid-agent-task"
+TASK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tapid-agent-task.XXXXXX")"
 mkdir -p "$TASK_ROOT/home" "$TASK_ROOT/work"
 export HOME="$TASK_ROOT/home"
 cd "$TASK_ROOT/work"
@@ -27,6 +27,7 @@ export PATH="$TAPID_BIN:$PATH"
 ACTUAL_VERSION="$(tapid --version)"
 EXPECTED_VERSION="tapid ${TAPID_VERSION#v}"
 [ "$ACTUAL_VERSION" = "$EXPECTED_VERSION" ] || { printf 'version mismatch: expected %s, got %s\n' "$EXPECTED_VERSION" "$ACTUAL_VERSION" >&2; exit 1; }
+printf '%s\n' "$ACTUAL_VERSION"
 shasum -a 256 "$TAPID_BIN/tapid" 2>/dev/null || sha256sum "$TAPID_BIN/tapid"
 mkdir -p agent-project
 cd agent-project
@@ -39,7 +40,7 @@ independent binaries; a shared verified store is a separate, deliberate choice.
 
 ## Windows PowerShell
 
-Use a new task-owned directory and keep PATH changes in the current process:
+Use a new task-owned directory and keep PATH changes in the current process. The hosted installer changes persistent User PATH only when `-ConfigurePath` is supplied; this recipe omits that switch, so its `$env:Path` assignment is process-local. Without `-ConfigurePath`, the installer leaves stored and process PATH unchanged.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -55,8 +56,10 @@ Invoke-WebRequest -Uri 'https://tapid.dev/install.ps1' -OutFile $installer
 & $installer -Version $version -InstallDir $installDir
 $env:Path = "$installDir;$env:Path"
 $actualVersion = (& (Join-Path $installDir 'tapid.exe') --version).Trim()
+if ($LASTEXITCODE -ne 0) { throw "tapid --version failed with exit code $LASTEXITCODE" }
 $expectedVersion = "tapid $($version.TrimStart('v'))"
 if ($actualVersion -ne $expectedVersion) { throw "version mismatch: expected $expectedVersion, got $actualVersion" }
+$actualVersion
 Get-FileHash -Algorithm SHA256 (Join-Path $installDir 'tapid.exe')
 New-Item -ItemType Directory -Force -Path 'agent-project' | Out-Null
 Set-Location 'agent-project'

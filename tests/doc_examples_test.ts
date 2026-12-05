@@ -233,6 +233,13 @@ test("agent bootstrap guide defines isolated, fail-closed consumer setup", () =>
     "TAPID_RELEASE_RECORD_URL",
     "unique install directory per task",
     "stops on a version mismatch",
+    "TASK_ROOT=\"$(mktemp -d",
+    "printf '%s\\n' \"$ACTUAL_VERSION\"",
+    "$env:Path =",
+    "Without `-ConfigurePath`",
+    "if ($LASTEXITCODE -ne 0)",
+    "$actualVersion",
+    "new task-owned directory",
   ]) {
     assert.ok(guide.includes(phrase), `bootstrap guide must cover ${phrase}`);
   }
@@ -241,6 +248,15 @@ test("agent bootstrap guide defines isolated, fail-closed consumer setup", () =>
   assert.ok(posix, "bootstrap guide must contain a POSIX recipe");
   const syntax = spawnSync("sh", ["-n"], { input: posix[1], encoding: "utf8" });
   assert.equal(syntax.status, 0, syntax.stderr);
+  const powershell = guide.match(/```powershell\n([\s\S]*?)\n```/);
+  assert.ok(powershell, "bootstrap guide must contain a PowerShell recipe");
+  const versionExitCheck = powershell[1].indexOf("if ($LASTEXITCODE -ne 0)");
+  const versionMatch = powershell[1].indexOf("if ($actualVersion -ne $expectedVersion)");
+  const digest = powershell[1].indexOf("Get-FileHash");
+  const init = powershell[1].indexOf(" init");
+  assert.ok(versionExitCheck >= 0 && versionExitCheck < versionMatch);
+  assert.ok(versionMatch < digest && digest < init);
+  assert.match(powershell[1], /\$actualVersion\nGet-FileHash/);
 });
 const upgradeCapability = inventory.capabilities.find(c => c.id === "self-upgrade");
 const reviewedTags: string[] = upgradeCapability.expected_releases;
