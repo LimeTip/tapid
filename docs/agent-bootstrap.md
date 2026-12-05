@@ -1,6 +1,6 @@
 # Agent bootstrap recipes
 
-These recipes prepare a disposable consumer for an agent task. For the clean-consumer check, start with a clean consumer directory and an empty user configuration; do not rely on a maintainer's PATH or warmed cache. They use the published **v0.0.13** interface; they do not claim that unreleased source or later releases have the same behavior. The installer verifies the release record and archive before installing. The commands below also record the installed binary's SHA-256 so the handoff can identify the exact executable.
+These recipes prepare a disposable consumer for an agent task. For the clean-consumer check, start with a clean consumer directory and an empty user configuration; do not rely on a maintainer's PATH or warmed cache. They use the published **v0.0.13** interface; they do not claim that unreleased source or later releases have the same behavior. The installer verifies the release record and archive before installing when using the default release endpoints. If release override variables are set, inspect their targets and trust model first; a digest obtained from an untrusted mirror does not establish publisher intent. The commands below also record the installed binary's SHA-256 so the handoff can identify the exact executable.
 
 ## POSIX: clean project and explicit session PATH
 
@@ -8,27 +8,33 @@ Run from the intended task workspace. Choose a version only after checking that 
 
 ```sh
 set -eu
+# Avoid inheriting release endpoint overrides from a developer or agent image.
+unset TAPID_RELEASE_RECORD_URL TAPID_RELEASE_BASE_URL TAPID_RELEASE_DISCOVERY_URL TAPID_REPO
 TASK_ROOT="$PWD/.tapid-agent-task"
 mkdir -p "$TASK_ROOT/home" "$TASK_ROOT/work"
 export HOME="$TASK_ROOT/home"
 cd "$TASK_ROOT/work"
 TAPID_VERSION=v0.0.13
-TAPID_HOME="$HOME/.local/share/tapid/$TAPID_VERSION"
+# Use a unique install directory per task; do not share staged files or binaries
+# between concurrently running tasks.
+TASK_ID="$$"
+TAPID_HOME="$HOME/.local/share/tapid/$TAPID_VERSION/$TASK_ID"
 TAPID_BIN="$TAPID_HOME/bin"
 mkdir -p "$TAPID_BIN"
 curl -fsSL https://tapid.dev/install.sh -o "$TAPID_HOME/install.sh"
 sh "$TAPID_HOME/install.sh" --version "$TAPID_VERSION" --install-dir "$TAPID_BIN"
 export PATH="$TAPID_BIN:$PATH"
-tapid --version
+ACTUAL_VERSION="$(tapid --version)"
+EXPECTED_VERSION="tapid ${TAPID_VERSION#v}"
+[ "$ACTUAL_VERSION" = "$EXPECTED_VERSION" ] || { printf 'version mismatch: expected %s, got %s\n' "$EXPECTED_VERSION" "$ACTUAL_VERSION" >&2; exit 1; }
 shasum -a 256 "$TAPID_BIN/tapid" 2>/dev/null || sha256sum "$TAPID_BIN/tapid"
 mkdir -p agent-project
 cd agent-project
 tapid init
 ```
 
-Compare the printed version with the approved release record. The installer verifies the release archive's digest before installation; the printed binary SHA-256 is a separate handoff identifier and is not the archive digest. A recorded digest identifies bytes; by itself it does not establish publisher intent or safety.
-Keep the PATH change in this task's shell/session. Do not edit startup files for
-ephemeral workers. Use a unique install directory when parallel tasks need
+Compare the printed version with the approved release record. The recipe stops on a version mismatch. The installer verifies the release archive's digest before installation; the printed binary SHA-256 is a separate handoff identifier and is not the archive digest. A recorded digest identifies bytes; by itself it does not establish publisher intent or safety.
+Keep the PATH change in this task's shell/session; do not edit startup files for ephemeral workers. Use a unique install directory per task when parallel tasks need
 independent binaries; a shared verified store is a separate, deliberate choice.
 
 ## Windows PowerShell
@@ -36,14 +42,21 @@ independent binaries; a shared verified store is a separate, deliberate choice.
 Use a new task-owned directory and keep PATH changes in the current process:
 
 ```powershell
+$ErrorActionPreference = 'Stop'
 $version = 'v0.0.13'
-$installDir = Join-Path $HOME ".local\share\tapid\$version"
+# Do not inherit release endpoint overrides from a developer or agent image.
+'TAPID_RELEASE_RECORD_URL', 'TAPID_RELEASE_BASE_URL', 'TAPID_RELEASE_DISCOVERY_URL', 'TAPID_REPO' |
+  ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }
+$taskId = [guid]::NewGuid().ToString('N')
+$installDir = Join-Path $HOME ".local\share\tapid\$version\$taskId"
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 $installer = Join-Path $installDir 'install.ps1'
 Invoke-WebRequest -Uri 'https://tapid.dev/install.ps1' -OutFile $installer
 & $installer -Version $version -InstallDir $installDir
 $env:Path = "$installDir;$env:Path"
-& (Join-Path $installDir 'tapid.exe') --version
+$actualVersion = (& (Join-Path $installDir 'tapid.exe') --version).Trim()
+$expectedVersion = "tapid $($version.TrimStart('v'))"
+if ($actualVersion -ne $expectedVersion) { throw "version mismatch: expected $expectedVersion, got $actualVersion" }
 Get-FileHash -Algorithm SHA256 (Join-Path $installDir 'tapid.exe')
 New-Item -ItemType Directory -Force -Path 'agent-project' | Out-Null
 Set-Location 'agent-project'

@@ -230,6 +230,9 @@ test("agent bootstrap guide defines isolated, fail-closed consumer setup", () =>
     "explicit session PATH",
     "Do not disable",
     "Required hooks",
+    "TAPID_RELEASE_RECORD_URL",
+    "unique install directory per task",
+    "stops on a version mismatch",
   ]) {
     assert.ok(guide.includes(phrase), `bootstrap guide must cover ${phrase}`);
   }
