@@ -15,9 +15,10 @@ mkdir -p "$TASK_ROOT/home" "$TASK_ROOT/work"
 export HOME="$TASK_ROOT/home"
 cd "$TASK_ROOT/work"
 TAPID_VERSION=v0.0.13
-# Use a unique install directory per task; do not share staged files or binaries
-# between concurrently running tasks.
-TASK_ID="$$"
+# Use unique names and install directories so sibling tasks do not collide in
+# workspace globs or share staged files and binaries.
+TASK_ID="${TASK_ROOT##*/}"
+PROJECT_DIR="agent-project-$TASK_ID"
 TAPID_HOME="$HOME/.local/share/tapid/$TAPID_VERSION/$TASK_ID"
 TAPID_BIN="$TAPID_HOME/bin"
 mkdir -p "$TAPID_BIN"
@@ -29,8 +30,8 @@ EXPECTED_VERSION="tapid ${TAPID_VERSION#v}"
 [ "$ACTUAL_VERSION" = "$EXPECTED_VERSION" ] || { printf 'version mismatch: expected %s, got %s\n' "$EXPECTED_VERSION" "$ACTUAL_VERSION" >&2; exit 1; }
 printf '%s\n' "$ACTUAL_VERSION"
 shasum -a 256 "$TAPID_BIN/tapid" 2>/dev/null || sha256sum "$TAPID_BIN/tapid"
-mkdir -p agent-project
-cd agent-project
+mkdir -p "$PROJECT_DIR"
+cd "$PROJECT_DIR"
 tapid init
 ```
 
