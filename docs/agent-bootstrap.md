@@ -4,15 +4,16 @@ These recipes prepare a disposable consumer for an agent task. For the clean-con
 
 ## POSIX: clean project and explicit session PATH
 
-Run from the intended task workspace. Choose a version only after checking that its release is available for the host platform.
+Run from the intended task workspace with the original user home outside that workspace. Choose a version only after checking that its release is available for the host platform.
 
 ```sh
 set -eu
 # Avoid inheriting release endpoint overrides from a developer or agent image.
 unset TAPID_RELEASE_RECORD_URL TAPID_RELEASE_BASE_URL TAPID_RELEASE_DISCOVERY_URL TAPID_REPO
 TASK_ROOT="$(mktemp -d "$PWD/.tapid-agent-task.XXXXXX")"
-mkdir -p "$TASK_ROOT/home" "$TASK_ROOT/work"
-export HOME="$TASK_ROOT/home"
+HOME_ROOT="$(mktemp -d "$HOME/.tapid-agent-home.XXXXXX")"
+mkdir -p "$TASK_ROOT/work"
+export HOME="$HOME_ROOT"
 cd "$TASK_ROOT/work"
 TAPID_VERSION=v0.0.13
 # Use unique names and install directories so sibling tasks do not collide in
