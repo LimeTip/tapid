@@ -233,7 +233,7 @@ test("agent bootstrap guide defines isolated, fail-closed consumer setup", () =>
     "TAPID_RELEASE_RECORD_URL",
     "unique install directory per task",
     "stops on a version mismatch",
-    "TASK_ROOT=\"$(mktemp -d",
+    'TASK_ROOT="$(mktemp -d "$PWD/.tapid-agent-task.XXXXXX")"',
     "printf '%s\\n' \"$ACTUAL_VERSION\"",
     "$env:Path =",
     "Without `-ConfigurePath`",

@@ -10,7 +10,7 @@ Run from the intended task workspace. Choose a version only after checking that 
 set -eu
 # Avoid inheriting release endpoint overrides from a developer or agent image.
 unset TAPID_RELEASE_RECORD_URL TAPID_RELEASE_BASE_URL TAPID_RELEASE_DISCOVERY_URL TAPID_REPO
-TASK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/tapid-agent-task.XXXXXX")"
+TASK_ROOT="$(mktemp -d "$PWD/.tapid-agent-task.XXXXXX")"
 mkdir -p "$TASK_ROOT/home" "$TASK_ROOT/work"
 export HOME="$TASK_ROOT/home"
 cd "$TASK_ROOT/work"
