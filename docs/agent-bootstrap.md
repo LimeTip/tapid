@@ -1,6 +1,6 @@
 # Agent bootstrap recipes
 
-These recipes prepare a disposable consumer for an agent task. For the clean-consumer check, start with a clean consumer directory and an empty user configuration; do not rely on a maintainer's PATH or warmed cache. They use the published **v0.0.13** interface; they do not claim that unreleased source or later releases have the same behavior. The installer verifies the release record and archive before installing when using the default release endpoints. If release override variables are set, inspect their targets and trust model first; a digest obtained from an untrusted mirror does not establish publisher intent. The commands below also record the installed binary's SHA-256 so the handoff can identify the exact executable.
+These recipes prepare a disposable consumer for an agent task. For the clean-consumer check, start with a clean consumer directory and an empty user configuration; do not rely on a maintainer's PATH or warmed cache. They use the published **v0.0.13** interface; they do not claim that unreleased source or later releases have the same behavior. The installer verifies the release record and archive before installing when using the default release endpoints. If release override variables are set, inspect their targets and trust model first; a digest obtained from an untrusted mirror does not establish publisher intent. The commands below also record the installed binary's SHA-256 so the handoff can identify the exact executable. The POSIX recipe creates its task root under `/tmp`, outside the caller's repository, so installer artifacts and generated projects cannot enter repository commits or parent workspace member globs.
 
 ## POSIX: clean project and explicit session PATH
 
@@ -10,10 +10,9 @@ Run from the intended task workspace with the original user home outside that wo
 set -eu
 # Avoid inheriting release endpoint overrides from a developer or agent image.
 unset TAPID_RELEASE_RECORD_URL TAPID_RELEASE_BASE_URL TAPID_RELEASE_DISCOVERY_URL TAPID_REPO
-TASK_ROOT="$(mktemp -d "$PWD/.tapid-agent-task.XXXXXX")"
-HOME_ROOT="$(mktemp -d "$HOME/.tapid-agent-home.XXXXXX")"
-mkdir -p "$TASK_ROOT/work"
-export HOME="$HOME_ROOT"
+TASK_ROOT="$(mktemp -d /tmp/tapid-agent-task.XXXXXX)"
+mkdir -p "$TASK_ROOT/home" "$TASK_ROOT/work"
+export HOME="$TASK_ROOT/home"
 cd "$TASK_ROOT/work"
 TAPID_VERSION=v0.0.13
 # Use unique names and install directories so sibling tasks do not collide in
