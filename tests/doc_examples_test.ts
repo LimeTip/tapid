@@ -244,6 +244,9 @@ test("agent bootstrap guide defines isolated, fail-closed consumer setup", () =>
     "if ($LASTEXITCODE -ne 0)",
     "$actualVersion",
     "new task-owned directory",
+    '$projectDir = "agent-project-$taskId"',
+    "New-Item -ItemType Directory -Force -Path $projectDir",
+    "Set-Location $projectDir",
   ]) {
     assert.ok(guide.includes(phrase), `bootstrap guide must cover ${phrase}`);
   }

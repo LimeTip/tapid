@@ -62,8 +62,9 @@ $expectedVersion = "tapid $($version.TrimStart('v'))"
 if ($actualVersion -ne $expectedVersion) { throw "version mismatch: expected $expectedVersion, got $actualVersion" }
 $actualVersion
 Get-FileHash -Algorithm SHA256 (Join-Path $installDir 'tapid.exe')
-New-Item -ItemType Directory -Force -Path 'agent-project' | Out-Null
-Set-Location 'agent-project'
+$projectDir = "agent-project-$taskId"
+New-Item -ItemType Directory -Force -Path $projectDir | Out-Null
+Set-Location $projectDir
 & (Join-Path $installDir 'tapid.exe') init
 ```
 
