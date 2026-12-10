@@ -171,6 +171,14 @@ test(
   },
 );
 
+test("agent guide matches targeted update and trusted run-result contracts", () => {
+  const guide = read(join(root, "docs/agent-guide.md"));
+  assert.match(guide, /Named `update` preserves unrelated valid locked roots and transitive/);
+  assert.match(guide, /Unnamed update refreshes the whole graph/);
+  assert.match(guide, /tapid run SCRIPT --result-file PATH/);
+  assert.match(guide, /Child\s+stdout\/stderr.*are untrusted result/s);
+});
+
 const unix = { skip: process.platform === "win32" };
 const powershell = {
   skip: process.platform === "win32" || !hasCommand("pwsh"),
