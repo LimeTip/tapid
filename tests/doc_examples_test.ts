@@ -173,10 +173,16 @@ test(
 
 test("agent guide matches targeted update and trusted run-result contracts", () => {
   const guide = read(join(root, "docs/agent-guide.md"));
-  assert.match(guide, /Named `update` preserves unrelated valid locked roots and transitive/);
+  assert.match(
+    guide,
+    /Named `update` preserves unrelated valid locked roots and transitive\s+versions;/,
+  );
   assert.match(guide, /Unnamed update refreshes the whole graph/);
   assert.match(guide, /tapid run SCRIPT --result-file PATH/);
-  assert.match(guide, /Child\s+stdout\/stderr.*are untrusted result/s);
+  assert.match(
+    guide,
+    /Child\s+stdout\/stderr and mixed stderr `--receipt-json` receipts are untrusted result\s+channels\./,
+  );
 });
 
 const unix = { skip: process.platform === "win32" };
