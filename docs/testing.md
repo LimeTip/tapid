@@ -11,6 +11,7 @@ Use `tapid-test-support` for integration-test setup:
 - `fixture_name(label, ordinal)` produces deterministic, filesystem-safe names for snapshots and fixture entries.
 - `FakeRegistry` stores copied metadata and archive bytes in memory; it does not bind a socket, read credentials, or depend on a production crate.
 - `adversarial_inputs()` supplies traversal, absolute-path, NUL, Unicode, empty, and whitespace cases for boundary validation.
+- `read_only_directories_refuse_writes(directory)` reports whether permission bits are enforced for the current process. Root and `CAP_DAC_OVERRIDE` bypass them, which is common in CI and agent containers, so a test that injects an I/O failure through a read-only directory must prefer a failure seam, or check this and skip. The suite is expected to pass when run as root.
 
 Never construct test paths from `/tmp`, `/Users`, `C:\\`, the repository path, or a user-specific home. Never use the network or real credentials. Fixture writers reject absolute paths and parent-directory components.
 
@@ -168,7 +169,22 @@ Install optional tools when working on their lanes. Their absence does not block
 
 The GitHub Actions workflow runs native tests and Clippy on Ubuntu, macOS, and Windows. Source-only formatting and the pinned JavaScript node-semver oracle run once, on the Ubuntu leg of the existing `Test` matrix: both steps use `if: matrix.os == 'ubuntu-latest'`, and neither the job nor these steps permits failure. Main-push and pull-request CI always include that Ubuntu owner; oracle or formatting failures fail the native test job and therefore block dependent packaging. No separate checkout or toolchain job is added. Separate Ubuntu jobs run nextest, generate an LCOV coverage artifact, and enforce dependency policy with `cargo deny check` and `cargo audit`. Packaging waits for both test and security jobs and validates metadata before `cargo package --workspace --locked`.
 
-Standalone nextest and normal Cargo/libtest coverage remain separate required lanes. Per-test process isolation in combined nextest coverage lost execution of a store traversal instantiation despite matching test identities and aggregate source coverage; normal Cargo coverage therefore remains authoritative. Both Ubuntu lanes explicitly install Node.js 22 and require CLI Node assertions (`TAPID_REQUIRE_NODE_ASSERTIONS=1`). Coverage retains the `lcov-coverage` artifact; no combined lane or comparison-only discovery build is retained.
+Pull requests run only the CI lanes their changed files need, because hosted runner concurrency is shared by every open pull request. The `Select CI lanes` job runs `tools/release/ci_selection.ts` on the merge commit's diff:
+
+| Changed files | Extra lanes |
+| --- | --- |
+| Shared crate sources, `Cargo.*`, `.cargo/`, `.github/`, `tests/`, `schemas/`, `docs/examples/`, `docs/releases/`, other scripts, any unlisted path | Everything |
+| `windows*` modules under `crates/` | Ubuntu Rust lanes and Windows |
+| `linux_restricted` | Ubuntu Rust lanes and Linux |
+| `macos_restricted` | macOS |
+| `scripts/*.ps1`, `tools/release/ci_binary.ts` | Windows |
+| `scripts/install.sh`, `scripts/uninstall.sh` | Linux and macOS |
+| `examples/news-site-consumer/` | Linux |
+| Markdown, other `docs/`, other `tools/`, `.agents/`, `.claude/` | None |
+
+The Ubuntu `Test` leg (formatting, the node-semver oracle, Clippy, tests and documentation checks), dependency security checks and release workflow contracts run on every pull request. The Ubuntu Rust lanes are the Rust 1.88 minimum, nextest, coverage and packaging; the Windows MSVC compile check runs with either Rust or Windows. A platform lane adds that platform's `Test` leg, native consumer validation and published-binary regression; Linux also adds the news-site fixture; Linux or Windows adds both ARM release targets; Windows adds the Windows installer contract. Draft pull requests run only the Ubuntu `Test` leg, the Rust 1.88 minimum, the MSVC check and the always-run jobs until `ready_for_review`. Main pushes, manual runs (`gh workflow run ci.yml --ref <branch>` or the Actions tab) and pull requests labelled `full-ci` when pushed run every lane. `CI gate` is the single required CI result: it fails when lane selection fails or any job fails or is cancelled, and accepts a job only when it succeeded or was not selected. A new push to a pull request cancels its superseded run; main runs are grouped per commit and never cancel each other, so release automation always finds exact-SHA main-push CI. The native consumer aggregate does not start for a cancelled run.
+
+Standalone nextest and normal Cargo/libtest coverage remain separate required lanes whenever the Ubuntu Rust lanes are selected, and on every main push. Per-test process isolation in combined nextest coverage lost execution of a store traversal instantiation despite matching test identities and aggregate source coverage; normal Cargo coverage therefore remains authoritative. Both Ubuntu lanes explicitly install Node.js 22 and require CLI Node assertions (`TAPID_REQUIRE_NODE_ASSERTIONS=1`). Coverage retains the `lcov-coverage` artifact; no combined lane or comparison-only discovery build is retained.
 
 Failed coverage runs also upload raw profiles and the merge input list as
 `failed-coverage-profiles` for one day. A profile merge failure still fails the job.
