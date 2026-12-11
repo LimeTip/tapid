@@ -315,9 +315,9 @@ test("PR published-binary smoke is exact-head, read-only and separate from relea
   assert(job, "missing unprivileged PR published-binary job");
   assertMatch(ci, /\n  pull_request:\n/);
   assert(!ci.includes("pull_request_target:"));
-  assert(job.includes("if: github.event_name == 'pull_request'"));
+  assert(job.includes("if: github.event_name == 'pull_request' && needs.changes.outputs.consumer == 'true'"));
   assert(job.includes("contents: read"));
-  assert(job.includes("os: [ubuntu-latest, macos-latest, windows-latest]"));
+  assert(job.includes("os: ${{ fromJSON(needs.changes.outputs.consumer_os) }}"));
   assert(job.includes("ref: ${{ github.event.pull_request.head.sha }}"));
   assert(job.includes("persist-credentials: false"));
   assert(job.includes("EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}"));
@@ -400,7 +400,7 @@ test("public installers exercise explicit and latest discovery plus supported up
   assert(workflow.includes('raw.githubusercontent.com/LimeTip/tapid/$previous_sha/scripts/install.sh'));
   assert(workflow.includes('raw.githubusercontent.com/LimeTip/tapid/$previous_sha/scripts/install.ps1'));
   const unix = workflow.slice(workflow.indexOf("  unix:"), workflow.indexOf("  windows:"));
-  const windows = workflow.slice(workflow.indexOf("  windows:"));
+  const windows = workflow.slice(workflow.indexOf("  windows:"), workflow.indexOf("  report:"));
   for (const job of [unix, windows]) {
     assert(job.includes("Check the public website installer with an explicit version"));
     assert(job.includes("Check previous-version upgrade and repeat upgrade through the public service"));
@@ -430,8 +430,10 @@ test("public installers exercise explicit and latest discovery plus supported up
 test("public smoke validates ancestry before detaching the resolved trusted runner", async () => {
   const workflow = await text(".github/workflows/release-public-smoke.yml");
   const unix = workflow.slice(workflow.indexOf("  unix:"), workflow.indexOf("  windows:"));
-  const windows = workflow.slice(workflow.indexOf("  windows:"));
-  for (const job of [unix, windows]) {
+  const windows = workflow.slice(workflow.indexOf("  windows:"), workflow.indexOf("  report:"));
+  const inventory = workflow.slice(workflow.indexOf("  public-readback:"), workflow.indexOf("  unix:"));
+  const report = workflow.slice(workflow.indexOf("  report:"));
+  for (const job of [unix, windows, inventory, report]) {
     const checkouts = [...job.matchAll(/uses: actions\/checkout@(\S+)/g)];
     assertEquals(checkouts.length, 1);
     assertEquals(checkouts[0][1], "d23441a48e516b6c34aea4fa41551a30e30af803");
@@ -448,6 +450,8 @@ test("public smoke validates ancestry before detaching the resolved trusted runn
   for (const [job, validation, ancestry, detach, execution] of [
     [unix, bashValidation, bashAncestry, bashDetach, 'sh "$RUNNER_TEMP/install.sh"'],
     [windows, psValidation, psAncestry, psDetach, '& $installer -Version'],
+    [inventory, bashValidation, bashAncestry, bashDetach, 'scripts/dev.ts build'],
+    [report, bashValidation, bashAncestry, bashDetach, 'tools/release/public_smoke_report.ts aggregate'],
   ]) {
     assert(job.indexOf(validation) >= 0);
     assert(job.indexOf(validation) < job.indexOf(ancestry));
@@ -681,7 +685,7 @@ test("CI verifies the declared Rust 1.88 minimum on the locked production worksp
   assert(job.includes("cargo check --workspace --all-targets --all-features --locked"));
   assert(!job.includes("continue-on-error: true"));
   const stable = workflow.slice(workflow.indexOf("  test:"), workflow.indexOf("  windows-installer-contract:"));
-  assert(stable.includes("os: [ubuntu-latest, macos-latest, windows-latest]"));
+  assert(stable.includes("os: ${{ fromJSON(needs.changes.outputs.native_os) }}"));
   assert(stable.includes("cargo test --workspace --all-features --locked -- --show-output"));
 });
 

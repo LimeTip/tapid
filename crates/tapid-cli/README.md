@@ -33,14 +33,18 @@ Automation clients can use the compact [agent guide v1](../../docs/agent-guide.m
 tapid init [PATH]
 tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
+tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--json | --result-file <PATH>]
 tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--json]
 tapid manifest validate [PATH]
 tapid lock verify
+tapid --json lock inspect <SNAPSHOT> [--package <NAME> | --instance <REF>] [--limit <N>] [--cursor <TOKEN>]
+tapid --json lock compare <BEFORE> <AFTER> [--package <NAME> | --instance <REF>] [--limit <N>] [--cursor <TOKEN>]
 tapid import-package-lock <PATH>
 tapid install [OPTIONS]
 tapid ci [OPTIONS]
 tapid add <PACKAGE>... [OPTIONS]
 tapid remove <PACKAGE>... [OPTIONS]
+tapid edit-dependencies --file <PATH> [OPTIONS]
 tapid update [OPTIONS]
 tapid outdated [OPTIONS]
 tapid prune [OPTIONS]
@@ -57,6 +61,19 @@ tapid run <SCRIPT> [PERMISSION FLAGS] [--node-runtime <PATH>] [--receipt-json | 
 ```
 
 `tapid init` creates a private `package.json` without overwriting an existing file. Manifest and lock commands validate the selected files. Paths default to the current directory and `package.json` where applicable.
+
+`lock inspect` and `lock compare` require explicit snapshot files and JSON mode.
+They observe persisted graphs without loading manifests, registry configuration,
+stores, recovery state or scripts. Same-format comparisons separate exact instance
+and selection-site changes from declaration, artifact, verification-receipt and
+derived-output evidence. Cross-format graph equivalence is unsupported. A comparison
+is an observation of saved results, whereas a preview predicts a future operation.
+Inputs are bounded to 32 MiB each; pages default to 100 records, accept at most
+1,000, and the entire response is bounded to 1 MiB. Complete analysis precedes
+paging. Filters select names or opaque references without expanding dependencies;
+filtered results say nothing about excluded instances. See the
+[JSON contract](../../docs/json-results.md#persisted-lock-graph-observations)
+for ordering, availability, cursors, limits and exit codes.
 
 `tapid manifest validate` rejects symlinks and other non-regular files before
 parsing. Root scripts perform the same check before loading run policy or
@@ -410,7 +427,7 @@ The CLI uses `tapid-runner::ExecutionRequest` and checked execution exclusively 
 
 On successful contained execution, stderr receives a receipt after streamed child output. Human output starts with `sandbox receipt:` and pretty-printed JSON. `--receipt-json` emits the same data as one compact JSON line, preceded by a newline even when child stderr did not end with one. Child stdout and stderr are streamed once and are not embedded or replayed in the receipt. Child output can forge receipt text, so stderr receipts are unsuitable for trusted machine results.
 
-Use `--result-file PATH` for a separate schema-version-1 run result on both prelaunch failure and child completion. It suppresses the stderr receipt, conflicts with `--receipt-json`, and preserves child streams and exit codes. The destination must be a new file in an existing caller-controlled directory outside the canonical project root. Tapid rejects existing files and symlinks without overwriting them. Wait for Tapid to exit and require one complete newline-terminated JSON object; missing or partial results are transport failures. The result contains policy inputs when available and the existing checked receipt on completion. It adds no containment or cleanup guarantees. See the [result protocol](../../docs/json-results.md#run-child-output-and-receipts) for destination trust, failure codes, and interrupted-write handling.
+Use `--result-file PATH` for a separate schema-version-1 run result on both prelaunch failure and child completion. It suppresses the stderr receipt, conflicts with `--receipt-json`, and preserves child streams and exit codes. The destination must be a new file in an existing caller-controlled directory outside the canonical project root. Tapid rejects existing files and symlinks without overwriting them. Wait for Tapid to exit and require one complete newline-terminated JSON object; missing or partial results are transport failures. The result contains policy inputs when available and the existing checked receipt on completion. Supported graceful console cancellation on the experimental Windows backend can publish `Cancelled` after checked cleanup (exit 130); checked timeouts publish `TimedOut` (exit 1). Forced termination, supervisor death, unsupported signal handling such as Unix SIGINT, and interrupted publication may leave no complete result. It adds no containment or cleanup guarantees. See the [result protocol](../../docs/json-results.md#run-child-output-and-receipts) for destination trust, failure codes, and interrupted-write handling.
 
 Receipt schema version 1 contains `assurance`, `backend` with name/version/deprecation, `requested`, `declared`, `observed`, and `enforced` boolean dimension maps; `declared_evidence`, `observed_evidence`, and `established_evidence` arrays with dimension/scope/mechanism/limitations; `effective_filesystem`; `configured_limits`; `termination`; and `completion` with confirmed dimensions, evidence, and cleanup confidence. Each filesystem entry contains display `path`, lossless `native_path` with `encoding` and integer `units`, `access`, `kind`, `source`, and `binding`. Unix encoding is `unix-bytes`; Windows uses `windows-utf16`. Enum values use their Rust names. Project and runtime entries remain separate via `ProjectPolicy` and `BackendRuntime`. Limits use their configuration names and `null` for unconfigured values. No macOS configured limit is silently accepted. See [runner semantics](../tapid-runner/README.md) for exact directory data, global metadata, explicit devices, sampled probes, and cleanup limitations.
 
@@ -446,6 +463,97 @@ Existing npm projects can use `tapid import-package-lock <path>` to preserve sup
 Windows contained runs with network access disabled require one administrator setup: `tapid sandbox install`. Later runs remain unattended as a standard user. Use `tapid sandbox status` to inspect the guard, or `tapid sandbox uninstall` from an administrator terminal when no executions or retained denial filters remain. The LocalSystem service is a persistent, exact-AppContainer-SID deny boundary; explicit network grants retain the existing standard-user broker. See [Windows execution scope](../../docs/windows-tapid-run-scope.md) for native acceptance status and limitations.
 
 ## Inspect a project before operating
+
+`tapid audit [--project-dir PATH] [--json]` validates the persisted native or
+imported lock graph. Without explicit provider inputs it returns **not checked /
+provider unavailable (exit 3)**, makes zero live requests and loads no credentials.
+Audit never recovers pending project transactions or touches installed/store content. Invalid or manifest-mismatched
+locks produce typed errors without repair. Native graph counts distinguish
+reachable identities from orphan records and report missing roots and unresolved
+peer candidates. Native request projection preserves incoming aliases, exact
+registry origins and recorded platform context. Native peer identities do not
+record provider origins, so even unique explanation candidates cannot establish
+exact applicability. Copied and workspace sources, peer-bearing consumers and platform predicates that cannot be
+represented exactly are excluded from request counts. Opaque deterministic
+placement identifiers retain local mappings to exact graph keys; projection
+does not authorize disclosure, including for public registries.
+An internal application adapter now connects exact native and imported requests to signed
+provider collection, replay recording and threshold policy. On Unix and Windows, the adapter
+can use `ReplayStore` directly for exact issuer/request floor loading and durable
+recording. Corrupt or unreadable floors prevent transport for that occurrence;
+other occurrences retain their findings. The store replaces the injected recorder
+and never weakens a stricter injected freshness floor. Human and JSON
+renderers retain verified reports, check times, expiry and per-occurrence failures.
+The application prepares at most 1,000 occurrences per collection, using the
+provider's shared request limit before loading freshness, replay floors or consent.
+Remaining occurrences are reported as unchecked and force incomplete coverage,
+even when every processed occurrence has current signed clean evidence.
+The adapter is tested with raw signed fixtures. No production keys or credentials
+are supplied. Windows state uses an owner-only protected ACL and pinned directory handles.
+Imported selection traverses recorded root and workspace entry points without
+host filtering, preserves exact peer placements and excludes workspace sources
+and unrepresentable platform predicates. Local placement paths are hashed before
+projection; disclosure still requires separate authorization.
+recorded subject counts are not a completed coverage assessment.
+
+`audit --result-file PATH` writes the same versioned envelope as `audit --json`
+while retaining human terminal output. It conflicts with `--json`. Choose a new
+filename in an existing caller-controlled directory outside the canonical project
+root. Existing destinations and final symlinks are rejected without overwriting.
+Files use mode `0600` on Unix and inherit the caller directory's ACL on Windows.
+Read only after Tapid exits and require a complete newline-terminated JSON object;
+an empty or partial file is a delivery failure. Creation or write failures exit 3.
+Input failures are delivered when the destination was successfully created.
+
+`audit --threshold LEVEL` selects `any` (the default), `low`, `moderate`, `high`
+or `critical`. The severity floor is inclusive; reported malware and unknown
+severity always meet it. Withdrawn reports do not count as active findings.
+Complete verified coverage returns exit 1 for findings meeting the threshold
+and exit 0 otherwise. Incomplete or unchecked coverage always returns exit 3,
+including when every known finding is below the selected threshold. Invalid
+threshold values return exit 2. JSON and result-file reports record the selected
+level in `data.threshold`.
+
+### Explicit security provider inputs
+
+On Unix and Windows, live retrieval requires all five options together:
+
+```text
+tapid audit --provider-config /trusted/provider.json --provider-trust /trusted/trust.json --inventory-consent /trusted/consent.json --replay-state /trusted/security-state --credential-mode headless --json
+```
+
+These paths are caller-selected, never discovered from a project. Input files
+and the replay directory must be outside the canonical project root. Supply
+files from a trusted directory; this path check does not authenticate their
+contents or protect against a malicious process running as the same user.
+The replay parent must already exist and meet `ReplayStore` ownership and
+permission requirements. Invalid inputs fail before creating replay state.
+Other platforms return `AUDIT_REPLAY_PLATFORM_UNSUPPORTED` before transport.
+
+Provider configuration uses the security-provider version-1 format: canonical
+HTTPS `origin`, explicit `cache: "disabled"`, and optional distinct
+`accountCredentialEnv` and `headlessCredentialEnv` names. Credential mode is
+explicitly `anonymous`, `account` or `headless`; no fallback or browser refresh
+occurs. Only consented exact requests may consult those environment variables.
+
+The separately provisioned trust document contains `version: 1`, `issuer`,
+`validUntil` (Unix seconds), `maxAge` (positive seconds) and `keyring` in the
+existing embedded keyring format. Obtain and authenticate issuer keys independently;
+release signing keys are never loaded implicitly as security evidence roots.
+Expired trust and empty keyrings are rejected.
+
+The consent document contains `version: 1`, the exact provider `origin`, and
+`requests`: an array of complete v2 `SecurityRequest` values. It admits at most
+1,000 distinct validated requests within 1 MiB; unknown fields and duplicate
+requests fail closed. An empty array denies all disclosure. Consent covers
+registry, alias, audience, peer and placement contexts, not merely package names.
+No sign-in, public report access or project configuration grants consent.
+Requests absent from this document remain explicitly unchecked.
+
+Live collection uses the existing signed verification and durable replay gates,
+with 15-second request and 60-second collection deadlines, no redirects, retries,
+proxies or body cache. Unavailable credentials or evidence remain operational
+failures; unrelated local commands require no Cloud account or service.
 
 `tapid status [--project-dir PATH] [--workspace NAME] [--json]` inspects local
 project metadata offline. The project directory is the explicit workspace root,
@@ -493,3 +601,27 @@ unknown. Check `changes.state` for committed files and detail completeness befor
 using the observations; installation success does not establish application
 readiness. See [lifecycle result fields](../../docs/json-results.md#dependency-lifecycle-observations)
 and [cold-CI prerequisites](../../docs/dependency-lifecycle.md#reading-installation-results).
+
+`tapid edit-dependencies --file edits.json` applies a strict version-1 JSON batch
+of section-specific additions, removals and declaration moves with one recoverable
+install. It supports one selected root or workspace member, limits input to a
+regular file of 1 MiB and 256 edits, and rejects conflicts before recovery.
+See the [JSON request and result contract](../../docs/json-results.md#structured-dependency-edits)
+for shapes, indexed outcomes, bounded graph evidence and durable-commit semantics.
+
+Project-lock contention fails immediately as `PROJECT_BUSY`. Normal shared-store
+lock acquisition has a five-second budget per acquisition call, shared across
+recovery escalation and retries; expiry reports `STORE_BUSY`. Cache maintenance
+continues to refuse immediately as `CACHE_BUSY`. Separate acquisitions have
+separate budgets. This is not a command deadline: recovery already started,
+filesystem latency, network work, lifecycle execution, and lock ownership are not
+bounded. No attempt starts after expiry, but scheduling or an in-flight attempt can
+delay return. Long legitimate holders can cause failure; polling has no fairness
+guarantee. See [store locking](../tapid-store/README.md) for the acquisition policy.
+
+If a mutation response is lost, inspect expected state with `status` and follow
+pending-recovery guidance before another mutation. Current status and an
+`unchanged` result cannot prove whether a particular historical invocation
+committed, especially after cleanup or a later mutation. Operation IDs and durable
+completion records remain deferred. See [JSON results](../../docs/json-results.md#contention-and-lost-responses)
+and the [workflow evaluation](../../docs/testing.md#bounded-wait-and-lost-response-evaluation).

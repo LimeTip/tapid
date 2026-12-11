@@ -177,6 +177,35 @@ impl FakeRegistry {
     }
 }
 
+/// Reports whether a read-only directory actually refuses new entries for this process.
+///
+/// Root and processes holding `CAP_DAC_OVERRIDE` ignore permission bits, which is
+/// common in agent and CI containers. Tests that inject failures through
+/// permission bits must check this first and choose another failure or skip.
+/// The probe changes `directory`'s mode temporarily and restores it before returning.
+#[cfg(unix)]
+pub fn read_only_directories_refuse_writes(directory: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    let original = fs::metadata(directory)?.permissions();
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o555))?;
+    let probe = directory.join(".tapid-permission-probe");
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    let restored = fs::set_permissions(directory, original);
+    let refused = match created {
+        Ok(_) => {
+            fs::remove_file(&probe)?;
+            false
+        }
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => true,
+        Err(error) => return Err(error),
+    };
+    restored?;
+    Ok(refused)
+}
+
 /// Boundary-oriented inputs for path, encoding, and size validation tests.
 pub fn adversarial_inputs() -> Vec<String> {
     vec![
@@ -198,6 +227,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_probe_restores_mode_and_leaves_no_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = TempProject::new("permission probe").unwrap();
+        fs::set_permissions(project.path(), fs::Permissions::from_mode(0o750)).unwrap();
+        read_only_directories_refuse_writes(project.path()).unwrap();
+        let mode = fs::metadata(project.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
+        assert_eq!(fs::read_dir(project.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn fixture_names_are_stable_and_safe() {

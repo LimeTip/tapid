@@ -11,6 +11,7 @@ Use `tapid-test-support` for integration-test setup:
 - `fixture_name(label, ordinal)` produces deterministic, filesystem-safe names for snapshots and fixture entries.
 - `FakeRegistry` stores copied metadata and archive bytes in memory; it does not bind a socket, read credentials, or depend on a production crate.
 - `adversarial_inputs()` supplies traversal, absolute-path, NUL, Unicode, empty, and whitespace cases for boundary validation.
+- `read_only_directories_refuse_writes(directory)` reports whether permission bits are enforced for the current process. Root and `CAP_DAC_OVERRIDE` bypass them, which is common in CI and agent containers, so a test that injects an I/O failure through a read-only directory must prefer a failure seam, or check this and skip. The suite is expected to pass when run as root.
 
 Never construct test paths from `/tmp`, `/Users`, `C:\\`, the repository path, or a user-specific home. Never use the network or real credentials. Fixture writers reject absolute paths and parent-directory components.
 
@@ -20,7 +21,7 @@ directly, so a `noexec` temporary mount produces `PermissionDenied` even with th
 correct executable mode. For an isolated worker with a non-executable default
 temporary mount, configure `TMPDIR` before starting Node/Cargo to an absolute,
 private directory on the worker's executable workspace filesystem. For example,
-from the repository root:
+from the repository root, this runs a focused library check:
 
 ```sh
 mkdir -p target/test-tmp
@@ -28,11 +29,21 @@ chmod 700 target/test-tmp
 TMPDIR="$PWD/target/test-tmp" CARGO_TARGET_DIR=target node --experimental-strip-types scripts/dev.ts test -p tapid --lib --locked
 ```
 
-This selects fixture storage through the existing runtime API; do not replace
+Confirm execution permissions inside the worker itself; a successful host run
+does not establish worker mount policy. This selects fixture storage through the
+existing runtime API, not test behavior or containment policy. Do not replace
 direct executable launches with shell invocations or skip execution assertions.
 If execution is still denied, inspect the worker mount/security policy before
-attributing the failure to executable permissions. This configuration does not
-supply native containment prerequisites or establish native platform support.
+attributing the failure to executable permissions; changing `TMPDIR` cannot
+override a sandbox execution denial. This configuration does not supply native
+containment prerequisites or establish native platform support. The full local
+lane under [Before handoff](#before-handoff) remains required when applicable.
+
+Keep validation inside the isolated worker, without host credentials or an
+unsandboxed host fallback. Check both mount options and worker execution policy
+when generated fixtures cannot launch; a passing host run cannot prove the
+worker configuration. Linux results do not establish native macOS or Windows
+containment behavior.
 
 ## Development prerequisites and build reuse
 
@@ -51,6 +62,19 @@ node --experimental-strip-types scripts/dev.ts <cargo arguments>
 The wrapper selects `<git-common-dir>/target/dev` using Git's canonical common directory for every repository layout. For a conventional checkout this is `<primary-checkout>/.git/target/dev`. All worktrees of the same repository and the nested integration workspace reuse that directory. Distinct Git common directories have separate caches, including bare and custom layouts. Existing conventional-checkout artifacts in `<primary-checkout>/target/dev` are not reused at the new path, so its first build is cold. Cargo still checks source changes, toolchains, profiles, features, and compiler flags; incompatible artifacts are rebuilt. Concurrent Cargo builds sharing a target directory may wait for its build lock. Keep compiler flags consistent to maximize reuse.
 
 An explicit `CARGO_TARGET_DIR` takes precedence. Direct `cargo` commands use the root worktree's `target` directory for both workspaces through `.cargo/config.toml`, but do not share it across worktrees. Commands and documentation that need a binary should obtain the target path from `node --experimental-strip-types scripts/dev.ts metadata --no-deps --format-version 1 --locked` rather than assume `target/debug/tapid` after a wrapper build.
+
+Cargo defaults to one compilation job through `.cargo/config.toml`, so isolated
+validation commands also use bounded compilation concurrency without an extra
+environment setup step. Larger machines can override this with `CARGO_BUILD_JOBS`
+or `--jobs`. For memory-constrained isolated workers, keep `CARGO_BUILD_JOBS=1` in the worker
+environment for the entire validation command. Multiple concurrent compiler
+processes can increase peak memory use. If a compiler exits with
+`SIGKILL` without a Rust diagnostic, inspect worker memory limits and competing
+builds before treating it as a source failure; the signal alone does not establish
+the cause. Retry the unchanged validation lane with one build job, preserving all
+features, targets and checks. This limits compilation concurrency, not test
+coverage or libtest concurrency. If a single compiler still exceeds the worker's
+limit, provision more worker memory. An interrupted build is not passing evidence.
 
 Windows native no-network execution tests require the administrator-installed guard. Install it once with `tapid sandbox install` from an administrator terminal, then run tests as the ordinary user; missing setup fails closed. Explicit network grants use the standard-user broker independently. The Windows CI test job installs the guard before native tests and uninstalls it afterward. Its separate `guard_owned_namespace_removal` control runs with `--ignored` under administrator rights against unique metadata-only WFP GUIDs, testing rollback and idempotent removal without creating filters or touching the production namespace.
 
@@ -149,7 +173,22 @@ Install optional tools when working on their lanes. Their absence does not block
 
 The GitHub Actions workflow runs native tests and Clippy on Ubuntu, macOS, and Windows. Source-only formatting and the pinned JavaScript node-semver oracle run once, on the Ubuntu leg of the existing `Test` matrix: both steps use `if: matrix.os == 'ubuntu-latest'`, and neither the job nor these steps permits failure. Main-push and pull-request CI always include that Ubuntu owner; oracle or formatting failures fail the native test job and therefore block dependent packaging. No separate checkout or toolchain job is added. Separate Ubuntu jobs run nextest, generate an LCOV coverage artifact, and enforce dependency policy with `cargo deny check` and `cargo audit`. Packaging waits for both test and security jobs and validates metadata before `cargo package --workspace --locked`.
 
-Standalone nextest and normal Cargo/libtest coverage remain separate required lanes. Per-test process isolation in combined nextest coverage lost execution of a store traversal instantiation despite matching test identities and aggregate source coverage; normal Cargo coverage therefore remains authoritative. Both Ubuntu lanes explicitly install Node.js 22 and require CLI Node assertions (`TAPID_REQUIRE_NODE_ASSERTIONS=1`). Coverage retains the `lcov-coverage` artifact; no combined lane or comparison-only discovery build is retained.
+Pull requests run only the CI lanes their changed files need, because hosted runner concurrency is shared by every open pull request. The `Select CI lanes` job runs `tools/release/ci_selection.ts` on the merge commit's diff:
+
+| Changed files | Extra lanes |
+| --- | --- |
+| Shared crate sources, `Cargo.*`, `.cargo/`, `.github/`, `tests/`, `schemas/`, `docs/examples/`, `docs/releases/`, other scripts, any unlisted path | Everything |
+| `windows*` modules under `crates/` | Ubuntu Rust lanes and Windows |
+| `linux_restricted` | Ubuntu Rust lanes and Linux |
+| `macos_restricted` | macOS |
+| `scripts/*.ps1`, `tools/release/ci_binary.ts` | Windows |
+| `scripts/install.sh`, `scripts/uninstall.sh` | Linux and macOS |
+| `examples/news-site-consumer/` | Linux |
+| Markdown, other `docs/`, other `tools/`, `.agents/`, `.claude/` | None |
+
+The Ubuntu `Test` leg (formatting, the node-semver oracle, Clippy, tests and documentation checks), dependency security checks and release workflow contracts run on every pull request. The Ubuntu Rust lanes are the Rust 1.88 minimum, nextest, coverage and packaging; the Windows MSVC compile check runs with either Rust or Windows. A platform lane adds that platform's `Test` leg, native consumer validation and published-binary regression; Linux also adds the news-site fixture; Linux or Windows adds both ARM release targets; Windows adds the Windows installer contract. Draft pull requests run only the Ubuntu `Test` leg, the Rust 1.88 minimum, the MSVC check and the always-run jobs until `ready_for_review`. Main pushes, manual runs (`gh workflow run ci.yml --ref <branch>` or the Actions tab) and pull requests labelled `full-ci` when pushed run every lane. `CI gate` is the single required CI result: it fails when lane selection fails or any job fails or is cancelled, and accepts a job only when it succeeded or was not selected. A new push to a pull request cancels its superseded run; main runs are grouped per commit and never cancel each other, so release automation always finds exact-SHA main-push CI. The native consumer aggregate does not start for a cancelled run.
+
+Standalone nextest and normal Cargo/libtest coverage remain separate required lanes whenever the Ubuntu Rust lanes are selected, and on every main push. Per-test process isolation in combined nextest coverage lost execution of a store traversal instantiation despite matching test identities and aggregate source coverage; normal Cargo coverage therefore remains authoritative. Both Ubuntu lanes explicitly install Node.js 22 and require CLI Node assertions (`TAPID_REQUIRE_NODE_ASSERTIONS=1`). Coverage retains the `lcov-coverage` artifact; no combined lane or comparison-only discovery build is retained.
 
 Failed coverage runs also upload raw profiles and the merge input list as
 `failed-coverage-profiles` for one day. A profile merge failure still fails the job.
@@ -197,3 +236,68 @@ checkouts model worktree consumers of the same cache; they do not invoke Git.
 These are deterministic contract tests, not measurements of an external agent's
 reasoning or model tool selection. Existing transaction and containment tests
 remain responsible for their broader platform and attack-path coverage.
+
+### Bounded wait and lost-response evaluation
+
+Issue [#198](https://github.com/LimeTip/tapid/issues/198) is evaluated through
+existing store and `agent_workflows` seams, without operation IDs or completion
+records. A controlled macOS run of the nine workflow tests passed with these
+measurements (bytes include stdout and stderr; temporary path lengths can change
+them on another run):
+
+| Controlled scenario | Calls | Output bytes | Safe next action / limitation |
+| --- | ---: | ---: | --- |
+| Project contention, then release | 2 | 1,514 | Retry only after release; contender inputs stay unchanged. |
+| Two projects, shared-store expiry, then release | 3 | 7,496 | `STORE_BUSY`, `unchanged`, `after_contention`; retry succeeds after release. Expiry measured 5,043 ms. |
+| Existing lost commit response and frozen offline recovery | 3 | 2,694 | Inspect pending recovery, then preserve the committed lock through recovery. |
+| Abrupt interruption at `activation_complete` | 3 | 5,267 | Status preserves all entries/bytes; recovery rolls back project activation and published trees. |
+| Abrupt interruption at `commit_decision` | 3 | 5,282 | Status preserves evidence; recovery retains the committed lock, installed package, and store trees. |
+| Abrupt interruption at `post_commit_cleanup` | 3 | 5,282 | Activation cleanup has run; recovery removes remaining evidence without undoing commit. |
+| Completed install with response withheld, unchanged status, later add, status | 4 | 11,745 | Reconcile expected state; subsequent status describes the later state, without historical attribution. |
+
+Every scenario reports zero unnecessary repeated failures and enforces the 8 KiB
+per-result budget. Retrying after observed lock release is necessary and excluded
+from unnecessary repetitions. The response-withholding harness first observes
+subprocess completion; it does not simulate a particular transport failure rate.
+The three abrupt interruptions use debug-only crash checkpoints. The same
+workflow also pauses the parent at each boundary on Unix, sends it SIGTERM,
+asserts signal termination, and checks read-only inspection and normal recovery.
+Readiness is synchronized through an isolated temporary file; parent exit has a
+ten-second watchdog, and the debug-only pause aborts after fifteen seconds if
+the supervisor disappears. This proves parent-signal cancellation settlement,
+not graceful cancellation or process-tree termination. Existing lifecycle and CI
+crash tests also cover store publication and activation boundaries.
+
+A fresh integrated macOS run passed all 11 workflow tests, including both guide
+additions and all six crash/signal boundary cases. Shared-store expiry measured
+5,068 ms; its three calls emitted 7,502 bytes. Project contention emitted 1,520
+bytes over two calls, and completed-response withholding emitted 11,745 bytes
+over four calls. All scenarios reported zero unnecessary retries and enforced
+the per-result budget. These are local fixture measurements with variable path
+lengths, not production frequency or timeout-tuning evidence.
+
+Store unit tests use a subprocess watchdog for the real five-second default,
+short private deadlines for shared/exclusive and recovery escalation, compatible
+readers, and error preservation. Recovery accounting uses thread-local controlled
+monotonic time advanced after real filesystem recovery: expiry after the second
+recovery and expiry during the first recovery are checked without
+scheduler-dependent sleeps. A guard restores test overrides on panic. Native
+shared/exclusive release-during-wait tests synchronize unlock with an observed
+contended attempt and use channel watchdogs. The CLI separately proves expiry
+followed by a successful retry launched after confirmed release. CLI contention
+permits two seconds of scheduling tolerance and kills/reaps a contender at its
+nine-second watchdog.
+Whole-command duration is not bounded. Status snapshots include manifest,
+lockfile, installed layout, store contents, and recovery evidence, ignoring access
+timestamps. Status neither acquires transaction locks nor opens the shared store.
+
+These are controlled scenarios, not a production incident sample: response-loss
+frequency and its denominator remain unknown. After cleanup, present-state
+inspection cannot prove invocation identity or reconstruct ownership/ordering
+after later mutations. An `unchanged` inspection describes only that call, not the
+lost mutation. Existing reconciliation and recovery support the tested workflows;
+historical attribution remains explicitly unresolved. Operation IDs and bounded
+durable completion records are therefore deferred pending evidence of a required
+workflow needing that attribution, rather than adding cross-agent coordination
+for isolated worktrees. Native locking behavior remains subject to the existing
+Linux, macOS, and Windows CI matrix.
