@@ -33,7 +33,7 @@ Automation clients can use the compact [agent guide v1](../../docs/agent-guide.m
 tapid init [PATH]
 tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
-tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--json | --result-file <PATH>]
+tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--advisory-db <DIR> [--max-advisory-age <DAYS>]] [--json | --result-file <PATH>]
 tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--json]
 tapid manifest validate [PATH]
 tapid lock verify
@@ -512,6 +512,28 @@ and exit 0 otherwise. Incomplete or unchecked coverage always returns exit 3,
 including when every known finding is below the selected threshold. Invalid
 threshold values return exit 2. JSON and result-file reports record the selected
 level in `data.threshold`.
+
+### Offline OSV advisory snapshot
+
+`audit --advisory-db DIR` checks every reachable locked package from
+`https://registry.npmjs.org` against a directory of [OSV](https://ossf.github.io/osv-schema/)
+records, without network access or a home directory:
+
+```text
+curl -fsSLO https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip
+unzip -q all.zip -d /trusted/osv-npm
+tapid audit --advisory-db /trusted/osv-npm --max-advisory-age 2 --threshold high --json
+```
+
+The directory must be outside the project, and one malformed record fails the
+load. Results are labelled `provider: "osv_snapshot"` and `authenticated: false`:
+OSV data is unsigned and is never treated as verified evidence or stored as
+replay state. Packages from other registry origins or copied/Git sources are
+listed under `data.coverage.unsupported` and make the audit incomplete (exit 3),
+because a private package with a public name is a different package.
+`--max-advisory-age DAYS` marks the audit incomplete when the newest record is
+older than that. This option conflicts with `--provider-config`.
+[ADR 0013](../../docs/adr/0013-osv-public-advisory-source.md) records the decision.
 
 ### Explicit security provider inputs
 

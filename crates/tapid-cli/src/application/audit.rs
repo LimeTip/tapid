@@ -5,9 +5,11 @@ use tapid_lockfile::{ImportedNpmLockfile, Lockfile};
 
 mod collection;
 mod configured;
+mod osv;
 mod requests;
 pub(crate) use collection::{AuditEvidence, AuditFailure, Provider};
 pub(crate) use configured::inspect_configured;
+pub(crate) use osv::{OsvAudit, OsvFreshness};
 
 pub(crate) struct AuditReport {
     pub(crate) failures: Vec<AuditFailure>,
@@ -22,6 +24,8 @@ pub(crate) struct AuditReport {
     pub(crate) unresolved_peers: Option<usize>,
     pub(crate) requestable_occurrences: Option<usize>,
     pub(crate) excluded_occurrences: Option<usize>,
+    /// Unauthenticated public advisory snapshot results, when one was supplied.
+    pub(crate) osv: Option<OsvAudit>,
 }
 
 impl AuditReport {
@@ -29,7 +33,12 @@ impl AuditReport {
         self.outcome = tapid_policy::evaluate_audit(
             self.evidence
                 .iter()
-                .flat_map(|entry| &entry.result.findings),
+                .flat_map(|entry| &entry.result.findings)
+                .chain(
+                    self.osv
+                        .iter()
+                        .flat_map(|osv| osv.findings.iter().map(|f| &f.report)),
+                ),
             self.outcome != tapid_policy::AuditOutcome::Incomplete,
             threshold,
         );
@@ -47,6 +56,28 @@ pub(crate) fn inspect(project: &Path) -> Result<AuditReport, &'static str> {
 pub(crate) fn inspect_with_provider(
     project: &Path,
     provider: Option<&mut Provider<'_>>,
+) -> Result<AuditReport, &'static str> {
+    inspect_sources(project, provider, None)
+}
+
+/// Check the locked graph against a caller-supplied OSV snapshot. Makes no
+/// network request and writes nothing; snapshot inputs inside the project are
+/// rejected so that an audited project cannot supply its own advisory data.
+pub(crate) fn inspect_with_osv(
+    project: &Path,
+    snapshot_dir: &Path,
+    freshness: OsvFreshness,
+) -> Result<AuditReport, &'static str> {
+    configured::external_path(project, snapshot_dir)?;
+    let snapshot = tapid_advisories::OsvSnapshot::from_dir(snapshot_dir)
+        .map_err(|_| "AUDIT_ADVISORY_DB_INVALID")?;
+    inspect_sources(project, None, Some((&snapshot, freshness)))
+}
+
+fn inspect_sources(
+    project: &Path,
+    provider: Option<&mut Provider<'_>>,
+    osv: Option<(&tapid_advisories::OsvSnapshot, OsvFreshness)>,
 ) -> Result<AuditReport, &'static str> {
     let threshold = provider
         .as_ref()
@@ -87,12 +118,32 @@ pub(crate) fn inspect_with_provider(
             entry.paths = paths.paths;
             entry.paths_truncated = paths.truncated;
         }
+        let osv = osv.map(|(snapshot, freshness)| {
+            osv::check(
+                snapshot,
+                freshness,
+                reachable.occurrences.iter().map(|(key, names)| {
+                    let identity = &graph.nodes()[key];
+                    osv::Subject {
+                        key,
+                        registry: identity.source.registry().map(ToString::to_string),
+                        name: identity.name.to_string(),
+                        version: identity.version.to_string(),
+                        requested_names: names.iter().cloned().collect(),
+                    }
+                }),
+                |key| graph.paths_to_key(&roots, key),
+            )
+        });
+        let roots = reachable.roots_recorded || graph.nodes().is_empty();
+        let outcome = osv_outcome(outcome, osv.as_ref(), roots, threshold);
         Ok(AuditReport {
             failures,
             not_checked,
             evidence,
             outcome,
             threshold,
+            osv,
             format: "native",
             recorded_subjects: graph.nodes().len(),
             reachable_subjects: Some(reachable.occurrences.len()),
@@ -132,12 +183,32 @@ pub(crate) fn inspect_with_provider(
             entry.paths = paths.paths;
             entry.paths_truncated = paths.truncated;
         }
+        let osv = osv.map(|(snapshot, freshness)| {
+            osv::check(
+                snapshot,
+                freshness,
+                // Workspace members are local project sources, not packages.
+                reachable.occurrences.iter().filter_map(|(key, names)| {
+                    let package = graph.packages.get(key)?;
+                    Some(osv::Subject {
+                        key,
+                        registry: Some(package.registry.to_string()),
+                        name: package.name.to_string(),
+                        version: package.version.to_string(),
+                        requested_names: names.iter().cloned().collect(),
+                    })
+                }),
+                |key| graph.paths_to_key(&roots, key),
+            )
+        });
+        let outcome = osv_outcome(outcome, osv.as_ref(), true, threshold);
         Ok(AuditReport {
             failures,
             not_checked,
             evidence,
             outcome,
             threshold,
+            osv,
             format: "imported_npm",
             recorded_subjects: graph.packages.len() + graph.workspaces.len(),
             reachable_subjects: Some(reachable.occurrences.len()),
@@ -146,6 +217,26 @@ pub(crate) fn inspect_with_provider(
             requestable_occurrences: Some(inventory.requests.len()),
             excluded_occurrences: Some(inventory.excluded),
         })
+    }
+}
+
+/// Without a signed provider, an OSV snapshot alone decides the outcome. It is
+/// complete only when every reachable package was evaluated against fresh data.
+fn osv_outcome(
+    outcome: tapid_policy::AuditOutcome,
+    osv: Option<&OsvAudit>,
+    roots_recorded: bool,
+    threshold: tapid_policy::AuditThreshold,
+) -> tapid_policy::AuditOutcome {
+    match osv {
+        Some(osv) if outcome == tapid_policy::AuditOutcome::Incomplete => {
+            tapid_policy::evaluate_audit(
+                osv.findings.iter().map(|f| &f.report),
+                roots_recorded && osv.complete(),
+                threshold,
+            )
+        }
+        _ => outcome,
     }
 }
 

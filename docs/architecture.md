@@ -32,6 +32,7 @@ crates/
 ├── tapid-signatures
 ├── tapid-attestations
 ├── tapid-security-provider
+├── tapid-advisories
 ├── tapid-transparency
 └── tapid-test-support
 ```
@@ -100,6 +101,9 @@ A shared type belongs in `tapid-core` only when it is a stable domain value with
   request/collection deadlines. CLI activation, production trust provisioning
   and cache lifecycle remain separate; this foundation does not establish complete
   audit coverage.
+- `tapid-advisories`: offline matching of caller-supplied public OSV advisory
+  snapshots against exact npm-registry versions. Results are unauthenticated and
+  labelled as such; origin applicability stays with the caller. See ADR 0013.
 - `tapid-transparency`: append-only transparency records and verification foundations.
 - `tapid-test-support`: fixtures, fake registries, adversarial inputs, and shared test utilities. Production crates must not depend on it.
 

@@ -12,6 +12,14 @@ pub(crate) struct Args {
     /// Minimum advisory severity that fails CI; malware and unknown severity always fail.
     #[arg(long, value_enum, default_value = "any")]
     pub(crate) threshold: Threshold,
+    /// Directory of OSV advisory records, such as the extracted OSV npm archive.
+    /// Unsigned public data, read offline; it must be outside the project.
+    #[arg(long, value_name = "DIR", conflicts_with = "provider_config")]
+    pub(crate) advisory_db: Option<PathBuf>,
+    /// Treat the advisory snapshot as stale, and the audit as incomplete, when
+    /// its newest record is older than this many days.
+    #[arg(long, value_name = "DAYS", requires = "advisory_db", value_parser = clap::value_parser!(u64).range(1..=3650))]
+    pub(crate) max_advisory_age: Option<u64>,
     /// Explicit provider configuration; never discovered in a project.
     #[arg(long, value_name = "PATH", requires_all = ["inventory_consent", "provider_trust", "replay_state", "credential_mode"])]
     pub(crate) provider_config: Option<PathBuf>,
@@ -85,6 +93,18 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                 CredentialMode::Headless => tapid_security_provider::CredentialMode::Headless,
             },
         )
+    } else if let Some(db) = &args.advisory_db {
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(now) => crate::application::audit::inspect_with_osv(
+                &args.project_dir,
+                db,
+                crate::application::audit::OsvFreshness {
+                    now: now.as_secs(),
+                    max_age: args.max_advisory_age.map(|days| days * 86_400),
+                },
+            ),
+            Err(_) => Err("AUDIT_CLOCK_INVALID"),
+        }
     } else {
         crate::application::audit::inspect(&args.project_dir)
     }
@@ -106,7 +126,9 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
     match report {
         Ok(report) => {
             status = report.outcome.exit_code();
-            if report.evidence.is_empty() {
+            if let Some(osv) = &report.osv {
+                status = osv_summary(&report, osv, status);
+            } else if report.evidence.is_empty() {
                 println!("Audit: not checked; security provider unavailable");
             } else {
                 println!(
@@ -211,7 +233,9 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                     println!("Graph limitation: {count} unresolved peer identities");
                 }
             }
-            if report.evidence.is_empty() {
+            if report.osv.is_some() {
+                println!("Coverage complete: {}", status != 3);
+            } else if report.evidence.is_empty() {
                 println!(
                     "Coverage: incomplete; advisory and reported-malware checks not performed"
                 );
@@ -222,7 +246,7 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                 println!("Security check failed: {}", failure.code);
             }
             println!("Unchecked occurrences: {}", report.not_checked);
-            if report.evidence.is_empty() && report.failures.is_empty() {
+            if report.evidence.is_empty() && report.failures.is_empty() && report.osv.is_none() {
                 println!("Artifact analysis: not checked. Live requests: 0");
             } else {
                 println!("Artifact analysis: not checked");
@@ -231,4 +255,82 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
         Err(code) => eprintln!("Audit failed: {code}"),
     }
     ExitCode::from(if file_status == Some(3) { 3 } else { status })
+}
+
+/// Human summary of unsigned OSV snapshot results; returns the updated status.
+fn osv_summary(
+    report: &crate::application::audit::AuditReport,
+    osv: &crate::application::audit::OsvAudit,
+    mut status: u8,
+) -> u8 {
+    println!(
+        "Audit: {}",
+        match report.outcome {
+            tapid_policy::AuditOutcome::BelowThreshold if osv.findings.is_empty() =>
+                "no known findings in the advisory snapshot",
+            tapid_policy::AuditOutcome::BelowThreshold => "findings below threshold",
+            tapid_policy::AuditOutcome::Findings => "findings",
+            tapid_policy::AuditOutcome::Incomplete => "incomplete",
+        }
+    );
+    println!(
+        "Source: OSV snapshot {} ({} records, newest {}), unauthenticated, offline",
+        osv.digest,
+        osv.records,
+        osv.newest_modified
+            .map_or_else(|| "unknown".to_owned(), |t| t.to_string()),
+    );
+    if osv.stale {
+        println!("Advisory snapshot is older than --max-advisory-age");
+    }
+    for finding in osv.findings.iter().take(100) {
+        let (line, shortened) = crate::output::json::text(format!(
+            "{} revision {}: {:?} {:?}; {}@{}; severity {}; fixes {}; {}",
+            finding.report.id,
+            finding.report.revision,
+            finding.report.classification,
+            finding.report.state,
+            finding.name,
+            finding.version,
+            finding.report.severity.as_deref().unwrap_or("unknown"),
+            finding
+                .report
+                .fixes
+                .iter()
+                .map(|f| f.version.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            finding.report.summary,
+        ));
+        println!("{line}");
+        if let Some(path) = finding.paths.first() {
+            let (path, _) = crate::output::json::text(
+                path.steps
+                    .iter()
+                    .map(|step| step.via.as_deref().unwrap_or(&step.key))
+                    .collect::<Vec<_>>()
+                    .join(" -> "),
+            );
+            println!("Example dependency path: {path}");
+        }
+        if shortened {
+            status = 3;
+        }
+    }
+    if osv.findings.len() > 100 {
+        println!("Findings display truncated at 100 reports");
+        status = 3;
+    }
+    println!("Checked packages: {}", osv.checked);
+    if !osv.unsupported.is_empty() {
+        println!(
+            "Not covered: {} packages from origins other than the npm registry or from copied/Git sources",
+            osv.unsupported.len()
+        );
+    }
+    for gap in osv.limitations.iter().take(100) {
+        let (line, _) = crate::output::json::text(format!("Limitation: {}", gap.reason));
+        println!("{line}");
+    }
+    status
 }
