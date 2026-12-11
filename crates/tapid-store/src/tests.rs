@@ -444,6 +444,57 @@ fn racing_matching_artifact_is_accepted_and_preserved() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[test]
+fn racing_directory_artifact_is_rejected_and_preserved() {
+    let project = tapid_test_support::TempProject::new("racing-directory").unwrap();
+    let store = Store::new(project.path());
+    let bytes = b"expected artifact";
+    let expected = digest(bytes);
+    let destination = store.artifact_path(&expected);
+    struct CompetingReader {
+        destination: PathBuf,
+        input: Cursor<&'static [u8]>,
+        inserted: bool,
+    }
+    impl Read for CompetingReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if !self.inserted {
+                fs::create_dir_all(self.destination.parent().unwrap())?;
+                fs::create_dir(&self.destination)?;
+                fs::write(self.destination.join("sentinel"), b"competitor contents")?;
+                self.inserted = true;
+            }
+            self.input.read(buffer)
+        }
+    }
+    let mut reader = CompetingReader {
+        destination: destination.clone(),
+        input: Cursor::new(bytes),
+        inserted: false,
+    };
+    let result = store.ingest(&expected, &mut reader);
+    assert!(reader.inserted, "competitor setup must complete");
+    assert_eq!(reader.input.position(), bytes.len() as u64);
+    assert!(matches!(result, Err(IngestError::Io(_))));
+    assert!(fs::symlink_metadata(&destination).unwrap().is_dir());
+    assert_eq!(
+        fs::read(destination.join("sentinel")).unwrap(),
+        b"competitor contents"
+    );
+    let entries = fs::read_dir(&destination)
+        .unwrap()
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(
+        fs::read_dir(project.path().join(".staging"))
+            .unwrap()
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Recognize unavailable Windows symlink support, including missing privilege 1314.
 fn symlink_creation_unavailable(error: &io::Error) -> bool {
     matches!(
@@ -559,6 +610,91 @@ fn no_follow_artifact_open_rejects_symlink() {
 
     assert!(result.is_err());
     let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn racing_fifo_artifact_is_rejected_and_preserved() {
+    use std::os::unix::fs::FileTypeExt;
+
+    const CHILD_MARKER: &str = "TAPID_TEST_RACING_FIFO_CHILD";
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        let project = tapid_test_support::TempProject::new("racing-fifo").unwrap();
+        let store = Store::new(project.path());
+        let bytes = b"expected artifact";
+        let expected = digest(bytes);
+        let destination = store.artifact_path(&expected);
+        struct CompetingReader {
+            destination: PathBuf,
+            input: Cursor<&'static [u8]>,
+            inserted: bool,
+        }
+        impl Read for CompetingReader {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                if !self.inserted {
+                    fs::create_dir_all(self.destination.parent().unwrap())?;
+                    let status = std::process::Command::new("mkfifo")
+                        .args(["-m", "600"])
+                        .arg(&self.destination)
+                        .status()?;
+                    if !status.success() {
+                        return Err(io::Error::other(format!("mkfifo failed: {status}")));
+                    }
+                    self.inserted = true;
+                }
+                self.input.read(buffer)
+            }
+        }
+        let mut reader = CompetingReader {
+            destination: destination.clone(),
+            input: Cursor::new(bytes),
+            inserted: false,
+        };
+        let result = store.ingest(&expected, &mut reader);
+        assert!(reader.inserted, "competitor setup must complete");
+        assert_eq!(reader.input.position(), bytes.len() as u64);
+        assert!(matches!(
+            result,
+            Err(IngestError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert!(
+            fs::symlink_metadata(&destination)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+        assert!(
+            fs::read_dir(project.path().join(".staging"))
+                .unwrap()
+                .collect::<io::Result<Vec<_>>>()
+                .unwrap()
+                .is_empty()
+        );
+        return;
+    }
+
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("tests::racing_fifo_artifact_is_rejected_and_preserved")
+        .env(CHILD_MARKER, "1")
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "FIFO ingestion subprocess failed: {status}"
+            );
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("ingesting a competing FIFO blocked instead of rejecting it");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 #[cfg(unix)]
@@ -1356,6 +1492,116 @@ fn snapshot_drop_preserves_a_replaced_reservation() {
     fs::write(reservation.join("replacement"), b"keep").unwrap();
     drop(snapshot);
     assert_eq!(fs::read(reservation.join("replacement")).unwrap(), b"keep");
+}
+
+#[test]
+fn archive_resource_failure_cannot_be_published_by_the_transaction() {
+    use tapid_archive::{
+        ArchiveFormat, ArchiveLimits, ExtractError, ValidationError, ValidationLimits,
+    };
+
+    // Keep the fixture local: two ordinary ustar files with six-byte payloads.
+    let mut archive = Vec::new();
+    for name in ["first", "second"] {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[124..136].copy_from_slice(b"00000000006\0");
+        header[148..156].fill(b' ');
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+        header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+        archive.extend_from_slice(&header);
+        archive.extend_from_slice(b"abcdef");
+        archive.resize(archive.len() + 506, 0);
+    }
+    archive.extend_from_slice(&[0; 1024]);
+    let defaults = ValidationLimits::default();
+    for (validation, expected) in [
+        (
+            ValidationLimits {
+                max_entries: 1,
+                ..defaults
+            },
+            ValidationError::TooManyEntries,
+        ),
+        (
+            ValidationLimits {
+                max_path_bytes: 4,
+                ..defaults
+            },
+            ValidationError::PathTooLong,
+        ),
+        (
+            ValidationLimits {
+                max_entry_size: 5,
+                ..defaults
+            },
+            ValidationError::EntryTooLarge {
+                path: "first".into(),
+                size: 6,
+            },
+        ),
+        (
+            ValidationLimits {
+                max_total_size: 10,
+                ..defaults
+            },
+            ValidationError::TotalSizeExceeded,
+        ),
+    ] {
+        let project = tapid_test_support::TempProject::new("archive-limit-publication").unwrap();
+        project
+            .write("existing/package.json", b"existing content")
+            .unwrap();
+        let source = project.path().join("existing");
+        let existing: ArtifactDigest = tapid_archive::canonical_tree_digest(&source)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let store = Store::new(project.path().join("store"));
+        store.activate_verified_tree(&existing, &source).unwrap();
+        let prior = store.verified_tree_path(&existing).unwrap();
+        let prior_marker = fs::read(prior.join(".tapid-tree")).unwrap();
+        let rejected = digest(b"rejected candidate tree");
+        let mut transaction = store.transaction();
+        let error = transaction
+            .stage_archive(
+                &archive,
+                &digest(&archive),
+                &rejected,
+                ArchiveFormat::Tar,
+                ArchiveLimits {
+                    validation,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(error, IngestError::Archive(ExtractError::Invalid(ref actual)) if actual == &expected),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_dir(store.root().join(".staging")).unwrap().count(),
+            0
+        );
+        // A caller continuing with publication must not register the failed tree.
+        transaction.publish().unwrap().commit().unwrap();
+        assert!(!store.root().join("trees").join(rejected.as_str()).exists());
+        assert_eq!(fs::read_dir(store.root().join("trees")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(prior.join("package.json")).unwrap(),
+            b"existing content"
+        );
+        assert_eq!(fs::read(prior.join(".tapid-tree")).unwrap(), prior_marker);
+        assert!(store.verified_tree_path(&existing).is_ok());
+        assert_eq!(
+            fs::read_dir(store.root().join(".staging")).unwrap().count(),
+            0
+        );
+    }
 }
 
 /// A separate process makes an unbounded acquisition fail under a watchdog.
