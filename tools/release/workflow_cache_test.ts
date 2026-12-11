@@ -57,6 +57,16 @@ test('Test bootstrap rejects omitted, wrong, unstable and overbroad keys', async
   }
 });
 
+// Draft pull requests skip the expensive lanes and run only the Ubuntu Test leg.
+// Snapshots normalize exactly that reviewed gating, so any other change still fails.
+const readyOnly = '    if: ${{ !github.event.pull_request.draft }}\n';
+const draftMatrix = `        # Draft pull requests run only the Ubuntu leg; ready_for_review runs all three.
+        os: \${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}\n`;
+const withoutDraftGate = (owner: string, gate: string, original: string) => {
+  assert.equal(owner.split(gate).length - 1, 1, 'expected exactly one reviewed draft gate');
+  return owner.replace(gate, original);
+};
+
 const cacheName = 'Cache ARM release build dependencies';
 const assertArmCache = (ci: string) => {
   const arm = job(ci, 'release-platform-build');
@@ -66,9 +76,10 @@ const assertArmCache = (ci: string) => {
   assert(arm.indexOf(cache) < arm.indexOf(step(arm, 'Build release target')));
   // Pre-Stage-6 owner snapshot: native runners, both targets, release/locked build,
   // binary paths and architecture assertions. Update only after reviewing scope.
-  assert.equal(digest(arm.replace(cache, '')), '229ab398815e869c840b8f53cc8cce8206f937a6d89252d4223f1e27586d8d9f');
+  assert.equal(digest(withoutDraftGate(arm.replace(cache, ''), readyOnly, '')), '229ab398815e869c840b8f53cc8cce8206f937a6d89252d4223f1e27586d8d9f');
   assertTestBootstrap(ci);
-  assert.equal((ci.match(/uses: Swatinem\/rust-cache@/g) || []).length, 7);
+  // Seven reviewed owners plus the native consumer legs' default-key build cache.
+  assert.equal((ci.match(/uses: Swatinem\/rust-cache@/g) || []).length, 8);
 };
 
 test('ARM dependency cache retains both real native release builds and consistent reviewed pins', async () => {
@@ -193,7 +204,8 @@ const assertInstallerCache = (ci: string) => {
   // native tests, standard Node prerequisites and TypeScript helpers retain the merged snapshot.
   // The reviewed native Windows key/write acceptance step is included in this snapshot.
   assertTestBootstrap(ci);
-  const withoutGuard = guardNames.reduce((text, name) => text.replace(step(native, name), ''), native);
+  const ungated = withoutDraftGate(native, draftMatrix, '        os: [ubuntu-latest, macos-latest, windows-latest]\n');
+  const withoutGuard = guardNames.reduce((text, name) => text.replace(step(native, name), ''), ungated);
   const original = withoutGuard.replace(testCacheInputs, '').replaceAll(compilerEnv, '').replaceAll(pin, 'Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2');
   assert.equal(digest(original), 'f530830f1bfb6c648463c728c67aba74bc522041b4bb1555ac1fc2cf4c48c13a');
 };
