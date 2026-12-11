@@ -11,8 +11,14 @@ function fixture() {
   ] }] };
 }
 
-test("one independent approval and enforced freshness permit automation", () => {
+test("one release approval and enforced freshness permit automation", () => {
   deepEqual(validateReleasePolicy(fixture()), { additionalCratesApproval: false });
+});
+
+test("a sole maintainer may approve a release they started (ADR 0012)", () => {
+  const state = fixture();
+  state.stableRelease.protection_rules[0].prevent_self_review = false;
+  deepEqual(validateReleasePolicy(state), { additionalCratesApproval: false });
 });
 
 test("activation permits the existing crates reviewer and reports the additional approval", () => {
@@ -20,7 +26,7 @@ test("activation permits the existing crates reviewer and reports the additional
   state.cratesRelease.protection_rules = structuredClone(state.stableRelease.protection_rules);
   deepEqual(validateReleasePolicy(state), { additionalCratesApproval: true });
   state.stableRelease.protection_rules = [];
-  throws(() => validateReleasePolicy(state), /independent reviewer/);
+  throws(() => validateReleasePolicy(state), /requires a release reviewer/);
 });
 
 test("an extra crates approval cannot substitute for publication protections", () => {
@@ -41,7 +47,6 @@ test("an extra crates approval cannot substitute for publication protections", (
 test("missing or bypassable environment approval fails with setup guidance", () => {
   for (const mutate of [
     (state: ReturnType<typeof fixture>) => { state.stableRelease.can_admins_bypass = true; },
-    (state: ReturnType<typeof fixture>) => { state.stableRelease.protection_rules[0].prevent_self_review = false; },
     (state: ReturnType<typeof fixture>) => { state.stableRelease.protection_rules[0].reviewers = []; },
     (state: ReturnType<typeof fixture>) => { state.stableRelease.protection_rules = []; },
     (state: ReturnType<typeof fixture>) => { state.cratesRelease.can_admins_bypass = true; },
