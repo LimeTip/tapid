@@ -135,7 +135,7 @@ The automatic lane uses these boundaries:
 1. A normal release PR reviews versions, dependency requirements, lockfiles, notes, and release intent.
 2. Merging starts candidate preparation on protected `main`; it does not immediately publish.
 3. The candidate summary binds the selected source commit, archive and installer bytes, notes, and exact crate plan. Required checks and package compatibility run before approval. The required `Release intent freshness` PR status and strict up-to-date protection prevent merging an intent analyzed from stale `main`.
-4. An independent `stable-release` reviewer authorizes the entire candidate, including later GitHub and crates.io publication. Self-review prevention remains enabled.
+4. A `stable-release` reviewer authorizes the entire candidate, including later GitHub and crates.io publication. The reviewer may be the maintainer who started the run ([ADR 0012](adr/0012-maintainer-self-approved-releases.md)).
 5. The workflow signs, creates or safely resumes the draft, and verifies its exact assets before automatic promotion.
 6. Public installer and upgrade smoke must pass before automatic crates.io publication.
 7. The main-only `crates-io-release` environment retains its OIDC identity. Once the reviewed setup is active, it has no second reviewer requirement.
@@ -179,7 +179,7 @@ The draft job uses that environment's existing `TAPID_RELEASE_ED25519_PRIVATE_KE
 secret and key-ID variable. Verify that the environment permits the intended
 release-tag ref if using automatic tag-triggered signing. A `main`-only policy
 requires dispatching the release workflow from `main` after the tag exists;
-never bypass its independent approval. See
+never bypass its approval. See
 [release key management](security/release-key-management.md).
 
 Set the intended values explicitly:
@@ -246,6 +246,8 @@ The tag-triggered workflow must:
 Warnings and notices are evidence, not harmless decoration. Inspect the workflow annotations even when every job is green. Upgrade deprecated action runtimes and validate announced runner-image migrations in an ordinary pull request before their deadlines.
 
 ### 4. Review the draft by numeric release ID
+
+The [pre-publication installer investigation](release-automation.md#pre-publication-installer-investigation-126) records why an exact-byte installer fixture was not added. Draft binary execution does not establish canonical installer execution; public endpoint smoke remains separate.
 
 A draft is not public and some tag-based REST endpoints return 404 for drafts. List releases, including drafts, identify exactly one matching tag, and retain its numeric ID. Use that ID for subsequent API reads and asset downloads.
 
@@ -356,6 +358,40 @@ Each platform must:
 
 The scheduled daily run covers Linux; release and manual runs cover Linux, macOS, and Windows. Historical latest versions through 0.0.10 explicitly skip the new truthful-repeat assertion. The canonical documentation upgrade check remains separate. Matching source and destination releases demonstrate repeated installation, not a previous-version upgrade.
 
+Public smoke first runs a Linux public-inventory job, using the captured selected
+and latest tags and source commits. Public GitHub metadata and asset reads send
+no credentials. Both selected and latest releases must explicitly be public,
+stable, and immutable in GitHub metadata. The current protocol requires exactly `expectedAssets(tag)` from
+`tools/release/candidate.ts`, including all six archives. A source-built read-only
+verifier authenticates the production signature and checks each archive's original
+members without executing foreign binaries. The record and checksum generators
+bind the downloaded bytes, sizes, versions, and immutable URLs. Owned versioned
+and latest record/signature routes must match; immutable signatures do not expire.
+Historical installer verification remains separate and is explicitly reported.
+
+Generated installers must match templates at the corresponding source commit;
+website installers must match captured latest. Both native lanes execute default
+discovery without a version or record override, in temporary homes and install
+roots, and run the real npm quickstart and frozen replay against that executable.
+Selected and latest consumer evidence remains separate even when their tags match.
+A concurrent promotion that changes public latest after capture fails the run.
+
+The website source is maintained outside this repository. Inventory discovers
+release-documentation links under `/docs/releases/` from the public homepage and
+performs bounded reads of those same-origin routes. Missing navigation or an
+unreachable route fails; HTTP success does not substitute for native installation.
+
+Rerun **Public installer smoke** using `release_tag` for an explicit stable tag,
+or leave it empty to capture GitHub latest stable. Reruns only read releases.
+The final **Public smoke report** job runs after failures and requires inventory
+and every required native result. `public-smoke-summary` contains JSON and Markdown
+with run identity, selected/latest commits, asset sizes/digests and public URLs,
+platform outcomes, failures and skips. Missing, malformed, or mismatched artifacts
+fail aggregation. Scheduled evidence is labeled **scheduled Linux only** and does
+not establish cross-platform acceptance. Diagnostic records and existing installer,
+consumer, and upgrade artifacts are retained on failures. These checks do not
+establish complete crates.io publication or fresh hosted evidence by themselves.
+
 Read the job steps and logs. Do not infer real installation from workflow success alone.
 
 The supplemental root-script fixture uses `tests/fixtures/validate_consumer_project.js`
@@ -416,8 +452,7 @@ Review the exact missing package/version sequence. Every package in that plan mu
 The GitHub environment must:
 
 - allow the workflow run from `main`;
-- require independent approval;
-- prevent the dispatching actor from approving the same deployment.
+- require approval from a configured reviewer, who may be the dispatching maintainer.
 
 Dispatch the trusted workflow from `main` only after separate explicit approval:
 
@@ -582,7 +617,7 @@ Record the following for every release in the release issue, pull request, or op
 - public smoke run ID, tagged commit, three job names, and conclusions;
 - crates.io dry-run plan;
 - Trusted Publisher verification result;
-- release coordinator run ID and independent candidate approval state;
+- release coordinator run ID and candidate approval state;
 - published package/version set;
 - clean registry installation command and binary output;
 - final public endpoint and repository-state verification.

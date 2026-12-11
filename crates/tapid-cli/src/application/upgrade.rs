@@ -431,9 +431,28 @@ fn persist_activated_release(
     digest: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
+    persist_activated_release_with(
+        destination,
+        state_path,
+        state,
+        digest,
+        bytes,
+        prune_cached_artifacts,
+    )
+}
+
+// Pruning superseded cache files is best effort after the release state is durable.
+fn persist_activated_release_with(
+    destination: &Path,
+    state_path: &Path,
+    state: &ReleaseState,
+    digest: &str,
+    bytes: &[u8],
+    prune: impl FnOnce(&Path, &str) -> Result<(), String>,
+) -> Result<(), String> {
     write_cached_artifact(destination, digest, bytes)?;
     write_release_state(state_path, state).map_err(|error| error.to_string())?;
-    let _ = prune_cached_artifacts(destination, digest);
+    let _ = prune(destination, digest);
     Ok(())
 }
 
@@ -790,36 +809,45 @@ mod upgrade_tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(unix)]
+    // Inject the cleanup failure instead of relying on directory permission bits:
+    // root and CAP_DAC_OVERRIDE ignore them, and agent containers often run as root.
     #[test]
     fn cache_cleanup_failure_does_not_report_activation_failure() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = temp("cache-cleanup-failure");
-        let cache_directory = root.join("cache");
-        let destination = cache_directory.join("tapid");
+        let destination = root.join("tapid");
         let state_path = root.join(".tapid-release-state.json");
-        fs::create_dir_all(&cache_directory).unwrap();
-
-        let bytes = b"current artifact";
-        let digest = format!("{:x}", sha2::Sha256::digest(bytes));
-        fs::write(super::cached_artifact_path(&destination, &digest), bytes).unwrap();
         let stale_digest = format!("{:x}", sha2::Sha256::digest(b"stale artifact"));
         let stale_path = super::cached_artifact_path(&destination, &stale_digest);
         fs::write(&stale_path, b"stale artifact").unwrap();
-        fs::set_permissions(&cache_directory, fs::Permissions::from_mode(0o500)).unwrap();
 
+        let bytes = b"current artifact";
+        let digest = format!("{:x}", sha2::Sha256::digest(bytes));
         let state = ReleaseState::new("0.0.7", 7, digest.clone()).unwrap();
-        let result = persist_activated_release(&destination, &state_path, &state, &digest, bytes);
+        let mut pruned = None;
+        let result = super::persist_activated_release_with(
+            &destination,
+            &state_path,
+            &state,
+            &digest,
+            bytes,
+            |destination, current| {
+                pruned = Some((destination.to_owned(), current.to_owned()));
+                Err("injected cache cleanup failure".to_owned())
+            },
+        );
 
-        fs::set_permissions(&cache_directory, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(result.is_ok());
+        assert_eq!(pruned, Some((destination.clone(), digest.clone())));
         assert_eq!(
             read_release_state(&state_path)
                 .unwrap()
                 .last_known_good
                 .artifact_sha256,
             digest
+        );
+        assert_eq!(
+            fs::read(super::cached_artifact_path(&destination, &digest)).unwrap(),
+            bytes
         );
         assert!(stale_path.exists());
         fs::remove_dir_all(root).unwrap();
