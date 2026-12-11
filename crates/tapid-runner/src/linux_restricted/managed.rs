@@ -75,10 +75,38 @@ pub(super) fn probe_cgroup_delegation() -> CgroupProbe {
         return CgroupProbe::NotCgroupV2;
     }
     // ManagedTree rejects set-id callers first, so real and effective IDs agree here.
-    let writable = unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0;
-    let controllers = fs::read_to_string(parent.join("cgroup.subtree_control")).unwrap_or_default();
-    let enabled = |name: &str| controllers.split_whitespace().any(|item| item == name);
-    if writable && enabled("memory") && enabled("pids") && parent.join("cgroup.kill").exists() {
+    cgroup_delegation(&CgroupInterfaces {
+        writable: unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0,
+        subtree_control: fs::read_to_string(parent.join("cgroup.subtree_control"))
+            .unwrap_or_default(),
+        // Only the hierarchy root lacks cgroup.type.
+        hierarchy_root: !parent.join("cgroup.type").exists(),
+        kill: parent.join("cgroup.kill").exists(),
+    })
+}
+
+/// What the parent group exposes to an unprivileged reader.
+pub(super) struct CgroupInterfaces {
+    pub(super) writable: bool,
+    pub(super) subtree_control: String,
+    pub(super) hierarchy_root: bool,
+    pub(super) kill: bool,
+}
+
+/// The kernel omits cgroup.kill only on the hierarchy root; elsewhere its absence means the
+/// kernel cannot kill the managed child group, which opens its own interface.
+pub(super) fn cgroup_delegation(parent: &CgroupInterfaces) -> CgroupProbe {
+    let enabled = |name: &str| {
+        parent
+            .subtree_control
+            .split_whitespace()
+            .any(|item| item == name)
+    };
+    if parent.writable
+        && enabled("memory")
+        && enabled("pids")
+        && (parent.kill || parent.hierarchy_root)
+    {
         CgroupProbe::Delegated
     } else {
         CgroupProbe::NotDelegated

@@ -1094,6 +1094,26 @@ fn backend_identity() -> BackendIdentity {
     .expect("static Linux identity is valid")
 }
 
+/// Asks the kernel, without installing anything, whether filter mode supports every action the
+/// restricted filter returns.
+fn kernel_seccomp_filter_available() -> bool {
+    const SECCOMP_GET_ACTION_AVAIL: libc::c_ulong = 2;
+    [
+        SECCOMP_RET_KILL_PROCESS,
+        SECCOMP_RET_ERRNO,
+        SECCOMP_RET_ALLOW,
+    ]
+    .iter()
+    .all(|action| unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            SECCOMP_GET_ACTION_AVAIL,
+            0 as libc::c_ulong,
+            action as *const u32,
+        ) == 0
+    })
+}
+
 /// Read-only probe of the prerequisites `containment_support` and the ManagedTree preflight
 /// check. Creates no cgroup or namespace; launch repeats every check.
 pub(super) fn host_containment() -> crate::host::HostContainmentReport {
@@ -1102,7 +1122,7 @@ pub(super) fn host_containment() -> crate::host::HostContainmentReport {
         HostSupport,
     };
     let abi = landlock_abi();
-    let seccomp = seccomp_filter(false, false).is_ok();
+    let seccomp = seccomp_filter(false, false).is_ok() && kernel_seccomp_filter_available();
     let restricted = match abi {
         None => HostSupport::Unavailable(Reason::LandlockUnavailable),
         Some(abi) if abi < 3 => HostSupport::Unavailable(Reason::LandlockAbiTooOld),
