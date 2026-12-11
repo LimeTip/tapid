@@ -1535,6 +1535,7 @@ dependencies = [
  "sha2 0.10.9",
  "tapid-core",
  "tapid-manifest",
+ "tapid-test-support",
 ]
 
 [[package]]
