@@ -21,7 +21,7 @@ directly, so a `noexec` temporary mount produces `PermissionDenied` even with th
 correct executable mode. For an isolated worker with a non-executable default
 temporary mount, configure `TMPDIR` before starting Node/Cargo to an absolute,
 private directory on the worker's executable workspace filesystem. For example,
-from the repository root:
+from the repository root, this runs a focused library check:
 
 ```sh
 mkdir -p target/test-tmp
@@ -29,11 +29,15 @@ chmod 700 target/test-tmp
 TMPDIR="$PWD/target/test-tmp" CARGO_TARGET_DIR=target node --experimental-strip-types scripts/dev.ts test -p tapid --lib --locked
 ```
 
-This selects fixture storage through the existing runtime API; do not replace
+Confirm execution permissions inside the worker itself; a successful host run
+does not establish worker mount policy. This selects fixture storage through the
+existing runtime API, not test behavior or containment policy. Do not replace
 direct executable launches with shell invocations or skip execution assertions.
 If execution is still denied, inspect the worker mount/security policy before
-attributing the failure to executable permissions. This configuration does not
-supply native containment prerequisites or establish native platform support.
+attributing the failure to executable permissions; changing `TMPDIR` cannot
+override a sandbox execution denial. This configuration does not supply native
+containment prerequisites or establish native platform support. The full local
+lane under [Before handoff](#before-handoff) remains required when applicable.
 
 Keep validation inside the isolated worker, without host credentials or an
 unsandboxed host fallback. Check both mount options and worker execution policy
@@ -58,6 +62,19 @@ node --experimental-strip-types scripts/dev.ts <cargo arguments>
 The wrapper selects `<git-common-dir>/target/dev` using Git's canonical common directory for every repository layout. For a conventional checkout this is `<primary-checkout>/.git/target/dev`. All worktrees of the same repository and the nested integration workspace reuse that directory. Distinct Git common directories have separate caches, including bare and custom layouts. Existing conventional-checkout artifacts in `<primary-checkout>/target/dev` are not reused at the new path, so its first build is cold. Cargo still checks source changes, toolchains, profiles, features, and compiler flags; incompatible artifacts are rebuilt. Concurrent Cargo builds sharing a target directory may wait for its build lock. Keep compiler flags consistent to maximize reuse.
 
 An explicit `CARGO_TARGET_DIR` takes precedence. Direct `cargo` commands use the root worktree's `target` directory for both workspaces through `.cargo/config.toml`, but do not share it across worktrees. Commands and documentation that need a binary should obtain the target path from `node --experimental-strip-types scripts/dev.ts metadata --no-deps --format-version 1 --locked` rather than assume `target/debug/tapid` after a wrapper build.
+
+Cargo defaults to one compilation job through `.cargo/config.toml`, so isolated
+validation commands also use bounded compilation concurrency without an extra
+environment setup step. Larger machines can override this with `CARGO_BUILD_JOBS`
+or `--jobs`. For memory-constrained isolated workers, keep `CARGO_BUILD_JOBS=1` in the worker
+environment for the entire validation command. Multiple concurrent compiler
+processes can increase peak memory use. If a compiler exits with
+`SIGKILL` without a Rust diagnostic, inspect worker memory limits and competing
+builds before treating it as a source failure; the signal alone does not establish
+the cause. Retry the unchanged validation lane with one build job, preserving all
+features, targets and checks. This limits compilation concurrency, not test
+coverage or libtest concurrency. If a single compiler still exceeds the worker's
+limit, provision more worker memory. An interrupted build is not passing evidence.
 
 Windows native no-network execution tests require the administrator-installed guard. Install it once with `tapid sandbox install` from an administrator terminal, then run tests as the ordinary user; missing setup fails closed. Explicit network grants use the standard-user broker independently. The Windows CI test job installs the guard before native tests and uninstalls it afterward. Its separate `guard_owned_namespace_removal` control runs with `--ignored` under administrator rights against unique metadata-only WFP GUIDs, testing rollback and idempotent removal without creating filters or touching the production namespace.
 

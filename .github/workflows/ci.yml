@@ -485,17 +485,12 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.consumer_os) }}
         # Keep all released, non-EOL majors from https://nodejs.org/en/about/previous-releases.
         node-version: ['26', '24', '22']
-        include:
-          - os: ubuntu-latest
-            shell: bash
-          - os: macos-latest
-            shell: bash
-          - os: windows-latest
-            shell: pwsh
       # Hosted Windows CI complements native Windows 11 acceptance on VM 126.
+    # Derive the shell from the OS: include entries for an OS that lane
+    # selection left out would add extra matrix legs without a Node version.
     defaults:
       run:
-        shell: ${{ matrix.shell }}
+        shell: ${{ matrix.os == 'windows-latest' && 'pwsh' || 'bash' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
