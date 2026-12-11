@@ -20,40 +20,78 @@ const LIMITATIONS: &[&str] = &[
     "host administrators and concurrent host filesystem mutation remain outside the containment boundary",
 ];
 
+/// The parent of this process's cgroup v2 group, where each managed child group is created.
+fn delegated_parent() -> Result<PathBuf, ExecutionError> {
+    let membership = fs::read_to_string("/proc/self/cgroup")
+        .map_err(|e| unsupported(&format!("cannot read cgroup membership: {e}")))?;
+    let membership = membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .ok_or_else(|| unsupported("cgroup v2 membership is unavailable"))?;
+    let relative = Path::new(membership)
+        .strip_prefix("/")
+        .map_err(|_| unsupported("invalid cgroup membership"))?;
+    if relative
+        .components()
+        .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(unsupported("noncanonical cgroup membership"));
+    }
+    let root = fs::canonicalize("/sys/fs/cgroup")
+        .map_err(|e| unsupported(&format!("cannot resolve cgroup v2 mount: {e}")))?;
+    let current = root.join(relative);
+    let parent = if current == root {
+        root.clone()
+    } else {
+        current.parent().unwrap().to_path_buf()
+    };
+    let parent = fs::canonicalize(parent)
+        .map_err(|e| unsupported(&format!("cannot resolve delegated cgroup parent: {e}")))?;
+    if !parent.starts_with(&root) {
+        return Err(unsupported("delegated cgroup parent escapes cgroup mount"));
+    }
+    Ok(parent)
+}
+
+/// Observable cgroup prerequisites for creating a managed child group, without creating one.
+pub(super) enum CgroupProbe {
+    Delegated,
+    NotCgroupV2,
+    NotDelegated,
+}
+
+pub(super) fn probe_cgroup_delegation() -> CgroupProbe {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(parent) = delegated_parent() else {
+        return CgroupProbe::NotCgroupV2;
+    };
+    let Ok(path) = std::ffi::CString::new(parent.as_os_str().as_bytes()) else {
+        return CgroupProbe::NotCgroupV2;
+    };
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut stat) } != 0
+        || stat.f_type != libc::CGROUP2_SUPER_MAGIC as libc::c_long
+    {
+        return CgroupProbe::NotCgroupV2;
+    }
+    // ManagedTree rejects set-id callers first, so real and effective IDs agree here.
+    let writable = unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0;
+    let controllers = fs::read_to_string(parent.join("cgroup.subtree_control")).unwrap_or_default();
+    let enabled = |name: &str| controllers.split_whitespace().any(|item| item == name);
+    if writable && enabled("memory") && enabled("pids") && parent.join("cgroup.kill").exists() {
+        CgroupProbe::Delegated
+    } else {
+        CgroupProbe::NotDelegated
+    }
+}
+
 struct Cgroup {
     path: PathBuf,
     directory: File,
 }
 impl Cgroup {
     fn prepare(limits: &ExecutionLimits) -> Result<Self, ExecutionError> {
-        let membership = fs::read_to_string("/proc/self/cgroup")
-            .map_err(|e| unsupported(&format!("cannot read cgroup membership: {e}")))?;
-        let membership = membership
-            .lines()
-            .find_map(|line| line.strip_prefix("0::"))
-            .ok_or_else(|| unsupported("cgroup v2 membership is unavailable"))?;
-        let relative = Path::new(membership)
-            .strip_prefix("/")
-            .map_err(|_| unsupported("invalid cgroup membership"))?;
-        if relative
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-        {
-            return Err(unsupported("noncanonical cgroup membership"));
-        }
-        let root = fs::canonicalize("/sys/fs/cgroup")
-            .map_err(|e| unsupported(&format!("cannot resolve cgroup v2 mount: {e}")))?;
-        let current = root.join(relative);
-        let parent = if current == root {
-            root.clone()
-        } else {
-            current.parent().unwrap().to_path_buf()
-        };
-        let parent = fs::canonicalize(parent)
-            .map_err(|e| unsupported(&format!("cannot resolve delegated cgroup parent: {e}")))?;
-        if !parent.starts_with(&root) {
-            return Err(unsupported("delegated cgroup parent escapes cgroup mount"));
-        }
+        let parent = delegated_parent()?;
         let mut random = [0u8; 16];
         File::open("/dev/urandom")
             .and_then(|mut file| file.read_exact(&mut random))

@@ -1094,6 +1094,89 @@ fn backend_identity() -> BackendIdentity {
     .expect("static Linux identity is valid")
 }
 
+/// Read-only probe of the prerequisites `containment_support` and the ManagedTree preflight
+/// check. Creates no cgroup or namespace; launch repeats every check.
+pub(super) fn host_containment() -> crate::host::HostContainmentReport {
+    use crate::host::{
+        ContainmentUnavailableReason as Reason, HostContainmentReport, HostFactValue as Fact,
+        HostSupport,
+    };
+    let abi = landlock_abi();
+    let seccomp = seccomp_filter(false, false).is_ok();
+    let restricted = match abi {
+        None => HostSupport::Unavailable(Reason::LandlockUnavailable),
+        Some(abi) if abi < 3 => HostSupport::Unavailable(Reason::LandlockAbiTooOld),
+        Some(_) if !seccomp => HostSupport::Unavailable(Reason::SeccompUnavailable),
+        Some(_) => HostSupport::PrerequisitesPresent,
+    };
+    let set_id = unsafe { libc::getuid() != libc::geteuid() || libc::getgid() != libc::getegid() };
+    let root = unsafe { libc::geteuid() } == 0;
+    let unshare = locate_unshare().is_ok();
+    let max_user_namespaces = fs::read_to_string("/proc/sys/user/max_user_namespaces")
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok());
+    let apparmor_userns_restricted =
+        fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+            .ok()
+            .map(|value| value.trim() == "1");
+    // Root uses private PID/mount namespaces without a user namespace.
+    let user_namespaces_blocked = !root && max_user_namespaces == Some(0);
+    let cgroup = managed::probe_cgroup_delegation();
+    let managed = if restricted != HostSupport::PrerequisitesPresent {
+        restricted
+    } else if set_id {
+        HostSupport::Unavailable(Reason::SetIdCredentials)
+    } else if !unshare {
+        HostSupport::Unavailable(Reason::NamespaceToolMissing)
+    } else if user_namespaces_blocked {
+        HostSupport::Unavailable(Reason::UserNamespacesUnavailable)
+    } else {
+        match cgroup {
+            managed::CgroupProbe::NotCgroupV2 => {
+                HostSupport::Unavailable(Reason::CgroupV2Unavailable)
+            }
+            managed::CgroupProbe::NotDelegated => {
+                HostSupport::Unavailable(Reason::CgroupDelegationUnavailable)
+            }
+            managed::CgroupProbe::Delegated => HostSupport::PrerequisitesPresent,
+        }
+    };
+    let optional_bool = |value: Option<bool>| value.map_or(Fact::Unknown, Fact::Bool);
+    HostContainmentReport::new(
+        "linux-landlock-seccomp",
+        vec![
+            (AssuranceLevel::Restricted, restricted),
+            (AssuranceLevel::ManagedTree, managed),
+        ],
+        vec![
+            (
+                "landlock_abi",
+                abi.map_or(Fact::Unknown, |abi| Fact::Integer(abi.into())),
+            ),
+            ("seccomp_filter", Fact::Bool(seccomp)),
+            ("effective_root", Fact::Bool(root)),
+            ("set_id_credentials", Fact::Bool(set_id)),
+            ("unshare_command", Fact::Bool(unshare)),
+            (
+                "max_user_namespaces",
+                max_user_namespaces.map_or(Fact::Unknown, Fact::Integer),
+            ),
+            (
+                "apparmor_restricts_unprivileged_user_namespaces",
+                optional_bool(apparmor_userns_restricted),
+            ),
+            (
+                "cgroup_v2",
+                Fact::Bool(!matches!(cgroup, managed::CgroupProbe::NotCgroupV2)),
+            ),
+            (
+                "cgroup_delegated",
+                Fact::Bool(matches!(cgroup, managed::CgroupProbe::Delegated)),
+            ),
+        ],
+    )
+}
+
 pub(super) fn containment_support(request: &ExecutionRequest) -> ContainmentSupport {
     if request.policy().assurance() == AssuranceLevel::ManagedTree {
         return managed::containment_support(request);

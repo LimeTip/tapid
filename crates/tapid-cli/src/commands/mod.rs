@@ -2,6 +2,7 @@ use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 
 mod cache;
+mod capabilities;
 mod ci;
 mod explain;
 pub(crate) mod init;
@@ -61,6 +62,13 @@ pub(crate) enum Command {
         after_help = "Examples:\n  tapid status\n  tapid --json status --workspace web\n  tapid status --project-dir ./app"
     )]
     Status(status::Args),
+
+    /// Report what this machine supports: platform, store location, network trust, and containment prerequisites.
+    #[command(
+        long_about = "Report what this machine supports so a person or agent can choose how to run Tapid: platform and libc, whether the process runs as root, the default store location, proxy variable names and TLS trust, and per assurance level whether sandbox prerequisites are present. Reads no project files, writes nothing, contacts no network, and launches no process. Containment results come from a read-only prerequisite probe, not from enforcement; tapid run repeats every check before launch. Proxy variable values are never printed.",
+        after_help = "Examples:\n  tapid capabilities\n  tapid --json capabilities"
+    )]
+    Capabilities(capabilities::Args),
 
     /// Install and manage standalone npm tools in separate locked environments.
     #[command(
@@ -194,6 +202,7 @@ impl Command {
     fn operation(&self) -> &'static str {
         match self {
             Self::Status(_) => "status",
+            Self::Capabilities(_) => "capabilities",
 
             Self::Tool(_) => "tool",
             Self::ToolExec(_) => "__tool-exec",
@@ -229,6 +238,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
             command,
             Some(
                 Command::Status(_)
+                    | Command::Capabilities(_)
                     | Command::Ci(_)
                     | Command::Manifest(_)
                     | Command::Lock(_)
@@ -256,6 +266,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
     }
     match command {
         Some(Command::Status(args)) => status::run(args, json),
+        Some(Command::Capabilities(args)) => capabilities::run(args, json),
 
         Some(Command::Tool(args)) => tool::run(args, json),
         Some(Command::ToolExec(args)) => tool::execute(args),

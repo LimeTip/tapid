@@ -1828,6 +1828,54 @@ mod platform_backend {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use platform_backend::dispatch_private_launcher;
 
+/// Read-only prerequisite probe. Only Linux has a detailed probe; other platforms report what
+/// is statically known and leave the rest unchecked rather than claim support.
+pub(crate) fn host_containment() -> crate::host::HostContainmentReport {
+    #[cfg(target_os = "linux")]
+    {
+        platform_backend::host_containment()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use crate::host::{
+            ContainmentUnavailableReason as Reason, HostContainmentReport, HostSupport,
+        };
+        #[cfg(target_os = "macos")]
+        let (backend, restricted, managed) = (
+            "macos-seatbelt",
+            HostSupport::Unchecked,
+            HostSupport::Unavailable(Reason::AssuranceLevelUnsupported),
+        );
+        #[cfg(windows)]
+        let (backend, restricted, managed) = (
+            "windows-appcontainer-job",
+            HostSupport::Unchecked,
+            HostSupport::Unchecked,
+        );
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let (backend, restricted, managed) = (
+            "none",
+            HostSupport::Unavailable(Reason::PlatformUnsupported),
+            HostSupport::Unavailable(Reason::PlatformUnsupported),
+        );
+        #[cfg(target_os = "macos")]
+        let facts = vec![(
+            "effective_root",
+            crate::host::HostFactValue::Bool(unsafe { libc::geteuid() } == 0),
+        )];
+        #[cfg(not(target_os = "macos"))]
+        let facts = Vec::new();
+        HostContainmentReport::new(
+            backend,
+            vec![
+                (AssuranceLevel::Restricted, restricted),
+                (AssuranceLevel::ManagedTree, managed),
+            ],
+            facts,
+        )
+    }
+}
+
 #[cfg(test)]
 #[path = "execution/tests.rs"]
 mod tests;

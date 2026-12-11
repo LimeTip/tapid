@@ -33,6 +33,7 @@ Automation clients can use the compact [agent guide v1](../../docs/agent-guide.m
 tapid init [PATH]
 tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
+tapid capabilities [--json]
 tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--json]
 tapid manifest validate [PATH]
 tapid lock verify
@@ -459,6 +460,10 @@ Npm aliases are supported in manifest dependencies and package arguments such as
 Existing npm projects can use `tapid import-package-lock <path>` to preserve supported npm v3 selections without resolution. Import is offline; the first frozen install verifies pinned tarballs. See the [migration and rollback guide](../../docs/npm-lockfile-import.md). Tapid manages packages and lockfiles; Node.js, workerd, Wrangler, and deployment tools keep their existing roles.
 
 Windows contained runs with network access disabled require one administrator setup: `tapid sandbox install`. Later runs remain unattended as a standard user. Use `tapid sandbox status` to inspect the guard, or `tapid sandbox uninstall` from an administrator terminal when no executions or retained denial filters remain. The LocalSystem service is a persistent, exact-AppContainer-SID deny boundary; explicit network grants retain the existing standard-user broker. See [Windows execution scope](../../docs/windows-tapid-run-scope.md) for native acceptance status and limitations.
+
+## Inspect a machine before operating
+
+`tapid capabilities [--json]` reports what the current machine supports: platform and libc, whether Tapid runs as root, the default store location and whether it can be located, proxy variable names and TLS trust, and, for each assurance level, whether sandbox prerequisites are present or which one is missing. It reads no project, writes nothing, contacts no network, and launches no process. A present prerequisite is not enforcement evidence: `tapid run` checks again before launch. See [machine capabilities](../../docs/json-results.md#machine-capabilities) for the JSON fields and reason codes.
 
 ## Inspect a project before operating
 
