@@ -8,7 +8,7 @@ The ordinary release flow is GitHub-native. Start preparation, review and merge 
 
 1. Merge the reviewed automation changes and pass the required checks on protected `main`.
 2. Install a repository-scoped GitHub App with Contents and Pull requests write access for release-PR preparation. Set the repository variable `RELEASE_APP_ID` and repository secret `RELEASE_APP_PRIVATE_KEY`. Keep the private key out of commands and logs. The App allows normal PR checks to start without a second workflow-approval click; do not substitute a personal access token.
-3. Configure `stable-release` with exactly one custom deployment policy of type `branch`, named `main`. Select "Selected branches and tags", not "Protected branches", and add no tag policies or other branch policies. Disable "Allow administrators to bypass". Require at least one independent user or team reviewer and enable "Prevent self-review". Retain its existing `TAPID_RELEASE_ED25519_PRIVATE_KEY` secret and `TAPID_RELEASE_SIGNING_KEY_ID` variable. Verify the key with the protected read-only key-check workflow after provisioning or rotation.
+3. Configure `stable-release` with exactly one custom deployment policy of type `branch`, named `main`. Select "Selected branches and tags", not "Protected branches", and add no tag policies or other branch policies. Disable "Allow administrators to bypass". Require at least one user or team reviewer. "Prevent self-review" may stay disabled so a sole maintainer can approve a release they started ([ADR 0012](adr/0012-maintainer-self-approved-releases.md)); enable it when a second maintainer is available. Retain its existing `TAPID_RELEASE_ED25519_PRIVATE_KEY` secret and `TAPID_RELEASE_SIGNING_KEY_ID` variable. Verify the key with the protected read-only key-check workflow after provisioning or rotation.
 4. Configure `crates-io-release` with the same single custom `main` branch policy and administrator bypass disabled. Retain the existing crates.io Trusted Publisher bindings for repository `LimeTip/tapid`, workflow `crates-publication.yml`, and environment `crates-io-release`. After verifying that the new candidate approval gate is active, remove this environment's additional reviewer requirement. Do not remove the `stable-release` reviewer or change registry bindings to a wrapper workflow.
 5. Configure an active branch ruleset covering `main`, with no excluded refs. Require `Release intent freshness` from GitHub Actions, integration ID `15368`, and enable strict up-to-date status checks. The ruleset must also require pull requests with at least one approval, dismiss stale approvals when new commits are pushed, and require approval of the most recent reviewable push. Classic branch protection alone does not satisfy the policy checker. A release PR cannot merge until the check validates the current base; merging a stale release intent is not a supported recovery path. Verify repository release immutability, release-tag protection, the other required PR checks, and the owned-domain installer and release-record redirects. The redirects follow public release assets and require no per-release website deployment.
 
@@ -34,7 +34,7 @@ Rerunning preparation preserves the open `release/prepare` PR and reports its li
 
 The merged release intent starts the "Release Tapid" workflow on `main`. Its actual file remains `crates-publication.yml` for crates.io identity compatibility. Ordinary changes without a release intent do not publish a release.
 
-The coordinator first checks the GitHub environment and branch policies and waits for successful main-push CI and CodeQL analysis on the exact source commit; command-help tests are owned by that CI. Missing setup blocks the run before tagging. Before the `stable-release` approval, read the candidate summary. It identifies the selected source commit and version, reviewed notes, the ten unsigned files and their digests, including all six archives and both generated installers, package compatibility results, and the exact dependency-ordered crate plan. Approval authorizes publication of this whole candidate, including crates.io. The reviewer must be independent of the actor who started the run.
+The coordinator first checks the GitHub environment and branch policies and waits for successful main-push CI and CodeQL analysis on the exact source commit; command-help tests are owned by that CI. Missing setup blocks the run before tagging. Before the `stable-release` approval, read the candidate summary. It identifies the selected source commit and version, reviewed notes, the ten unsigned files and their digests, including all six archives and both generated installers, package compatibility results, and the exact dependency-ordered crate plan. Approval authorizes publication of this whole candidate, including crates.io. The reviewer must be a human user and may be the maintainer who started the run.
 
 After approval, the workflow signs and creates the draft, downloads and verifies its exact eleven assets, executes all six target binaries on native runners, promotes the verified draft, checks public installation and upgrades on Linux, macOS, and Windows, then publishes missing crates and checks a clean Cargo installation. It carries the tag, source SHA, release ID, and asset identity between jobs. Operators do not copy them into separate dispatch forms.
 
@@ -42,7 +42,7 @@ The signed draft adds the detached signature to those ten unsigned files, produc
 
 ## Recover a failed run
 
-Start with the failed run's summary and preserve its evidence. Retry only after understanding the failing prerequisite. Use the coordinator's manual dispatch from `main` with its optional `release_tag` when a particular existing release must be recovered. The workflow resolves its commit and release ID itself. Each new recovery run enters the independent `stable-release` approval again, including a crates-only remainder; there is no unapproved registry-publication shortcut. A retry must select the same reviewed candidate and pass its identity checks; a workflow fix on newer `main` must still build and publish the original immutable source when recovering that release.
+Start with the failed run's summary and preserve its evidence. Retry only after understanding the failing prerequisite. Use the coordinator's manual dispatch from `main` with its optional `release_tag` when a particular existing release must be recovered. The workflow resolves its commit and release ID itself. Each new recovery run enters the `stable-release` approval again, including a crates-only remainder; there is no unapproved registry-publication shortcut. A retry must select the same reviewed candidate and pass its identity checks; a workflow fix on newer `main` must still build and publish the original immutable source when recovering that release.
 
 - Before approval, rerun preparation or fix the release PR if the candidate itself needs changes. A changed merged candidate requires a new reviewed release intent.
 - After approval but before publication, existing draft assets must match the candidate bytes exactly. A complete existing draft can be downloaded and verified by a new recovery run. An incomplete upload requires rerunning the failed upload job with its original retained candidate artifact; the workflow refuses to rebuild replacement archives. It checks existing bytes and uploads only missing expected assets. Never overwrite an asset, create a duplicate draft, or move a tag to make a retry pass.
@@ -74,7 +74,7 @@ only allowlisted data; API comments, error response bodies and authentication
 material are excluded.
 
 Before signing, the protected job reads GitHub's workflow review history and the
-attempt-specific job records. It requires one independent `stable-release`
+attempt-specific job records. It requires one `stable-release`
 approval, the main-only coordinator identity, and the currently executing
 protected job. GitHub's [review-history response](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run)
 does not identify an approval timestamp or run attempt. The first attempt can
@@ -84,7 +84,7 @@ the signing key.
 
 A retry within the same run must download that exact first-attempt receipt from
 this run and prove the same source, workflow SHA, notes, plan and unsigned asset
-fingerprint. The current history must still identify the same single independent
+fingerprint. The current history must still identify the same single
 reviewer and environment, and the current protected job must match the current
 attempt. The receipt records both the approving attempt and the retained artifact
 ID. Changed bytes, missing/expired receipts, additional ambiguous reviews or
