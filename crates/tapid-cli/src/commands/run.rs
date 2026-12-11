@@ -288,9 +288,11 @@ fn execute(
     match crate::run::execute_checked(&prepared) {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
-            if error.category() == tapid_runner::ExecutionErrorCategory::UnsupportedContainment {
+            if let Some(reason) = error.containment_unavailable_reason() {
                 eprintln!(
-                    "error: sandbox execution failed (unsupported-containment): {error}; no enforcement receipt was issued"
+                    "error: sandbox execution failed (unsupported-containment): {error}; no enforcement receipt was issued\nreason: {}\nnext step: {} Run tapid capabilities to see this host's containment prerequisites.",
+                    reason.code(),
+                    reason.remediation()
                 );
             } else {
                 eprintln!(

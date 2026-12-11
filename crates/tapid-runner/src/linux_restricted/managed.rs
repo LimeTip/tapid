@@ -264,42 +264,72 @@ fn identity() -> BackendIdentity {
 }
 pub(super) fn containment_support(request: &ExecutionRequest) -> ContainmentSupport {
     let requested = EnforcementDimensions::requested_by(request.policy());
+    use crate::host::ContainmentUnavailableReason as Reason;
     let probe = || -> Result<(), ExecutionError> {
         if unsafe { libc::getuid() != libc::geteuid() || libc::getgid() != libc::getegid() } {
-            return Err(unsupported(
-                "ManagedTree does not accept set-id caller credentials",
-            ));
+            return Err(
+                unsupported("ManagedTree does not accept set-id caller credentials")
+                    .because(Reason::SetIdCredentials),
+            );
         }
-        if landlock_abi().is_none_or(|abi| abi < 3) {
-            return Err(unsupported("Landlock ABI 3 is required"));
+        match landlock_abi() {
+            None => {
+                return Err(
+                    unsupported("Landlock ABI 3 is required").because(Reason::LandlockUnavailable)
+                );
+            }
+            Some(abi) if abi < 3 => {
+                return Err(
+                    unsupported("Landlock ABI 3 is required").because(Reason::LandlockAbiTooOld)
+                );
+            }
+            Some(_) => {}
         }
         if request.private_launcher_executable().is_none() {
             return Err(unsupported("private launcher was not initialized"));
         }
-        locate_unshare()?;
+        locate_unshare().map_err(|error| error.because(Reason::NamespaceToolMissing))?;
         let limits = request.policy().limits();
         if limits.timeout_seconds().is_none()
             || limits
                 .max_output_bytes()
                 .is_none_or(|value| value > 16 * 1024 * 1024)
+            || limits.max_processes().is_none()
+            || limits.max_memory_bytes().is_none()
         {
             return Err(unsupported(
-                "Linux ManagedTree requires a timeout and max-output-bytes no greater than 16 MiB",
-            ));
+                "Linux ManagedTree requires a timeout, max-output-bytes no greater than 16 MiB, max-processes, and max-memory-bytes",
+            )
+            .because(Reason::RequiredLimitsMissing));
         }
-        filter(request.policy().network(), request.policy().subprocess())?;
-        Cgroup::prepare(limits)?;
+        filter(request.policy().network(), request.policy().subprocess())
+            .map_err(|error| error.because(Reason::SeccompUnavailable))?;
+        match probe_cgroup_delegation() {
+            CgroupProbe::NotCgroupV2 => {
+                return Err(unsupported("cgroup v2 membership is unavailable")
+                    .because(Reason::CgroupV2Unavailable));
+            }
+            CgroupProbe::NotDelegated | CgroupProbe::Delegated => {}
+        }
+        Cgroup::prepare(limits)
+            .map_err(|error| error.because(Reason::CgroupDelegationUnavailable))?;
         Ok(())
     };
     match probe() {
-        Err(error) => ContainmentSupport::unsupported(
-            identity(),
-            "linux",
-            error.to_string(),
-            requested,
-            EnforcementDimensions::none(),
-            EnforcementDimensions::none(),
-        ),
+        Err(error) => {
+            let code = error
+                .containment_unavailable_reason()
+                .unwrap_or(Reason::Unclassified);
+            ContainmentSupport::unsupported(
+                identity(),
+                "linux",
+                error.to_string(),
+                requested,
+                EnforcementDimensions::none(),
+                EnforcementDimensions::none(),
+            )
+            .because(code)
+        }
         Ok(()) => {
             let evidence = evidence_for_dimensions(
                 &requested,
