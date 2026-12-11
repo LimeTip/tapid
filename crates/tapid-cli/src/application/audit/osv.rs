@@ -33,7 +33,20 @@ pub(crate) struct OsvGap {
     pub(crate) reason: String,
 }
 
+/// Where OSV records come from. Online queries happen only after the caller's
+/// explicit opt-in and receive exact public npm name/version pairs only.
+pub(crate) enum OsvSource<'a> {
+    Snapshot(&'a OsvSnapshot),
+    Online(&'a mut OnlineQuery<'a>),
+}
+
+/// Fetch records for exact public npm `(name, version)` pairs.
+pub(crate) type OnlineQuery<'a> =
+    dyn FnMut(&[(String, String)]) -> Result<OsvSnapshot, &'static str> + 'a;
+
 pub(crate) struct OsvAudit {
+    /// True when records were fetched live for this audit.
+    pub(crate) online: bool,
     pub(crate) digest: String,
     pub(crate) records: usize,
     pub(crate) newest_modified: Option<u64>,
@@ -62,17 +75,44 @@ pub(crate) struct OsvFreshness {
 }
 
 pub(super) fn check<'a>(
-    snapshot: &OsvSnapshot,
+    source: &mut OsvSource<'_>,
     freshness: OsvFreshness,
     subjects: impl IntoIterator<Item = Subject<'a>>,
+    paths: impl FnMut(&str) -> tapid_lockfile::LockedGraphPaths,
+) -> Result<OsvAudit, &'static str> {
+    let subjects = subjects.into_iter().collect::<Vec<_>>();
+    Ok(match source {
+        OsvSource::Snapshot(snapshot) => evaluate(snapshot, false, freshness, subjects, paths),
+        OsvSource::Online(query) => {
+            let mut packages = subjects
+                .iter()
+                .filter(|s| s.registry.as_deref() == Some(NPM_REGISTRY))
+                .map(|s| (s.name.clone(), s.version.clone()))
+                .collect::<Vec<_>>();
+            packages.sort_unstable();
+            packages.dedup();
+            let snapshot = query(&packages)?;
+            evaluate(&snapshot, true, freshness, subjects, paths)
+        }
+    })
+}
+
+fn evaluate(
+    snapshot: &OsvSnapshot,
+    online: bool,
+    freshness: OsvFreshness,
+    subjects: Vec<Subject<'_>>,
     mut paths: impl FnMut(&str) -> tapid_lockfile::LockedGraphPaths,
 ) -> OsvAudit {
-    let stale = freshness.max_age.is_some_and(|max_age| {
-        snapshot
-            .newest_modified()
-            .is_none_or(|newest| freshness.now.saturating_sub(newest) > max_age)
-    });
+    // Live answers are current as of the query; snapshot age only bounds files.
+    let stale = !online
+        && freshness.max_age.is_some_and(|max_age| {
+            snapshot
+                .newest_modified()
+                .is_none_or(|newest| freshness.now.saturating_sub(newest) > max_age)
+        });
     let mut audit = OsvAudit {
+        online,
         digest: snapshot.digest().to_owned(),
         records: snapshot.records(),
         newest_modified: snapshot.newest_modified(),
@@ -117,4 +157,72 @@ pub(super) fn check<'a>(
         }
     }
     audit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::inspect_with_osv_online;
+    use super::OsvFreshness;
+    use tapid_lockfile::{LockedPackage, Lockfile, RegistryIntegrityProvenance};
+
+    fn project() -> tapid_test_support::TempProject {
+        let project = tapid_test_support::TempProject::new("osv-online").unwrap();
+        let manifest = br#"{"name":"audit","version":"1.0.0"}"#;
+        project.write("package.json", manifest).unwrap();
+        let mut lock = Lockfile::new(&crate::filesystem::atomic::digest_bytes(manifest)).unwrap();
+        let packages = [
+            ("https://registry.npmjs.org", "lodash"),
+            ("https://registry.example", "private-thing"),
+        ]
+        .map(|(registry, name)| {
+            LockedPackage::new_with_provenance(
+                registry,
+                name,
+                "1.0.0",
+                &format!("sha512-{}==", "A".repeat(86)),
+                &format!("sha256-{}", "a".repeat(64)),
+                RegistryIntegrityProvenance::RegistryDeclared,
+            )
+            .unwrap()
+        });
+        let roots = packages.iter().map(LockedPackage::key).collect::<Vec<_>>();
+        lock.insert_packages(packages).unwrap();
+        lock.set_roots(roots).unwrap();
+        project
+            .write("tapid.lock", lock.to_json().unwrap().as_bytes())
+            .unwrap();
+        project
+    }
+
+    const FRESH: OsvFreshness = OsvFreshness {
+        now: 2_000_000_000,
+        max_age: None,
+    };
+
+    #[test]
+    fn online_queries_send_only_public_npm_identities() {
+        let project = project();
+        let mut sent = Vec::new();
+        let report = inspect_with_osv_online(project.path(), FRESH, &mut |packages| {
+            sent = packages.to_vec();
+            tapid_advisories::query_npm(&[], &mut |_| unreachable!()).map_err(|_| "unexpected")
+        })
+        .unwrap();
+        assert_eq!(sent, [("lodash".to_owned(), "1.0.0".to_owned())]);
+        let osv = report.osv.unwrap();
+        assert!(osv.online);
+        assert_eq!(osv.checked, 1);
+        // The private package is never sent and keeps coverage incomplete.
+        assert_eq!(osv.unsupported.len(), 1);
+        assert_eq!(report.outcome, tapid_policy::AuditOutcome::Incomplete);
+    }
+
+    #[test]
+    fn online_query_failures_fail_the_audit() {
+        let project = project();
+        let result = inspect_with_osv_online(project.path(), FRESH, &mut |_| {
+            Err("AUDIT_ADVISORY_UNAVAILABLE")
+        });
+        assert!(matches!(result, Err("AUDIT_ADVISORY_UNAVAILABLE")));
+    }
 }

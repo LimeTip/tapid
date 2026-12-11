@@ -91,6 +91,51 @@ struct DatabaseSpecific {
     cwe_ids: Vec<serde_json::Value>,
 }
 
+/// Accumulates records in a caller-chosen order; the digest covers names and bytes.
+pub(crate) struct SnapshotBuilder {
+    snapshot: OsvSnapshot,
+    hasher: Sha256,
+}
+
+impl Default for SnapshotBuilder {
+    fn default() -> Self {
+        Self {
+            snapshot: OsvSnapshot {
+                by_name: HashMap::new(),
+                digest: String::new(),
+                records: 0,
+                newest_modified: None,
+            },
+            hasher: Sha256::new(),
+        }
+    }
+}
+
+impl SnapshotBuilder {
+    pub(crate) fn add(&mut self, name: &str, bytes: &[u8]) -> Result<(), SnapshotError> {
+        let invalid = || SnapshotError::InvalidRecord(name.to_owned());
+        if bytes.len() as u64 > MAX_RECORD_BYTES {
+            return Err(invalid());
+        }
+        if self.snapshot.records >= MAX_RECORDS {
+            return Err(SnapshotError::TooManyRecords);
+        }
+        // Length-prefix both parts so that distinct snapshots cannot collide
+        // by moving bytes between a file name and its contents.
+        for part in [name.as_bytes(), bytes] {
+            self.hasher.update((part.len() as u64).to_be_bytes());
+            self.hasher.update(part);
+        }
+        let record: Record = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+        self.snapshot.insert(record).map_err(|()| invalid())
+    }
+
+    pub(crate) fn finish(mut self) -> OsvSnapshot {
+        self.snapshot.digest = format!("sha256-{:x}", self.hasher.finalize());
+        self.snapshot
+    }
+}
+
 impl OsvSnapshot {
     /// Load every `*.json` record directly inside `dir`, as extracted from the
     /// OSV per-ecosystem archive. Any malformed record fails the whole load so
@@ -114,38 +159,20 @@ impl OsvSnapshot {
             return Err(SnapshotError::Empty);
         }
         names.sort_unstable();
-        let mut snapshot = Self {
-            by_name: HashMap::new(),
-            digest: String::new(),
-            records: 0,
-            newest_modified: None,
-        };
-        let mut hasher = Sha256::new();
+        let mut builder = SnapshotBuilder::default();
         for name in names {
-            let invalid = || SnapshotError::InvalidRecord(name.clone());
             let path = dir.join(&name);
             let metadata = fs::symlink_metadata(&path).map_err(|_| SnapshotError::Unreadable)?;
             if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
-                return Err(invalid());
+                return Err(SnapshotError::InvalidRecord(name));
             }
             let mut bytes = Vec::with_capacity(metadata.len() as usize);
             fs::File::open(&path)
                 .and_then(|file| file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes))
                 .map_err(|_| SnapshotError::Unreadable)?;
-            if bytes.len() as u64 > MAX_RECORD_BYTES {
-                return Err(invalid());
-            }
-            // Length-prefix both parts so that distinct snapshots cannot collide
-            // by moving bytes between a file name and its contents.
-            for part in [name.as_bytes(), &bytes] {
-                hasher.update((part.len() as u64).to_be_bytes());
-                hasher.update(part);
-            }
-            let record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-            snapshot.insert(record).map_err(|()| invalid())?;
+            builder.add(&name, &bytes)?;
         }
-        snapshot.digest = format!("sha256-{:x}", hasher.finalize());
-        Ok(snapshot)
+        Ok(builder.finish())
     }
 
     fn insert(&mut self, record: Record) -> Result<(), ()> {

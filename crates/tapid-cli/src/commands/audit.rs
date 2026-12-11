@@ -16,6 +16,10 @@ pub(crate) struct Args {
     /// Unsigned public data, read offline; it must be outside the project.
     #[arg(long, value_name = "DIR", conflicts_with = "provider_config")]
     pub(crate) advisory_db: Option<PathBuf>,
+    /// Query the public OSV API (api.osv.dev) live. Sends only the exact
+    /// name and version of packages locked from https://registry.npmjs.org.
+    #[arg(long, conflicts_with_all = ["advisory_db", "provider_config"])]
+    pub(crate) advisory_online: bool,
     /// Treat the advisory snapshot as stale, and the audit as incomplete, when
     /// its newest record is older than this many days.
     #[arg(long, value_name = "DAYS", requires = "advisory_db", value_parser = clap::value_parser!(u64).range(1..=3650))]
@@ -93,6 +97,33 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                 CredentialMode::Headless => tapid_security_provider::CredentialMode::Headless,
             },
         )
+    } else if args.advisory_online {
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(now) => crate::application::audit::inspect_with_osv_online(
+                &args.project_dir,
+                crate::application::audit::OsvFreshness {
+                    now: now.as_secs(),
+                    max_age: None,
+                },
+                &mut |packages| {
+                    let mut transport = tapid_advisories::https_transport(
+                        tapid_advisories::OSV_API,
+                        std::time::Duration::from_secs(30),
+                        std::time::Duration::from_secs(120),
+                    )
+                    .map_err(|_| "AUDIT_ADVISORY_UNAVAILABLE")?;
+                    tapid_advisories::query_npm(packages, &mut transport).map_err(|error| {
+                        match error {
+                            tapid_advisories::OnlineError::Unavailable => {
+                                "AUDIT_ADVISORY_UNAVAILABLE"
+                            }
+                            _ => "AUDIT_ADVISORY_RESPONSE_INVALID",
+                        }
+                    })
+                },
+            ),
+            Err(_) => Err("AUDIT_CLOCK_INVALID"),
+        }
     } else if let Some(db) = &args.advisory_db {
         match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             Ok(now) => crate::application::audit::inspect_with_osv(
@@ -274,7 +305,12 @@ fn osv_summary(
         }
     );
     println!(
-        "Source: OSV snapshot {} ({} records, newest {}), unauthenticated, offline",
+        "Source: {} {} ({} records, newest {}), unauthenticated",
+        if osv.online {
+            "OSV API, live query"
+        } else {
+            "OSV snapshot, offline"
+        },
         osv.digest,
         osv.records,
         osv.newest_modified

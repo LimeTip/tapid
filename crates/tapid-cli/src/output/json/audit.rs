@@ -144,9 +144,15 @@ fn osv_data(
         tapid_policy::AuditOutcome::Findings => "findings",
         tapid_policy::AuditOutcome::Incomplete => "incomplete",
     });
-    data["provider"] = json!("osv_snapshot");
+    let source = if osv.online {
+        "osv_online"
+    } else {
+        "osv_snapshot"
+    };
+    data["provider"] = json!(source);
     data["authenticated"] = json!(false);
-    data["live_requests"] = json!(0);
+    // Online mode batches and fetches records; the exact count is not a contract.
+    data["live_requests"] = if osv.online { json!(null) } else { json!(0) };
     data["checked_at"] = json!(osv.checked_at);
     data["freshness"] = json!(if osv.stale {
         "stale"
@@ -154,7 +160,7 @@ fn osv_data(
         "within_snapshot"
     });
     data["advisory_source"] = json!({
-        "kind": "osv",
+        "kind": if osv.online { "osv_api" } else { "osv" },
         "digest": osv.digest,
         "records": osv.records,
         "newest_modified": osv.newest_modified,
@@ -177,7 +183,7 @@ fn osv_data(
             .take(100)
             .map(|f| json!({
                 "key": f.key,
-                "source": "osv_snapshot",
+                "source": source,
                 "subject": {
                     "package": { "registry": f.registry, "name": f.name, "version": f.version },
                     "requestedNames": f.requested_names,

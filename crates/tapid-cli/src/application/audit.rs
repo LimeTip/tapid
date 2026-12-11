@@ -9,6 +9,7 @@ mod osv;
 mod requests;
 pub(crate) use collection::{AuditEvidence, AuditFailure, Provider};
 pub(crate) use configured::inspect_configured;
+use osv::OsvSource;
 pub(crate) use osv::{OsvAudit, OsvFreshness};
 
 pub(crate) struct AuditReport {
@@ -71,13 +72,32 @@ pub(crate) fn inspect_with_osv(
     configured::external_path(project, snapshot_dir)?;
     let snapshot = tapid_advisories::OsvSnapshot::from_dir(snapshot_dir)
         .map_err(|_| "AUDIT_ADVISORY_DB_INVALID")?;
-    inspect_sources(project, None, Some((&snapshot, freshness)))
+    inspect_sources(
+        project,
+        None,
+        Some((&mut OsvSource::Snapshot(&snapshot), freshness)),
+    )
+}
+
+/// Query the live OSV API for the exact versions of reachable packages locked
+/// from the public npm registry. Callers must require an explicit opt-in; no
+/// other registry identity, path or credential is sent.
+pub(crate) fn inspect_with_osv_online(
+    project: &Path,
+    freshness: OsvFreshness,
+    query: &mut osv::OnlineQuery<'_>,
+) -> Result<AuditReport, &'static str> {
+    inspect_sources(
+        project,
+        None,
+        Some((&mut OsvSource::Online(query), freshness)),
+    )
 }
 
 fn inspect_sources(
     project: &Path,
     provider: Option<&mut Provider<'_>>,
-    osv: Option<(&tapid_advisories::OsvSnapshot, OsvFreshness)>,
+    osv: Option<(&mut OsvSource<'_>, OsvFreshness)>,
 ) -> Result<AuditReport, &'static str> {
     let threshold = provider
         .as_ref()
@@ -118,23 +138,25 @@ fn inspect_sources(
             entry.paths = paths.paths;
             entry.paths_truncated = paths.truncated;
         }
-        let osv = osv.map(|(snapshot, freshness)| {
-            osv::check(
-                snapshot,
-                freshness,
-                reachable.occurrences.iter().map(|(key, names)| {
-                    let identity = &graph.nodes()[key];
-                    osv::Subject {
-                        key,
-                        registry: identity.source.registry().map(ToString::to_string),
-                        name: identity.name.to_string(),
-                        version: identity.version.to_string(),
-                        requested_names: names.iter().cloned().collect(),
-                    }
-                }),
-                |key| graph.paths_to_key(&roots, key),
-            )
-        });
+        let osv = osv
+            .map(|(source, freshness)| {
+                osv::check(
+                    source,
+                    freshness,
+                    reachable.occurrences.iter().map(|(key, names)| {
+                        let identity = &graph.nodes()[key];
+                        osv::Subject {
+                            key,
+                            registry: identity.source.registry().map(ToString::to_string),
+                            name: identity.name.to_string(),
+                            version: identity.version.to_string(),
+                            requested_names: names.iter().cloned().collect(),
+                        }
+                    }),
+                    |key| graph.paths_to_key(&roots, key),
+                )
+            })
+            .transpose()?;
         // A peer with zero or several recorded providers may name a package that
         // was never checked, so it keeps the OSV result incomplete.
         let graph_complete = (reachable.roots_recorded || graph.nodes().is_empty())
@@ -186,24 +208,26 @@ fn inspect_sources(
             entry.paths = paths.paths;
             entry.paths_truncated = paths.truncated;
         }
-        let osv = osv.map(|(snapshot, freshness)| {
-            osv::check(
-                snapshot,
-                freshness,
-                // Workspace members are local project sources, not packages.
-                reachable.occurrences.iter().filter_map(|(key, names)| {
-                    let package = graph.packages.get(key)?;
-                    Some(osv::Subject {
-                        key,
-                        registry: Some(package.registry.to_string()),
-                        name: package.name.to_string(),
-                        version: package.version.to_string(),
-                        requested_names: names.iter().cloned().collect(),
-                    })
-                }),
-                |key| graph.paths_to_key(&roots, key),
-            )
-        });
+        let osv = osv
+            .map(|(source, freshness)| {
+                osv::check(
+                    source,
+                    freshness,
+                    // Workspace members are local project sources, not packages.
+                    reachable.occurrences.iter().filter_map(|(key, names)| {
+                        let package = graph.packages.get(key)?;
+                        Some(osv::Subject {
+                            key,
+                            registry: Some(package.registry.to_string()),
+                            name: package.name.to_string(),
+                            version: package.version.to_string(),
+                            requested_names: names.iter().cloned().collect(),
+                        })
+                    }),
+                    |key| graph.paths_to_key(&roots, key),
+                )
+            })
+            .transpose()?;
         let outcome = osv_outcome(outcome, osv.as_ref(), true, threshold);
         Ok(AuditReport {
             failures,

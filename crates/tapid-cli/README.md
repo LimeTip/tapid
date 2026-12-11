@@ -33,7 +33,7 @@ Automation clients can use the compact [agent guide v1](../../docs/agent-guide.m
 tapid init [PATH]
 tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
-tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--advisory-db <DIR> [--max-advisory-age <DAYS>]] [--json | --result-file <PATH>]
+tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--advisory-db <DIR> [--max-advisory-age <DAYS>] | --advisory-online] [--json | --result-file <PATH>]
 tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--json]
 tapid manifest validate [PATH]
 tapid lock verify
@@ -533,6 +533,13 @@ listed under `data.coverage.unsupported` and make the audit incomplete (exit 3),
 because a private package with a public name is a different package.
 `--max-advisory-age DAYS` marks the audit incomplete when the newest record is
 older than that. This option conflicts with `--provider-config`.
+
+`audit --advisory-online` instead queries the public OSV API at
+`https://api.osv.dev`, sending only the exact name and version of each reachable
+package locked from the npm registry. It honours standard proxy environment
+variables, refuses redirects, and fails with exit 3 and
+`AUDIT_ADVISORY_UNAVAILABLE` or `AUDIT_ADVISORY_RESPONSE_INVALID` when the service
+cannot give a complete answer. Results use `provider: "osv_online"`.
 [ADR 0013](../../docs/adr/0013-osv-public-advisory-source.md) records the decision.
 
 ### Explicit security provider inputs

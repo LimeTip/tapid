@@ -25,10 +25,12 @@ Add OSV as a second audit source, separate from signed evidence:
   directory of OSV JSON records, for example the extracted npm archive. Tapid
   never downloads, caches or updates the snapshot itself in this mode, and makes
   no network request.
-- **Online by explicit opt-in.** A later flag queries the OSV API for exact
-  public-registry name and version pairs. Without the flag, audit makes no live
-  request. It never sends packages from other registry origins, project paths or
-  workspace names.
+- **Online by explicit opt-in.** `tapid audit --advisory-online` queries the
+  OSV API (`/v1/querybatch`, then `/v1/vulns/{id}`) for the exact name and
+  version of each reachable package locked from the public npm registry. Without
+  the flag, audit makes no live request. It never sends packages from other
+  registry origins, credentials, project paths or workspace names. Any transport
+  failure, paginated result or malformed record fails the audit with exit 3.
 - **Exact origin.** OSV's `npm` ecosystem describes the public npm registry. Only
   packages whose locked origin is `https://registry.npmjs.org` are matched.
   Packages from other origins, copied sources and Git sources are reported as

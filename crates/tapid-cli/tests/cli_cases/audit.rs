@@ -735,3 +735,21 @@ fn osv_snapshot_keeps_missing_peer_providers_incomplete() {
     assert_eq!(code, Some(3), "{value}");
     assert_eq!(value["data"]["graph_coverage"]["unresolved_peers"], 1);
 }
+
+#[test]
+fn osv_online_is_explicit_and_exclusive() {
+    let (project, _) = osv_project("osv-online-flags", &[(NPM, "lodash", "4.17.21")]);
+    let db = osv_db(&[("a.json", OSV_LODASH)]);
+    let conflict = run(
+        project.path(),
+        &[
+            "audit",
+            "--advisory-online",
+            "--advisory-db",
+            db.path().to_str().unwrap(),
+        ],
+    );
+    assert_eq!(conflict.status.code(), Some(2));
+    let help = run(project.path(), &["audit", "--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--advisory-online"));
+}

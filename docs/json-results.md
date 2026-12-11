@@ -298,6 +298,10 @@ Each `data.findings` entry has `key`, `source: "osv_snapshot"`, `subject.package
 (`id`, `revision`, `classification`, `state`, `summary`, `severity`, `fixes`),
 and dependency `paths`. Lists are bounded at 100 entries and recorded in
 `truncated_fields`. Invalid snapshots fail with `AUDIT_ADVISORY_DB_INVALID`.
+With `--advisory-online`, `data.provider` is `osv_online`,
+`data.advisory_source.kind` is `osv_api`, `data.live_requests` is null and the
+digest covers the fetched records. Service failures return
+`AUDIT_ADVISORY_UNAVAILABLE` or `AUDIT_ADVISORY_RESPONSE_INVALID` with exit 3.
 
 Read after Tapid exits, validate `schema_version` and `operation`, and reject empty,
 partial, missing or malformed records. Delivery errors exit 3 and are reported on

@@ -14,9 +14,14 @@ and GitHub-reviewed records with a `MAL-` alias or CWE-506 are reported malware.
 `low`, `moderate`, `high` or `critical`; otherwise it is unknown. Unsupported
 ranges and non-SemVer versions are returned as limitations, never as clean.
 
+`query_npm` builds the same snapshot from the live OSV API for exact npm
+name/version pairs, through an injected transport; `https_transport` is the
+production adapter (no credentials, no redirects, one collection deadline). Any
+failure, paginated result or malformed record fails the whole query.
+
 OSV data is unsigned. Only apply it to packages locked from
-`https://registry.npmjs.org`; the crate does not see origins. It performs no
-network access and writes nothing. [ADR 0013](../../docs/adr/0013-osv-public-advisory-source.md)
+`https://registry.npmjs.org`; the crate does not see origins. Only `query_npm` uses the
+network, and nothing writes files. [ADR 0013](../../docs/adr/0013-osv-public-advisory-source.md)
 records the decision.
 
 ```text
