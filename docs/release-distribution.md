@@ -135,7 +135,7 @@ The automatic lane uses these boundaries:
 1. A normal release PR reviews versions, dependency requirements, lockfiles, notes, and release intent.
 2. Merging starts candidate preparation on protected `main`; it does not immediately publish.
 3. The candidate summary binds the selected source commit, archive and installer bytes, notes, and exact crate plan. Required checks and package compatibility run before approval. The required `Release intent freshness` PR status and strict up-to-date protection prevent merging an intent analyzed from stale `main`.
-4. An independent `stable-release` reviewer authorizes the entire candidate, including later GitHub and crates.io publication. Self-review prevention remains enabled.
+4. A `stable-release` reviewer authorizes the entire candidate, including later GitHub and crates.io publication. The reviewer may be the maintainer who started the run ([ADR 0012](adr/0012-maintainer-self-approved-releases.md)).
 5. The workflow signs, creates or safely resumes the draft, and verifies its exact assets before automatic promotion.
 6. Public installer and upgrade smoke must pass before automatic crates.io publication.
 7. The main-only `crates-io-release` environment retains its OIDC identity. Once the reviewed setup is active, it has no second reviewer requirement.
@@ -179,7 +179,7 @@ The draft job uses that environment's existing `TAPID_RELEASE_ED25519_PRIVATE_KE
 secret and key-ID variable. Verify that the environment permits the intended
 release-tag ref if using automatic tag-triggered signing. A `main`-only policy
 requires dispatching the release workflow from `main` after the tag exists;
-never bypass its independent approval. See
+never bypass its approval. See
 [release key management](security/release-key-management.md).
 
 Set the intended values explicitly:
@@ -416,8 +416,7 @@ Review the exact missing package/version sequence. Every package in that plan mu
 The GitHub environment must:
 
 - allow the workflow run from `main`;
-- require independent approval;
-- prevent the dispatching actor from approving the same deployment.
+- require approval from a configured reviewer, who may be the dispatching maintainer.
 
 Dispatch the trusted workflow from `main` only after separate explicit approval:
 
@@ -582,7 +581,7 @@ Record the following for every release in the release issue, pull request, or op
 - public smoke run ID, tagged commit, three job names, and conclusions;
 - crates.io dry-run plan;
 - Trusted Publisher verification result;
-- release coordinator run ID and independent candidate approval state;
+- release coordinator run ID and candidate approval state;
 - published package/version set;
 - clean registry installation command and binary output;
 - final public endpoint and repository-state verification.

@@ -20,7 +20,7 @@ const command = (changes: Record<string, unknown> = {}) => async (args: string[]
   return JSON.stringify(changes.run ?? run);
 };
 
-test('collects one independent first-attempt authorization without inventing a timestamp', async () => {
+test('collects one first-attempt authorization without inventing a timestamp', async () => {
   const result = await collectAuthorization(context, candidate, command());
   assert.equal(result.actor, 'reviewer');
   assert.equal(result.job_id, 99);
@@ -29,10 +29,15 @@ test('collects one independent first-attempt authorization without inventing a t
   assert(!('timestamp' in result));
 });
 
-test('rejects absent, rejected, ambiguous, self and wrong-environment reviews across pages', async () => {
+test('accepts approval by the maintainer who started the run (ADR 0012)', async () => {
+  const self = { ...approval, user: { login: 'Operator', id: 7, type: 'User' } };
+  const result = await collectAuthorization(context, candidate, command({ approvals: [[self]] }));
+  assert.equal(result.actor, 'Operator');
+});
+
+test('rejects absent, rejected, ambiguous, bot and wrong-environment reviews across pages', async () => {
   for (const approvals of [
     [[]], [[{ ...approval, state: 'rejected' }]], [[approval], [approval]],
-    [[{ ...approval, user: { login: 'operator', id: 7, type: 'User' } }]],
     [[{ ...approval, environments: [{ id: 12, name: 'crates-io-release' }] }]],
     [[{ ...approval, user: { login: 'bot', id: 7, type: 'Bot' } }]],
     [[{ ...approval, environments: [{ id: 0, name: 'stable-release' }] }]],
