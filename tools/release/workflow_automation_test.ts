@@ -34,9 +34,10 @@ test('release contracts use a verified PowerShell runtime before executing tests
   assert(owner.indexOf(provision) < owner.indexOf(step(owner, 'Test release helpers and workflows')));
 });
 
-// Draft pull requests run a reduced lane; ready pull requests and main run every gate.
-const readyOnly = '\n    if: ${{ !github.event.pull_request.draft }}\n';
-const nativeMatrix = `os: \${{ fromJSON(github.event.pull_request.draft && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}`;
+// Pull requests run the lanes tools/release/ci_selection.ts selects; main runs every lane.
+const selectedBy = (lane: string) => `\n    needs: [changes]\n    if: \${{ needs.changes.outputs.${lane} == 'true' }}\n`;
+const nativeMatrix = 'os: ${{ fromJSON(needs.changes.outputs.native_os) }}';
+const consumerMatrix = 'os: ${{ fromJSON(needs.changes.outputs.consumer_os) }}';
 
 const assertStandaloneTestOwners = (ci: string) => {
   const failureCapture = step(job(ci, 'coverage'), 'Upload failed coverage profiles');
@@ -57,8 +58,8 @@ const assertStandaloneTestOwners = (ci: string) => {
     ['coverage', 'Generate LCOV coverage report', 'cargo llvm-cov --workspace --all-features --locked --lcov --output-path lcov.info', 'cargo-llvm-cov'],
   ] as const) {
     const gated = job(ci, id);
-    assert.equal(gated.split(readyOnly).length - 1, 1, `${id} must skip only draft pull requests`);
-    const owner = gated.replace(readyOnly, '\n');
+    assert.equal(gated.split(selectedBy('extended')).length - 1, 1, `${id} must skip only when lane selection skips it`);
+    const owner = gated.replace(selectedBy('extended'), '\n');
     assert.match(owner, /runs-on: ubuntu-latest/);
     assert.match(owner, /TAPID_REQUIRE_NODE_ASSERTIONS: '1'/);
     assert.doesNotMatch(owner, /\n    (?:if|needs|continue-on-error):|\n        (?:if|continue-on-error):|--exclude|--skip|--ignored|\|\| true/);
@@ -127,7 +128,8 @@ const assertSourceOnlyOwners = (ci: string) => {
   const native = job(ci, 'test');
   const header = native.slice(0, native.indexOf('    steps:'));
   assert.match(header, /runs-on: \$\{\{ matrix.os \}\}/);
-  assert(header.includes(`        ${nativeMatrix}\n`), 'ready pull requests and main must run every native platform');
+  assert(header.includes(`        ${nativeMatrix}\n`), 'native platforms come from lane selection');
+  assert(header.includes('    needs: [changes]\n'));
   assert.doesNotMatch(header, /if:|continue-on-error:|exclude:|include:|defaults:/);
   for (const [name, command] of [
     ['Check formatting', 'cargo fmt --all --check'],
@@ -162,7 +164,7 @@ const assertSourceOnlyOwners = (ci: string) => {
   assert.doesNotMatch(docs, /continue-on-error:/);
   assert.doesNotMatch(ci, /setup-python|python-version|\.py\b/);
   assert.match(step(native, 'Install Rust toolchain'), /components: rustfmt, clippy/);
-  assert.match(job(ci, 'package'), /needs: \[test, security\]/);
+  assert.match(job(ci, 'package'), /needs: \[changes, test, security\]/);
 };
 
 test('source-only checks have one mandatory Ubuntu owner while native gates stay cross-platform', async () => {
@@ -191,9 +193,8 @@ test('source-only ownership contract rejects missing, disabled, optional and wid
     }
   }
   for (const broken of [
-    ci.replace(nativeMatrix, nativeMatrix.replace('"ubuntu-latest", "macos-latest"', '"macos-latest"')),
-    ci.replace(nativeMatrix, nativeMatrix.replace(', "windows-latest"', '')),
-    ci.replace(nativeMatrix, nativeMatrix.replace('["ubuntu-latest"]', '[]')),
+    ci.replace(nativeMatrix, nativeMatrix.replace('native_os', 'consumer_os')),
+    ci.replace(nativeMatrix, "os: [macos-latest, windows-latest]"),
     ci.replace('  test:\n', '  test:\n    if: false\n'),
     ci.replace('  test:\n', '  test:\n    continue-on-error: true\n'),
     ci.replace('  test:\n', '  test:\n    defaults:\n      run:\n        shell: bash {0}\n'),
@@ -446,10 +447,10 @@ function assertWindowsHandoff(ci: string) {
   assertSourceOnlyOwners(ci);
   const producer = job(ci, 'platform-consumer-validation');
   const verifier = job(ci, 'windows-installer-contract');
-  assert.match(verifier, /name: Windows installer contract\n    runs-on: windows-latest\n    needs: \[platform-consumer-validation\]\n    if: \$\{\{ always\(\) && !cancelled\(\) && !github\.event\.pull_request\.draft \}\}\n    steps:/);
+  assert.match(verifier, /name: Windows installer contract\n    runs-on: windows-latest\n    needs: \[changes, platform-consumer-validation\]\n    if: \$\{\{ always\(\) && !cancelled\(\) && needs\.changes\.outputs\.windows == 'true' \}\}\n    steps:/);
   assert.match(producer, /name: Consumer validation \(\$\{\{ matrix.os \}\}, Node \$\{\{ matrix.node-version \}\}\)/);
-  assert.match(producer, /os: \[ubuntu-latest, macos-latest, windows-latest\]/);
-  assert(producer.includes(readyOnly), 'native consumer legs skip only draft pull requests');
+  assert(producer.includes(`        ${consumerMatrix}\n`), 'native consumer platforms come from lane selection');
+  assert(producer.includes(selectedBy('consumer')), 'native consumer legs skip only when no platform is selected');
   assert.match(producer, /node-version: \['26', '24', '22'\]/);
   assert.match(step(producer, 'Install Node.js fixture runtime'), /node-version: \$\{\{ matrix.node-version \}\}\n          check-latest: true\n/);
   assert.match(producer, /fail-fast: false/);
@@ -500,7 +501,8 @@ test('Windows handoff contract rejects ownership, stale-attempt, bypass and fixt
   const producer = job(ci, 'platform-consumer-validation'); const verifier = job(ci, 'windows-installer-contract');
   const upload = step(producer, 'Retain same-run Windows CLI');
   const mutations = [
-    ci.replace("os: [ubuntu-latest, macos-latest, windows-latest]\n        # Keep", "os: [ubuntu-latest, windows-latest]\n        # Keep"),
+    ci.replace(`${consumerMatrix}\n        # Keep`, "os: [ubuntu-latest, macos-latest]\n        # Keep"),
+    ci.replace("needs.changes.outputs.windows == 'true'", "needs.changes.outputs.linux == 'true'"),
     ci.replace("node-version: ['26', '24', '22']", "node-version: ['26', '24']"),
     ci.replace('check-latest: true', 'check-latest: false'),
     ci.replaceAll(" && matrix.node-version == '26'", ''),
@@ -619,9 +621,9 @@ function assertConsumerCompatibility(ci: string) {
   const compatibility = job(ci, 'consumer-validation');
   assert.match(compatibility, /name: Consumer validation \(\$\{\{ matrix.os \}\}\)\n/);
   assert.equal(ci.match(/name: Consumer validation \(\$\{\{ matrix.os \}\}\)\n/g)?.length, 1);
-  assert.match(compatibility, /needs: \[platform-consumer-validation\]\n/);
+  assert.match(compatibility, /needs: \[changes, platform-consumer-validation\]\n/);
   // Cancelled runs must not queue the aggregate; skipped legs would fail it, so drafts skip it too.
-  assert.match(compatibility, /\n    if: \$\{\{ !cancelled\(\) && !github\.event\.pull_request\.draft \}\}\n/);
+  assert.match(compatibility, /\n    if: \$\{\{ !cancelled\(\) && needs\.changes\.outputs\.consumer == 'true' \}\}\n/);
   assert.match(compatibility, /runs-on: ubuntu-latest\n/);
   assert.match(compatibility, /matrix:\n        os: \[ubuntu-latest, windows-latest\]\n/);
   assert.doesNotMatch(compatibility, /continue-on-error:|exclude:|include:/);
@@ -643,10 +645,10 @@ test('stable consumer context contract rejects renamed checks and fail-open aggr
   for (const replacement of [
     owner.replace('name: Consumer validation (', 'name: Compatibility ('),
     owner.replace('os: [ubuntu-latest, windows-latest]', 'os: [ubuntu-latest]'),
-    owner.replace('    needs: [platform-consumer-validation]\n', ''),
-    owner.replace('    if: ${{ !cancelled() && !github.event.pull_request.draft }}\n', ''),
+    owner.replace('    needs: [changes, platform-consumer-validation]\n', ''),
+    owner.replace("    if: ${{ !cancelled() && needs.changes.outputs.consumer == 'true' }}\n", ''),
     owner.replace('!cancelled() && ', ''),
-    owner.replace(' && !github.event.pull_request.draft', ''),
+    owner.replace(" && needs.changes.outputs.consumer == 'true'", ''),
     owner.replace('run: test "$CONSUMER_RESULT" = success', 'run: true'),
     owner.replace('run: test "$CONSUMER_RESULT" = success', 'run: test "$CONSUMER_RESULT" != failure'),
     owner.replace('run: test "$CONSUMER_RESULT" = success', 'run: test "$CONSUMER_RESULT" = success || true'),
