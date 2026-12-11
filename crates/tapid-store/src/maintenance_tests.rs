@@ -225,12 +225,12 @@ fn cache_maintenance_refuses_artifact_ingestion_in_progress() {
 #[test]
 fn cache_maintenance_reports_cleanup_failure_after_eviction_starts() {
     use std::os::unix::fs::PermissionsExt;
-    // Root ignores these permissions, so this fixture needs an ordinary user.
-    if rustix::process::geteuid().is_root() {
-        return;
-    }
     let (_home, store, artifact, _tree) = populated();
     let directory = store.root.join("artifacts");
+    // Root and CAP_DAC_OVERRIDE ignore these permissions, so the failure cannot be injected.
+    if !tapid_test_support::read_only_directories_refuse_writes(&directory).unwrap() {
+        return;
+    }
     let original = fs::metadata(&directory).unwrap().permissions();
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o500)).unwrap();
     let result = store.clean_cache();
