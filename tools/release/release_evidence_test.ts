@@ -195,11 +195,11 @@ test("v0.0.8 preserves the evidenced preparation head separately from its merge"
 const currentFields = [
   "Release lane:", "Activation state:", "Coordinator workflow:", "Coordinator run URL/ID/attempt:",
   "Workflow implementation commit:", "Immutable release source:", "Retained candidate summary:",
-  "Candidate identity:", "Independent reviewer:", "Approval timestamp:", "Approval result/read-back:",
+  "Candidate identity:", "Candidate reviewer:", "Approval timestamp:", "Approval result/read-back:",
   "Approved candidate identity:", "Recovery approvals:",
 ];
 
-const recoveryColumns = "| Recovery run URL/ID/attempt | Workflow implementation commit | Immutable source | Candidate identity | Renewed stable-release approval | Independent reviewer | Timestamp | Approval read-back |";
+const recoveryColumns = "| Recovery run URL/ID/attempt | Workflow implementation commit | Immutable source | Candidate identity | Renewed stable-release approval | Candidate reviewer | Timestamp | Approval read-back |";
 
 function validateCurrentRecord(record: string): void {
   for (const field of currentFields) {
@@ -237,7 +237,7 @@ Workflow implementation commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 Immutable release source: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 Retained candidate summary: source, reviewed notes digest, unsigned artifact identities/digests, exact crate plan at https://example.invalid/candidate
 Candidate identity: synthetic-candidate-sha256
-Independent reviewer: synthetic-reviewer, independent of initiating actor
+Candidate reviewer: synthetic-reviewer, the maintainer who started the run (ADR 0012)
 Approval timestamp: 2026-10-20T12:00:00Z
 Approval result/read-back: stable-release approved at https://example.invalid/approval
 Approved candidate identity: synthetic-candidate-sha256

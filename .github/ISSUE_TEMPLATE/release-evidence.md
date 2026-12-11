@@ -26,7 +26,7 @@ Use this checklist with [the release runbook](../../docs/release-distribution.md
 
 ## Candidate and approval
 
-Follow the [operator guide](../../docs/release-automation.md) and [ADR 0007](../../docs/adr/0007-one-candidate-one-release-approval.md). This ledger does not trigger publication and does not authorize changing protection settings. Preserve the approval model actually used for historical releases; mark modern fields inapplicable for that lane.
+Follow the [operator guide](../../docs/release-automation.md) and [ADR 0007](../../docs/adr/0007-one-candidate-one-release-approval.md), as amended by [ADR 0012](../../docs/adr/0012-maintainer-self-approved-releases.md). This ledger does not trigger publication and does not authorize changing protection settings. Preserve the approval model actually used for historical releases; mark modern fields inapplicable for that lane.
 
 - Release lane: <!-- ADR 0007 automatic/recovery, or historical separate approvals -->
 - Activation state: <!-- active protections; additional crates.io reviewer required? Link policy read-back -->
@@ -36,13 +36,13 @@ Follow the [operator guide](../../docs/release-automation.md) and [ADR 0007](../
 - Immutable release source: <!-- merge/source SHA -->
 - Retained candidate summary: <!-- durable link/output binding source, reviewed notes digest, all unsigned artifact identities/digests, and exact crate plan -->
 - Candidate identity: <!-- exact summary/artifact digest or immutable identity -->
-- Independent reviewer: <!-- reviewer and independence from initiating actor -->
+- Candidate reviewer: <!-- reviewer login; may be the maintainer who started the run (ADR 0012) -->
 - Approval timestamp: <!-- authoritative UTC if available; otherwise unavailable, never inferred -->
 - Approval result/read-back: <!-- stable-release deployment approval URL and result -->
 - Approved candidate identity: <!-- must match candidate above -->
 - Recovery approvals: <!-- not applicable, or one row for EVERY new recovery run, including crates-only recovery -->
 
-| Recovery run URL/ID/attempt | Workflow implementation commit | Immutable source | Candidate identity | Renewed stable-release approval | Independent reviewer | Timestamp | Approval read-back |
+| Recovery run URL/ID/attempt | Workflow implementation commit | Immutable source | Candidate identity | Renewed stable-release approval | Candidate reviewer | Timestamp | Approval read-back |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | <!-- run --> | <!-- SHA --> | <!-- SHA --> | <!-- same candidate --> | <!-- result --> | <!-- reviewer --> | <!-- authoritative UTC or unavailable --> | <!-- URL --> |
 
@@ -102,4 +102,4 @@ Follow the [operator guide](../../docs/release-automation.md) and [ADR 0007](../
 ## Verification sign-off
 
 - [ ] All fields above are complete, independently read back, and tied to the stated product version.
-- [ ] Required approvals for the recorded lane are complete, including renewed recovery approvals and any additional active protection requirements (see ADR 0007 above).
+- [ ] Required approvals for the recorded lane are complete, including renewed recovery approvals and any additional active protection requirements (see ADR 0007 and ADR 0012 above).
