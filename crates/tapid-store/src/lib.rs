@@ -1,5 +1,7 @@
 //! Filesystem-authoritative, content-addressed artifact ingestion.
 
+#![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
+
 use fs4::{FileExt, TryLockError};
 use same_file::Handle;
 use sha2::{Digest, Sha256};
@@ -53,6 +55,9 @@ const REPLAY_LEASE: &str = ".tapid-replay-lease";
 thread_local! {
     static SNAPSHOT_BYTE_COPY_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SNAPSHOT_CLONE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static STORE_LOCK_TIME: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    static STORE_LOCK_CONTENDED: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    static STORE_RECOVERY_CHECKPOINT: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -386,7 +391,13 @@ impl Store {
     {
         let source = self.marked_tree_path(digest)?;
         let reservation = create_replay_reservation(&self.root)?;
-        let reservation_identity = Handle::from_path(&reservation)?;
+        let reservation_identity = match Handle::from_path(&reservation) {
+            Ok(identity) => identity,
+            Err(error) => {
+                release_replay_lease(&reservation.join("tree"));
+                return Err(error.into());
+            }
+        };
         let snapshot = reservation.join("tree");
         let result = (|| {
             if !clone_tree(&source, &snapshot)? {
@@ -435,7 +446,9 @@ impl Store {
 
     /// Stream bytes into a private staging file, verify SHA-256, then atomically
     /// activate it under the digest path. Existing activated bytes are never
-    /// replaced: the filesystem is the source of truth for idempotency.
+    /// replaced: the filesystem is the source of truth for idempotency. Both an
+    /// initially present destination and a competing publication must be regular
+    /// files whose verified digest matches before returning `AlreadyPresent`.
     pub fn ingest<R: Read>(
         &self,
         expected: &ArtifactDigest,
@@ -446,22 +459,9 @@ impl Store {
         }
         let _guard = lock_file(&self.root, true)?;
         let destination = self.artifact_path(expected);
-        if let Ok(metadata) = fs::symlink_metadata(&destination) {
-            if !metadata.file_type().is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "artifact path is not a regular file",
-                )
-                .into());
-            }
-            let actual = digest_file(&destination)?;
-            if actual == expected.as_str() {
-                return Ok(IngestResult::AlreadyPresent(destination));
-            }
-            return Err(IngestError::DigestMismatch {
-                expected: expected.clone(),
-                actual,
-            });
+        if fs::symlink_metadata(&destination).is_ok() {
+            verify_existing_artifact(&destination, expected)?;
+            return Ok(IngestResult::AlreadyPresent(destination));
         }
         if destination.exists() {
             return Err(io::Error::new(
@@ -504,6 +504,7 @@ impl Store {
                     Ok(IngestResult::Activated(destination.clone()))
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    verify_existing_artifact(&destination, expected)?;
                     Ok(IngestResult::AlreadyPresent(destination.clone()))
                 }
                 Err(error) => Err(error.into()),
@@ -593,6 +594,10 @@ fn process_is_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows process liveness requires native handle APIs"
+)]
 fn process_is_alive(pid: u32) -> bool {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError},
@@ -619,6 +624,10 @@ fn process_is_alive(_pid: u32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "macOS directory cloning requires clonefile with no-follow flags"
+)]
 fn clone_snapshot_tree(source: &Path, target: &Path) -> io::Result<bool> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
@@ -736,6 +745,7 @@ fn create_replay_reservation(root: &Path) -> io::Result<PathBuf> {
         Ok(())
     })();
     if let Err(error) = result {
+        release_replay_lease(&reservation.join("tree"));
         let _ = fs::remove_dir_all(&reservation);
         return Err(error);
     }
@@ -779,9 +789,18 @@ fn release_replay_lease(snapshot: &Path) {
     if let Some(groups) = REPLAY_LEASES.get()
         && let Ok(mut groups) = groups.lock()
     {
-        for group in groups.iter_mut() {
+        groups.retain_mut(|group| {
             group.snapshots.remove(snapshot);
-        }
+            if !group.snapshots.is_empty() {
+                return true;
+            }
+            // Compare to the held lease, not a fresh pathname identity, before
+            // unlinking. Removing the group then closes its locked descriptor.
+            if let Ok(identity) = group._file.try_clone().and_then(Handle::from_file) {
+                remove_file_if_unchanged(&group.lease_path, &identity);
+            }
+            false
+        });
     }
 }
 
@@ -822,8 +841,49 @@ fn create_staging_file(dir: &Path) -> io::Result<(PathBuf, File)> {
     ))
 }
 
-fn digest_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
+/// Check regular-file metadata and hash the same no-follow handle, avoiding a
+/// pathname reopen between validation and hashing. Propagate I/O and digest errors.
+fn verify_existing_artifact(path: &Path, expected: &ArtifactDigest) -> Result<(), IngestError> {
+    let mut file = open_artifact_without_following_links(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "artifact path is not a regular file",
+        )
+        .into());
+    }
+    let actual = digest_reader(&mut file)?;
+    if actual != expected.as_str() {
+        return Err(IngestError::DigestMismatch {
+            expected: expected.clone(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
+/// Open without following the final symlink on Unix and Windows. Unix opens are
+/// nonblocking so FIFOs reach the caller's file-type check without waiting.
+fn open_artifact_without_following_links(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
+/// Hash bytes from the reader's current position to EOF as `sha256-<hex>`,
+/// propagating read failures rather than accepting a partial digest.
+fn digest_reader(file: &mut impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
@@ -1546,12 +1606,62 @@ fn open_store_lock(root: &Path, create: bool) -> io::Result<File> {
     Ok(file)
 }
 
+fn store_lock_now() -> std::time::Instant {
+    #[cfg(test)]
+    if let Some(now) = STORE_LOCK_TIME.with(|time| time.get()) {
+        return now;
+    }
+    std::time::Instant::now()
+}
+
 fn lock_file(root: &Path, exclusive: bool) -> io::Result<File> {
+    let deadline = store_lock_now() + std::time::Duration::from_secs(5);
+    lock_file_until(root, exclusive, deadline)
+}
+
+fn acquire_store_lock(
+    file: &File,
+    exclusive: bool,
+    deadline: std::time::Instant,
+) -> io::Result<()> {
+    loop {
+        let remaining = deadline.saturating_duration_since(store_lock_now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "store lock acquisition budget exhausted",
+            ));
+        }
+        let attempt = if exclusive {
+            FileExt::try_lock(file)
+        } else {
+            FileExt::try_lock_shared(file)
+        };
+        match attempt {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::Error(error)) => return Err(error),
+            Err(TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                STORE_LOCK_CONTENDED.with(|checkpoint| {
+                    if let Some(checkpoint) = checkpoint.borrow_mut().as_mut() {
+                        checkpoint();
+                    }
+                });
+                std::thread::sleep(
+                    std::time::Duration::from_millis(25)
+                        .min(deadline.saturating_duration_since(store_lock_now())),
+                );
+            }
+        }
+    }
+}
+
+fn lock_file_until(root: &Path, exclusive: bool, deadline: std::time::Instant) -> io::Result<File> {
     fs::create_dir_all(root)?;
     let open = || open_store_lock(root, true);
     if exclusive {
         let file = open()?;
-        FileExt::lock(&file)?;
+        acquire_store_lock(&file, true, deadline)?;
         if let Err(error) = recover_store_journal(root) {
             let _ = FileExt::unlock(&file);
             return Err(error);
@@ -1560,7 +1670,7 @@ fn lock_file(root: &Path, exclusive: bool) -> io::Result<File> {
     }
     loop {
         let file = open()?;
-        FileExt::lock_shared(&file)?;
+        acquire_store_lock(&file, false, deadline)?;
         if !root.join(STORE_JOURNAL).exists() {
             return Ok(file);
         }
@@ -1568,8 +1678,14 @@ fn lock_file(root: &Path, exclusive: bool) -> io::Result<File> {
         drop(file);
 
         let recovery_lock = open()?;
-        FileExt::lock(&recovery_lock)?;
+        acquire_store_lock(&recovery_lock, true, deadline)?;
         let recovery = recover_store_journal(root);
+        #[cfg(test)]
+        STORE_RECOVERY_CHECKPOINT.with(|checkpoint| {
+            if let Some(checkpoint) = checkpoint.get() {
+                checkpoint(root);
+            }
+        });
         let _ = FileExt::unlock(&recovery_lock);
         recovery?;
     }

@@ -9,14 +9,17 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `install`, alias `i` | Install or replay result; resolved dependency preview with `--dry-run` |
 | `ci` | Locked install result with the existing install transaction states |
 | `manifest validate`, `lock verify` | Read-only validation result |
+| `lock inspect`, `lock compare` | Bounded persisted graph observations, same-format semantic comparisons and evidence changes |
 | `import-package-lock` | Offline npm v3 import result; verification remains pending |
 | `add`, `remove`, `update`, `prune` | Dependency operation result; `add`, `remove`, and `update` support resolved previews with `--dry-run` |
 | `tool install`, `tool list`, `tool update`, `tool remove` | Tool inventory and command mappings with operation change/recovery state |
 | `outdated` | Sorted direct dependency entries, with partial metadata outcomes |
 | `explain` | Exact package evidence under `data`; registry metadata or a local snapshot, with optional artifact byte verification |
+| `status` | Read-only local project preflight; blockers and pending recovery retain `data` and exit 1 |
 | `why` | Dependency explanation paths under `data.paths`; a confirmed empty match returns `data.not_found: true` and exit 1, while a bounded empty search is partial and exits 0 |
 | `cache`, `cache info`, `cache clean`, `clean` | Package cache inspection, preview, or cleanup result |
-| `init`, `license`, `upgrade` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before execution |
+| `init` | Creates `package.json` with committed change state; handled failures return a typed error |
+| `license`, `upgrade` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before execution |
 | `run` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before launching a child |
 | Private release helpers, no command | `JSON_UNSUPPORTED_COMMAND`, exit 1 |
 | Invalid arguments | `ARGUMENT_INVALID`, exit 2 |
@@ -136,6 +139,12 @@ Package text is untrusted data. Never execute it or treat it as recovery advice.
 
 ### Failure context
 
+`init` reports manifest open/write failures as `MANIFEST_WRITE_FAILED`, with
+`context.io_kind` (Rust I/O error kind) and `context.os_code` (native error number,
+or null). Invalid manifest data remains `MANIFEST_INVALID`; existing manifests
+remain `MANIFEST_ALREADY_EXISTS`. Raw I/O messages and paths are not included in
+this context.
+
 Error context is additive in schema version 1. It comes from typed errors and
 declarations parsed during the operation. Consumers do not need human messages
 or a second invocation to diagnose a peer conflict. Operation and recovery
@@ -250,7 +259,7 @@ An incompatible-provider result identifies the existing provider declaration:
 }
 ```
 
-Operational codes are `INVALID_REQUEST`, `PROJECT_UNAVAILABLE`, `PROJECT_CHANGED`, `MANIFEST_INVALID`, `LOCKFILE_INVALID`, `LOCKFILE_MISSING`, `LOCK_MANIFEST_MISMATCH`, `REGISTRY_CONFIGURATION_INVALID`, `REGISTRY_AUTH_MISSING`, `REGISTRY_METADATA_INVALID`, `REGISTRY_METADATA_UNAVAILABLE`, `REGISTRY_TRANSPORT_FAILED`, `RESOLUTION_FAILED`, `PEER_DEPENDENCY_UNSATISFIED`, `INTEGRITY_MISMATCH`, `ARCHIVE_INVALID`, `STORE_FAILED`, `STORE_CONTENT_UNAVAILABLE`, `STORE_BUSY`, `PROJECT_BUSY`, `MATERIALIZATION_FAILED`, `TRANSACTION_FAILED`, `RECOVERY_FAILED`, and `INVALID_DATA`. Protocol codes are `ARGUMENT_INVALID` and `JSON_UNSUPPORTED_COMMAND`. Warning codes are `UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED` and `PREVIOUS_TRANSACTION_RECOVERED`.
+Operational codes are `INVALID_REQUEST`, `PROJECT_UNAVAILABLE`, `PROJECT_CHANGED`, `MANIFEST_INVALID`, `MANIFEST_ALREADY_EXISTS`, `MANIFEST_WRITE_FAILED`, `LOCKFILE_INVALID`, `LOCKFILE_MISSING`, `LOCK_MANIFEST_MISMATCH`, `REGISTRY_CONFIGURATION_INVALID`, `REGISTRY_AUTH_MISSING`, `REGISTRY_METADATA_INVALID`, `REGISTRY_METADATA_UNAVAILABLE`, `REGISTRY_TRANSPORT_FAILED`, `RESOLUTION_FAILED`, `PEER_DEPENDENCY_UNSATISFIED`, `INTEGRITY_MISMATCH`, `ARCHIVE_INVALID`, `STORE_FAILED`, `STORE_CONTENT_UNAVAILABLE`, `STORE_BUSY`, `PROJECT_BUSY`, `MATERIALIZATION_FAILED`, `TRANSACTION_FAILED`, `RECOVERY_FAILED`, and `INVALID_DATA`. Protocol codes are `ARGUMENT_INVALID` and `JSON_UNSUPPORTED_COMMAND`. Warning codes are `UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED` and `PREVIOUS_TRANSACTION_RECOVERED`.
 
 `PROJECT_CHANGED` means the starting manifest changed after dependency planning or while preparing a preview. Lifecycle commands compare the expected semantic manifest with the current manifest under the project lock before writing an override. This failure uses unchanged state and `retry: "after_correction"`; rerun against current inputs. It does not claim protection against uncooperative writers changing files throughout a transaction.
 
@@ -275,14 +284,364 @@ The run envelope is separate from the package-operation envelope:
 | `policy_inputs` | Selected policy and its provenance once available, otherwise null |
 | `receipt` | Existing schema-version-1 checked enforcement and completion receipt, or null when no receipt was accepted |
 
+Supported graceful cancellation (currently the experimental Windows backend’s console Ctrl+C) can finish checked cleanup and publish a `Cancelled` result, with exit 130. A checked timeout publishes `TimedOut`, with exit 1. Forced termination, supervisor death, signals without a supported cancellation handler (including Unix SIGINT), or interruption during publication can prevent delivery entirely. A result is not promised for every interruption; absence of a complete record establishes neither cleanup nor successful execution. Publication uses the held file, not atomic rename.
+
 `completed` includes nonzero child exits and limit or cancellation terminations. Inspect `receipt.termination` and the CLI exit status. `execution_failure` means the runner returned an error without an accepted receipt. `error.completion`, when present, preserves the runner's checked cleanup evidence after process creation. Its absence does not establish whether a child started or whether descendants stopped. Policy selection alone never establishes enforcement. Before launch, codes are `PROJECT_UNAVAILABLE`, `WORKSPACE_INVALID`, `MANIFEST_INVALID`, `SCRIPT_MISSING`, `CONFIG_UNAVAILABLE`, `CONFIG_INVALID`, `PROFILE_MISSING`, `PERMISSIONS_INVALID`, `REGISTRY_CONFIGURATION_INVALID`, `ENVIRONMENT_INVALID`, and `PREPARATION_FAILED`. Runner failures reuse the receipt diagnostic categories, including `unsupported-containment`, `policy-violation`, `spawn`, and `internal`. Treat unknown codes conservatively.
 
 The nested receipt retains requested, declared, observed, and enforced dimension maps, per-dimension evidence and limitations, effective filesystem grants, configured limits, termination, and completion evidence. Unsupported containment remains a failure. The result channel adds no descendant ownership, detached-descendant cleanup, or resource enforcement guarantees beyond the checked backend evidence.
 
 Legacy stderr receipts add `policy_inputs` when invocation permission flags are used. Result-file envelopes include the same metadata at the top level once policy selection succeeds, including profile-only runs. `source` is `script-profile`, `configured-defaults` or `invocation-baseline`; `configuration` contains the configured ceiling or null; `invocation` contains the supplied permission lists/booleans; `effective` describes the selected project policy and preserved assurance/limits. Environment entries are names only. Omitted lists inherit configured grants, so an empty invocation list does not itself mean the effective grant list is empty. Backend runtime additions remain in `effective_filesystem`, and checked enforcement remains in the established evidence. Profile-only stderr receipts retain their existing shape. Consumers must accept additive fields; this metadata does not make untrusted child streams a trusted machine-result channel.
 
+## Project status
+
+`tapid --json status` uses the version 1 envelope and always reports unchanged
+project files, including when recovery is pending. `data` remains present on
+inspection failures. `data.assessment` is `no_local_blockers` or `blocked`;
+`outcome` is respectively `success` or `failure`, and the exit code is 0 or 1.
+These describe local preflight only. They do not establish that installation,
+lock replay, or script execution will succeed.
+
+Status data contains `manifest_lock_agreement`, `workspace`, `installation`,
+`recovery`, `recovery_guidance`, `registries`, `blockers`, `truncated`, `snapshot`,
+`verification_depth`, `checks_not_performed`, and `capabilities`. Manifest/lock
+agreement is `match`, `mismatch`, or `unknown`. Installation states are `absent`,
+`managed`, or `unmanaged_or_invalid`. Recovery is `none_detected`, `pending`, or
+`unknown`. Root digest and replay checks run whenever the manifest and lock parse, even
+when registry configuration or workspace discovery fails. Root binding checks
+require valid registry configuration; workspace checks also require discovery.
+A confirmed mismatch remains conclusive when other checks cannot run.
+Imported npm schema-8 locks use their own parser and root/workspace receipt
+validators. Their registry routing, platform selection, and ancestor installation
+layout checks are listed as unperformed.
+The shared store is not inspected. Blockers contain stable `code`
+and bounded `location` fields, using JSON pointers for dependency declarations.
+A selected member does not limit full-workspace checks. Registry data includes
+origins, credential variable names, and `credentials: "not_read"`.
+Root peer dependencies remain declarations rather than installable specs; member
+peer declarations still undergo compatibility checks. Recovery blocker locations
+identify the primary or backup journal whose metadata was inspected.
+
+`snapshot.consistency` is always `not_atomic`. Its `files` identify metadata
+reads by digest, explicit absence/read failure, or directory/journal metadata.
+Member manifest identities use the exact bounded bytes parsed during discovery,
+so a later persistent replacement cannot become the baseline for stale parsed data.
+`changes_detected` and each `changed_on_recheck` flag describe the second pass;
+false does not prove that no concurrent change occurred. Workspace discovery
+and other readers may observe different moments. Node_modules contents and
+workspace links are not verified. Runner/platform assurance is not assessed.
+The report lists these limits in `checks_not_performed` and exposes current
+supported lock/spec forms in the experimental `capabilities` summary. Use
+`tapid --json status --help` for arguments and defaults from Clap definitions.
+
+The report includes at most 128 blockers, 128 workspace members, and 128
+declarations from each dependency section. Discovery stops before parsing members
+if it exceeds 128 candidate manifests or 4,096 expansion steps. Each pattern,
+component, directory entry, literal path expansion, and candidate manifest probe
+consumes a step; overlapping patterns count before deduplication. Exceeding either
+limit reports `WORKSPACE_DISCOVERY_LIMIT` and marks the inspection truncated.
+Workspace discovery and planning bound root/member manifest reads to 32 MiB
+before parsing or hashing. File digests are bounded to 32 MiB, registry configuration to 64 KiB,
+and marker reads to 1 KiB. A truncated inspection exits 1. Display locations are
+sanitized and bounded to 4 KiB; they are descriptive and must not be used for
+automatic recovery. Use the envelope's lossless `project_path` to identify the
+project. Status never advises deleting recovery data or bypassing verification.
+
+Status blocker codes are `MANIFEST_INVALID_OR_MISSING`, `WORKSPACE_INVALID`, `WORKSPACE_DISCOVERY_LIMIT`,
+`WORKSPACE_SELECTION_INVALID`, `UNSUPPORTED_SPEC`, `UNSUPPORTED_OVERRIDE`,
+`MANIFEST_COMPATIBILITY_BLOCKER`, `WORKSPACE_COMPATIBILITY_BLOCKER`,
+`REGISTRY_CONFIGURATION_INVALID`, `LOCKFILE_MISSING`, `LOCKFILE_UNREADABLE`,
+`LOCKFILE_INVALID`, `LOCK_MANIFEST_MISMATCH`, `LOCK_WORKSPACE_MISMATCH`,
+`LOCK_ROOT_BINDINGS_INVALID`, `LOCK_REPLAY_UNSUPPORTED`, `INSTALLATION_NOT_MANAGED`,
+`RECOVERY_REQUIRED`, `RECOVERY_STATE_INVALID`, and `SNAPSHOT_CHANGED`.
+`INSPECTION_TRUNCATED` appears in the envelope's errors when entry or display
+limits prevent a complete report. A lock can agree with manifests and still
+have a replay blocker, such as a legacy schema requiring regeneration or
+locally computed registry integrity. Status reports those separately.
+
 ## Standalone tools
 
 Tool commands use operation `tool`. Their `changes.files` and `changes.paths` report affected or recovery paths under the tools root: `catalog.json`, `pending.json`, `committed`, `bin`, and `environments`. The `data.tools` array is sorted by npm package name and contains `name`, `version`, `requirement`, `environment`, `lockfile`, and a sorted `commands` array of `name`/`target` mappings. Targets are relative to the recorded environment. `data.bin_dir` identifies the PATH directory. Text follows the same bounded/sanitized presentation rules as other results.
 
 Mutations report committed state only after the global command decision. Retained in-use environments or cleanup failures produce `committed_cleanup_pending`; inconsistent pending publication produces recovery failure instead of overwriting unknown files. Listing may settle a previous transaction or clean inactive owned environments. Installed package scripts are never run by these operations. Execution of an installed command is a normal user process and has no sandbox receipt.
+
+## Persisted lock graph observations
+
+`tapid --json lock inspect <SNAPSHOT>` and
+`tapid --json lock compare <BEFORE> <AFTER>` require explicit regular files
+and JSON mode. They read only those snapshots. They do not read manifests,
+registry configuration or stores, recover transactions, install, resolve, or
+execute scripts. Symlinks and non-regular files are rejected using the existing
+bounded reader. These commands observe saved results; previews predict future
+operations. Matching digests neither approve execution nor establish safety.
+
+The existing schema-1 envelope contains `operation: "lock"`, unchanged state,
+null project paths, and a `data` contract versioned independently by
+`contract_version: 1`. No competing general command schema is introduced.
+
+| Field | Meaning |
+| --- | --- |
+| `action` | `inspect` or `compare` |
+| `snapshot_digest`, or `before_digest`/`after_digest` | SHA-256 of original bytes; whitespace affects cursor identity, not semantic equality |
+| `schema` | Inspected persisted schema |
+| `scope` | Tagged `all`, `packages`, or `instances`, with sorted deduplicated `values` for filters |
+| `coverage`, or `before_coverage`/`after_coverage` | Complete-input analysis, total and excluded instance/relationship counts |
+| `availability`, or per-side availability | Represented dimensions; false means unavailable, never equal |
+| `unavailable_reasons`, or per-side reasons | Stable reasons for absent dimensions: `not_recorded`, `format_does_not_record`, `digest_evidence_only`, `context_does_not_identify_provider_placement` |
+| `selected_graph_supported`, `unsupported_reason` | Comparison graph support; cross-format reason is `cross_format_selection_equivalence` |
+| `summary` | Complete counts for the declared scope; null for unsupported graph comparison |
+| `records` | Tagged `kind`/`value` detail records |
+| `detail_coverage` | Offset, returned, total, omitted on this page, remaining after this page, and whether this page contains every detail |
+| `continuation` | Opaque token for remaining details, or null |
+
+Inspection records are `instance` followed by `relationship`. Instances contain
+opaque `reference`, full untrusted display `identity`, actual `name`, `version`,
+and imported `placement` (null for native). Relationships contain `kind`,
+exact `parent` reference (null for entry points), `local_name` and `target`
+reference. Native edges retain dependency aliases; peer-provider edges are not
+inferred. Imported records preserve placements, workspace links, member edges,
+explicit peer targets and optionality. Imported `imported_entry` relationships
+(and optional variants) describe the importer's entry-point set, including hoisted
+member entry points; they do not claim every entry is a root declaration.
+
+Comparison records are added instances, removed instances, relationship changes,
+then evidence changes. A relationship change has nullable `before`/`after`.
+Evidence changes contain `dimension`, nullable exact subject reference, separate
+`before`/`after` field maps and `attestation_changed`. Raw attestations are never
+emitted. Dimensions are `declarations`, `source_artifact`,
+`verification_receipts`, and `derived_outputs`. Recipe/output changes cannot
+identify an exact script or host-toolchain change. Native declarations retain
+root/member digests only; imported declarations also retain persisted requirement
+fields. A digest change cannot identify which requirement changed. Receipt absence
+means verification is unrecorded, not failed or unsafe.
+
+Exact native identity includes source/registry, version, peer/platform context,
+workspace identity and copied-source pins. Imported identity also includes placement
+and represented constraints. Sanitized/truncated display values never determine
+identity. Native roots correspond by local binding name; workspace dependency sites
+require the same exact workspace identity, and dependency sites require the same
+exact parent, edge kind and local name. Replaced parents do not pair descendants
+by package name. Imported placements are stable sites. Ambiguous changes remain
+additions/removals. Legacy unnamed roots compare as sets. Root/binding differences
+are unavailable if either side lacks their representation.
+
+`changed_selections` counts changed named sites (including additions/removals).
+Root alias retargeting also changes unnamed root membership where recorded.
+Placement, binding, instance and edge deltas are overlapping views; never sum them
+as upgrades. Adding receipts changes evidence only. Complete summaries require full
+bounded analysis of both inputs. A filtered or paged record list cannot prove
+unrelated selections stayed unchanged; only complete unfiltered analysis supports
+that conclusion, and only for represented dimensions.
+
+| Format pair | Supported interpretation |
+| --- | --- |
+| Native schemas 4–7, 9, 10 | Represented graph/evidence with per-side legacy gaps; schema 5 replay restrictions do not prohibit inspection |
+| Imported schema 8 pairs | Validated all-placement graph and independent receipts, without host-platform selection |
+| Native/imported | Graph comparison unsupported, summary null; only root digest evidence is compared independently |
+| Raw npm/unknown | Unsupported format; no implicit import |
+| Malformed supported format | Validation failure; no graph or complete summary |
+
+Bounds are 32 MiB per input, 100,000 persisted instances and 500,000 relationships,
+with streaming preflight accounting before graph allocation. Imported structural
+counts include npm root/link entries and declaration fields; overlapping fields
+can hit this bound before normalization. Normalized relationships include placement
+records. JSON nesting is limited to 128 with stricter parser limits retained.
+No dependency paths are enumerated, so cycles do not expand traversal.
+
+Repeated `--package` actual names or `--instance` references form a union; the
+two filter kinds conflict. At most 64 values of 4,096 UTF-8 bytes are accepted
+before deduplication. Unknown values select nothing. Inspection retains incident
+relationships without expanding instances. Comparison keeps both retarget endpoints
+when either side touches scope. Root declaration evidence remains explicitly global.
+
+Instances sort by full internal identity. Relationships sort by root membership,
+root bindings, then other relationships, followed by parent identity, local name
+and target identity. Comparison details preserve category order, and evidence sorts
+by dimension (declarations, artifact, receipts, derived) then full subject identity.
+`--limit` defaults to 100 and accepts 1–1,000 records. The whole newline-terminated
+envelope is capped at 1 MiB; a page can return fewer records to fit. Display scalars
+use existing redaction and the 4,096-byte bound with `truncated_fields` pointers.
+Display shortening alone succeeds. If one record cannot fit, output fails rather
+than return an unusable continuation. There is no unlimited mode.
+
+Continuation is deterministic and bound to original snapshot byte digests, action,
+contract/order version and normalized scope. Pass it through `--cursor` with the
+same files and filters. Changing bytes (even whitespace), action or scope invalidates
+it. Page size can change. Every page recomputes bounded complete analysis; there is
+no saved state or store access. Tokens are pagination positions, not authorization.
+
+Exit 0 means supported observation, including changes found, unavailable dimensions
+and paged details. Exit 1 means I/O, invalid snapshot/scope/cursor, unsupported format
+or comparison, or resource/output failure. Cross-format failures may contain narrowly
+comparable declaration evidence but never an overall equality result. Missing JSON
+mode and invalid arguments exit 2. Stable operation error codes are
+`LOCK_GRAPH_IO`, `LOCK_GRAPH_INPUT_LIMIT`, `LOCK_GRAPH_ANALYSIS_LIMIT`,
+`LOCK_GRAPH_INVALID_SNAPSHOT`, `LOCK_GRAPH_UNSUPPORTED_FORMAT`,
+`LOCK_GRAPH_INVALID_SCOPE`, `LOCK_GRAPH_INVALID_CURSOR`,
+`LOCK_GRAPH_UNSUPPORTED_COMPARISON`, and `LOCK_GRAPH_OUTPUT_LIMIT`.
+
+## Historical candidate exclusions
+
+Successful dependency operations that resolve registry metadata, including resolved
+dry runs, include nonempty `data.candidate_exclusions`. Ordinary human success
+output stays quiet. Replay and lock-only previews have no newly observed exclusions
+and omit this field. Terminal missing-candidate, conflicting-requirement, and
+all-excluded metadata errors include `errors[].context.candidate_exclusions` for
+only the affected exact registry origin and package. Human errors summarize the
+same evidence. Excluded versions remain absent from `context.available`.
+
+The summary contains `total_packages`, `total_candidates`, `omitted_packages`,
+`omitted_candidates`, `truncated`, and `packages`. Each package group contains
+`source`, `name`, `total_candidates`, `omitted_candidates`, `truncated`,
+`truncated_fields`, and `candidates`. Each candidate contains `version`,
+`reason_code`, `truncated_fields`, and, when applicable, `dependency_category`.
+The category is `dependency`, `peer_dependency`, `optional_dependency`, or
+`optional_peer`. Stable reason codes are:
+
+- `unsupported_dependency_name`
+- `empty_dependency_requirement`
+- `unsupported_dependency_requirement`
+- `platform_mismatch`
+- `undeclared_optional_peer`
+- `unsupported_jsr_alias`
+
+One primary reason follows normalization's first failure: platform compatibility,
+required dependencies, peers, optional peer markers, optional dependencies, then
+JSR alias restrictions. Dependency maps use canonical name order. Parsing and
+candidate filtering remain fail closed. Rejected names, requirements, parser
+explanations, and metadata URLs are never included in exclusion evidence.
+
+Counts describe distinct observed rejected registry/package/version identities,
+not all registry history or versions that would otherwise satisfy the graph.
+Summary omissions include candidates in omitted groups; group omissions count
+only unsampled candidates within that group. Repeated records do not inflate
+counts. A truncated sample is not exhaustive history.
+
+Collection retains at most 16 package groups, eight candidates per group, and
+100 candidates overall. Terminal evidence independently retains up to eight
+candidates for the affected package, even if global sampling would omit it.
+Selection and ordering use full canonical source/name/version strings before
+sanitizing or shortening display fields; version ordering here is lexical, not
+SemVer precedence. Display fields are limited to 256 UTF-8 bytes. Local
+`truncated_fields` lists identify shortened identity fields; the envelope also
+records their full JSON pointers. `truncated` covers omissions and shortened
+fields. Human exclusion summaries use at most 2,048 UTF-8 bytes and report how
+many candidates were omitted from that rendering, which may exceed the structured
+sample's omissions. Collection scans the normalization cache at return points;
+these bounds do not limit the existing metadata cache itself.
+
+## Dependency lifecycle observations
+
+Schema version 1 adds envelope fields on success and failure:
+
+- `warning_details`: ordered typed warning occurrences. Lifecycle warnings contain
+  `code`, `package` identity, and `hook` for skipped hooks. Legacy `warnings` remains
+  the sorted, deduplicated array of codes. `warning_details_omitted` counts omitted
+  occurrences; `warning_details_complete` is false after omission or scalar truncation.
+- `lifecycle`: null outside installation processing, otherwise the observations
+  established by that operation. Failure still has `data: null`.
+
+`lifecycle.coverage` is `not_performed`, `incomplete`, or `complete`. Its optional
+`reason` explains `before_discovery`, `imported_lock`, `processing_stopped`, or
+`discovery_failed`. `selected_packages` is null until a validated selection is
+available. `inspected_packages` counts attempted discovery, including failures.
+Complete coverage means all selected packages were inspected; it says nothing
+about hook success or application readiness.
+
+`packages` is sorted by the original lock instance key. Each entry has `identity`,
+`discovery` (`succeeded`, `failed`, or `not_performed`), `hooks`, and
+`omitted_hooks`. Successful discovery with an empty hook array establishes no
+hooks were discovered. Failed or unperformed discovery does not. Identity fields
+are `key`, `name`, `version`, `source`, `archive_digest`, `peer_context`, and
+`platform_context`; distinct registry, peer, and platform instances stay distinct.
+
+Hooks are sorted by hook name. They contain no raw command or environment values:
+
+| Field | Values |
+| --- | --- |
+| `authorization` | `not_evaluated`, `not_approved`, `exact_policy`, `invocation_override`, `rejected` |
+| `disposition` | `not_performed`, `skipped`, `executed`, `reused`, `blocked` |
+| `reason` | null or a stable reason from an existing check |
+
+Reasons include `default_denial`, `processing_stopped`, `approval_rejected`,
+`required_hook_unapproved`, `missing_declared_integrity`,
+`authenticated_output_missing_or_mismatched`, `tool_verification_failed`,
+`containment_unavailable`, and `execution_or_output_failed`. Missing and mismatched
+cached output intentionally share one classification. Unchecked prerequisites
+remain unknown. Invocation authorization is not exact checked-in approval or
+cache eligibility.
+
+`hooks_executed`, `generated_outputs_reused`, and `hooks_skipped` count observed
+outcomes independently of detail limits. Execution is recorded after successful
+execution and output validation. Reuse requires authenticated acceptance and
+required staging. These facts survive later failures or rollback; only
+`changes.state` establishes whether dependency files were committed. Neither a
+successful install nor any lifecycle observation establishes build, test, or
+runtime usability.
+
+Each structured collection retains at most 1,024 records while processing;
+`omitted_packages`, per-package `omitted_hooks`, and `warning_details_omitted`
+report exact omissions. Counters and installation checks continue after a limit.
+`details_complete` is independent of inspection coverage and becomes false after
+omission or scalar truncation. Scalars use the existing sanitized 4,096-byte
+limit and JSON-pointer `truncated_fields`. Display identities may be shortened;
+never use shortened values as equality keys or approval evidence. Reports exclude
+raw scripts, child output, attestations, keys, and environment values.
+
+For example, these selected fields describe one default-denied hook after files
+were committed (other identity and report fields are omitted here):
+
+```json
+{
+  "outcome": "success",
+  "changes": {"state": "committed"},
+  "warnings": ["DEPENDENCY_LIFECYCLE_HOOK_SKIPPED"],
+  "lifecycle": {
+    "coverage": "complete",
+    "hooks_executed": 0,
+    "generated_outputs_reused": 0,
+    "hooks_skipped": 1,
+    "packages": [{
+      "discovery": "succeeded",
+      "hooks": [{"hook": "install", "authorization": "not_approved", "disposition": "skipped", "reason": "default_denial"}]
+    }]
+  }
+}
+```
+
+A frozen replay with an exact approval but unavailable authenticated output instead
+has `outcome: "failure"`, `data: null`, incomplete coverage, and a hook with
+`authorization: "exact_policy"`, `disposition: "blocked"`, and
+`reason: "authenticated_output_missing_or_mismatched"`. Earlier observations stay
+in the report, while `changes.state` describes preservation or rollback.
+
+## Contention and lost responses
+
+`PROJECT_BUSY` has zero intentional lock waiting. Normal store acquisitions use
+one five-second monotonic budget each and return `STORE_BUSY` on expiry; shared
+acquisition, exclusive recovery acquisition, and reacquisition retries within the
+same call consume that budget. Cache maintenance still returns `CACHE_BUSY`
+immediately. No new acquisition attempt starts after expiry, but scheduler and
+filesystem latency can delay return, and an in-flight attempt may succeed.
+Separate acquisitions have separate budgets. Lock ownership, recovery already
+started under a lock, filesystem work, network requests, lifecycle execution, and
+total command duration are not bounded by this policy. Legitimate long holders
+can cause failure; polling does not guarantee fairness. There is no timeout flag.
+
+Always inspect `changes.state`, warnings, and `retry` together. Contention alone
+does not establish that earlier recovery or preparation had no effects. Wait for
+contention to resolve before a justified retry; never blindly repeat a committed
+mutation. Recovery may preserve a durable commit or restore the prior state, and
+post-commit cleanup failure does not undo the commit.
+
+After response loss, use read-only `status` and compare expected manifest,
+lockfile, and installed state. Status does not open the store or recover anything;
+its observations are non-atomic current-state evidence. When recovery is pending,
+use the established install recovery path (frozen/offline only when its documented
+prerequisites hold) before another mutation. An `unchanged` result describes that
+invocation, including a read-only inspection; it does not prove that an earlier
+invocation failed to commit. Even after successful cleanup, or after a later
+mutation changes the state again, status cannot attribute changes to an invocation
+or reconstruct historical ownership or ordering. Optional operation IDs and durable
+completion records are deferred; no historical operation query is provided. The
+[controlled workflow evaluation](testing.md#bounded-wait-and-lost-response-evaluation)
+does not measure production response-loss frequency.

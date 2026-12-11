@@ -351,6 +351,16 @@ jobs:
           path: lcov.info
           if-no-files-found: error
           retention-days: 30
+      - name: Upload failed coverage profiles
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: failed-coverage-profiles
+          path: |
+            target/llvm-cov-target/*.profraw
+            target/llvm-cov-target/*-profraw-list
+          if-no-files-found: warn
+          retention-days: 1
 
   release-platform-build:
     name: Release target (${{ matrix.target }})
@@ -395,7 +405,7 @@ jobs:
           }
 
   platform-consumer-validation:
-    name: Consumer validation (${{ matrix.os }})
+    name: Consumer validation (${{ matrix.os }}, Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
     outputs:
       windows-image-version: ${{ steps.windows-cli-provenance.outputs.image-version }}
@@ -404,6 +414,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Keep all released, non-EOL majors from https://nodejs.org/en/about/previous-releases.
+        node-version: ['26', '24', '22']
         include:
           - os: ubuntu-latest
             shell: bash
@@ -425,7 +438,8 @@ jobs:
       - name: Install Node.js fixture runtime
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 22
+          node-version: ${{ matrix.node-version }}
+          check-latest: true
       - name: Build Tapid binary
         run: cargo build --bin tapid --locked
       - name: Install Windows network guard for consumer validation
@@ -450,14 +464,14 @@ jobs:
         if: runner.os == 'macOS'
         run: node tests/fixtures/validate_consumer_project.js
       - name: Prepare same-run Windows CLI handoff
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.node-version == '26'
         id: windows-cli-provenance
         run: |
           node --experimental-strip-types tools/release/ci_binary.ts prepare --directory "$env:RUNNER_TEMP/tapid-ci-cli" --binary target/debug/tapid.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "image-version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
       - name: Retain same-run Windows CLI
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.node-version == '26'
         id: windows-cli
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -468,7 +482,7 @@ jobs:
           compression-level: 0
           overwrite: false
       - name: Record Windows handoff artifact identity
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.node-version == '26'
         env:
           ARTIFACT_ID: ${{ steps.windows-cli.outputs.artifact-id }}
           ARTIFACT_DIGEST: ${{ steps.windows-cli.outputs.artifact-digest }}
@@ -478,6 +492,22 @@ jobs:
         run: |
           & target/debug/tapid.exe sandbox uninstall
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  consumer-validation:
+    name: Consumer validation (${{ matrix.os }})
+    needs: [platform-consumer-validation]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Require all native consumer legs to succeed
+        shell: bash
+        env:
+          CONSUMER_RESULT: ${{ needs.platform-consumer-validation.result }}
+        run: test "$CONSUMER_RESULT" = success
 
   pr-published-binary-smoke:
     # Exact PR runner + immutable published binary: pre-merge regression evidence only.
@@ -576,7 +606,36 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 22
+      # Avoid the image-bundled runtime: its .NET assembly loader failed even
+      # for a standalone no-op. Keep installer tests on a verified LTS runtime.
+      - name: Provision verified PowerShell
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/tapid-powershell-7.4.21"
+          archive="$RUNNER_TEMP/powershell-7.4.21-linux-x64.tar.gz"
+          curl --fail --location --retry 3 --output "$archive" \
+            https://github.com/PowerShell/PowerShell/releases/download/v7.4.21/powershell-7.4.21-linux-x64.tar.gz
+          echo "3fc5e1567c450bd7bd5ae69ebb0a9a4a4e0418bbc36b0232cf6dd547f0bfc0eb  $archive" | sha256sum --check --strict
+          mkdir -p "$runtime"
+          tar -xzf "$archive" -C "$runtime"
+          chmod +x "$runtime/pwsh"
+          echo "$runtime" >> "$GITHUB_PATH"
+          for attempt in 1 2 3; do
+            echo "PowerShell startup probe $attempt"
+            # PowerShell, rather than bash, expands these variables.
+            # shellcheck disable=SC2016
+            "$runtime/pwsh" -NoProfile -NonInteractive -Command '$PSVersionTable; [System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription; if ([System.Numerics.BigInteger]::One -ne 1) { exit 1 }'
+          done
+      - name: Provision native installer shell probes
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes fish zsh
+          fish --version
       - name: Test release helpers and workflows
+        env:
+          TAPID_REQUIRE_FISH: "1"
+          TAPID_REQUIRE_NATIVE_SHELLS: "1"
         run: node --experimental-strip-types --test tools/check_architecture_test.ts tools/release/*_test.ts
       - name: Test consumer capability contracts
         run: node --test tests/fixtures/consumer_contract.test.js tests/fixtures/validate_consumer_project.test.js
@@ -622,7 +681,9 @@ jobs:
         with:
           tool: cargo-audit
       - name: Audit Rust dependencies
-        run: cargo audit
+        run: |
+          cargo audit --deny unsound
+          cargo audit --deny unsound --file tests/integration/Cargo.lock
 
   windows-installer-contract:
     name: Windows installer contract
@@ -656,6 +717,11 @@ jobs:
           $actual = & target/debug/tapid.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($actual -cne "tapid $expected") { throw "Unexpected native version: $actual" }
+      - name: Verify native Windows PATH contract
+        shell: pwsh
+        run: |
+          node --experimental-strip-types --test --test-name-pattern="native Windows PATH persistence" tools/release/installers_test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and reject archive fixtures
         shell: pwsh
         run: |

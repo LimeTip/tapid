@@ -349,6 +349,268 @@ fn existing_wrong_bytes_are_rejected() {
 }
 
 #[test]
+/// Reject a mismatched publication winner, preserving its bytes and cleaning staging.
+fn racing_wrong_artifact_is_rejected_and_preserved() {
+    let root = root();
+    let store = Store::new(&root);
+    let expected_bytes = b"expected artifact";
+    let expected = digest(expected_bytes);
+    let destination = store.artifact_path(&expected);
+    struct CompetingReader {
+        destination: PathBuf,
+        bytes: &'static [u8],
+        inserted: bool,
+    }
+    impl Read for CompetingReader {
+        /// Insert mismatched bytes on the first read, after lookup and before publication.
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if !self.inserted {
+                fs::create_dir_all(self.destination.parent().unwrap())?;
+                fs::write(&self.destination, b"attacker bytes")?;
+                self.inserted = true;
+            }
+            let count = self.bytes.len().min(buffer.len());
+            buffer[..count].copy_from_slice(&self.bytes[..count]);
+            self.bytes = &self.bytes[count..];
+            Ok(count)
+        }
+    }
+
+    let result = store.ingest(
+        &expected,
+        CompetingReader {
+            destination: destination.clone(),
+            bytes: expected_bytes,
+            inserted: false,
+        },
+    );
+
+    assert!(matches!(result, Err(IngestError::DigestMismatch { .. })));
+    assert_eq!(fs::read(&destination).unwrap(), b"attacker bytes");
+    assert!(
+        !root
+            .join(".staging")
+            .read_dir()
+            .unwrap()
+            .any(|entry| entry.is_ok())
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+/// Accept a verified matching publication winner and clean the losing staging file.
+fn racing_matching_artifact_is_accepted_and_preserved() {
+    let root = root();
+    let store = Store::new(&root);
+    let bytes = b"expected artifact";
+    let expected = digest(bytes);
+    let destination = store.artifact_path(&expected);
+    struct CompetingReader {
+        destination: PathBuf,
+        bytes: &'static [u8],
+        inserted: bool,
+    }
+    impl Read for CompetingReader {
+        /// Insert matching bytes on the first read, deterministically forcing a collision.
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if !self.inserted {
+                fs::create_dir_all(self.destination.parent().unwrap())?;
+                fs::write(&self.destination, self.bytes)?;
+                self.inserted = true;
+            }
+            let count = self.bytes.len().min(buffer.len());
+            buffer[..count].copy_from_slice(&self.bytes[..count]);
+            self.bytes = &self.bytes[count..];
+            Ok(count)
+        }
+    }
+    let result = store.ingest(
+        &expected,
+        CompetingReader {
+            destination: destination.clone(),
+            bytes,
+            inserted: false,
+        },
+    );
+    assert!(matches!(result, Ok(IngestResult::AlreadyPresent(_))));
+    assert_eq!(fs::read(&destination).unwrap(), bytes);
+    assert!(
+        !root
+            .join(".staging")
+            .read_dir()
+            .unwrap()
+            .any(|entry| entry.is_ok())
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Recognize unavailable Windows symlink support, including missing privilege 1314.
+fn symlink_creation_unavailable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+    ) || error.raw_os_error() == Some(1314)
+}
+
+#[test]
+/// Keep Windows privilege error 1314 eligible for the symlink probe skip.
+fn windows_symlink_privilege_error_is_unavailable() {
+    let error = io::Error::from_raw_os_error(1314);
+    assert!(symlink_creation_unavailable(&error));
+}
+
+#[test]
+/// Reject a competing symlink without changing it or its target, and clean staging.
+fn racing_symlink_artifact_is_rejected_and_preserved() {
+    let root = root();
+    let store = Store::new(&root);
+    let bytes = b"expected artifact";
+    let expected = digest(bytes);
+    let destination = store.artifact_path(&expected);
+    fs::create_dir_all(&root).unwrap();
+    let target = root.join("target");
+    fs::write(&target, bytes).unwrap();
+    #[cfg(windows)]
+    {
+        let probe = root.join("symlink-probe");
+        match std::os::windows::fs::symlink_file(&target, &probe) {
+            Ok(()) => fs::remove_file(probe).unwrap(),
+            Err(error) if symlink_creation_unavailable(&error) => {
+                eprintln!("skipping symlink race case: symlink creation unavailable: {error}");
+                let _ = fs::remove_dir_all(root);
+                return;
+            }
+            Err(error) => panic!("failed to probe Windows symlink support: {error}"),
+        }
+    }
+    struct CompetingReader {
+        destination: PathBuf,
+        target: PathBuf,
+        bytes: &'static [u8],
+        inserted: bool,
+    }
+    impl Read for CompetingReader {
+        /// Insert the symlink on the first read, after lookup and before publication.
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if !self.inserted {
+                fs::create_dir_all(self.destination.parent().unwrap())?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&self.target, &self.destination)?;
+                #[cfg(windows)]
+                std::os::windows::fs::symlink_file(&self.target, &self.destination)?;
+                self.inserted = true;
+            }
+            let count = self.bytes.len().min(buffer.len());
+            buffer[..count].copy_from_slice(&self.bytes[..count]);
+            self.bytes = &self.bytes[count..];
+            Ok(count)
+        }
+    }
+    let result = store.ingest(
+        &expected,
+        CompetingReader {
+            destination: destination.clone(),
+            target: target.clone(),
+            bytes,
+            inserted: false,
+        },
+    );
+    #[cfg(unix)]
+    assert!(matches!(
+        result,
+        Err(IngestError::Io(error)) if error.raw_os_error() == Some(libc::ELOOP)
+    ));
+    #[cfg(windows)]
+    assert!(matches!(
+        result,
+        Err(IngestError::Io(error))
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && error.to_string() == "artifact path is not a regular file"
+    ));
+    assert!(
+        fs::symlink_metadata(&destination)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(target).unwrap(), bytes);
+    assert!(
+        !root
+            .join(".staging")
+            .read_dir()
+            .unwrap()
+            .any(|entry| entry.is_ok())
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+/// Ensure the Unix no-follow open rejects the final symlink.
+fn no_follow_artifact_open_rejects_symlink() {
+    let root = root();
+    fs::create_dir_all(&root).unwrap();
+    let target = root.join("target");
+    let link = root.join("link");
+    fs::write(&target, b"artifact").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let result = open_artifact_without_following_links(&link);
+
+    assert!(result.is_err());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+/// Use a subprocess deadline to prove FIFO verification rejects without blocking.
+fn fifo_artifact_open_does_not_block() {
+    if let Some(path) = std::env::var_os("TAPID_TEST_FIFO_PATH") {
+        let expected = digest(b"artifact");
+        let result = verify_existing_artifact(Path::new(&path), &expected);
+        assert!(
+            matches!(result, Err(IngestError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists)
+        );
+        return;
+    }
+
+    let root = root();
+    fs::create_dir_all(&root).unwrap();
+    let fifo = root.join("artifact-fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("tests::fifo_artifact_open_does_not_block")
+        .env("TAPID_TEST_FIFO_PATH", &fifo)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "FIFO verification subprocess failed: {status}"
+            );
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            let _ = child.wait();
+            panic!("opening a FIFO artifact blocked instead of rejecting it");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn transaction_stages_tree_without_publishing_it_and_rolls_back_on_drop() {
     let root = root();
     let _ = fs::remove_dir_all(&root);
@@ -952,6 +1214,111 @@ fn publication_snapshot_survives_rollback_without_reentering_store_lock() {
 }
 
 #[test]
+fn last_snapshot_drop_preserves_a_replaced_shared_lease() {
+    let fixture = tapid_test_support::TempProject::new("shared-lease-identity").unwrap();
+    let source = fixture.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("file"), b"snapshot").unwrap();
+    let digest = tapid_archive::canonical_tree_digest(&source)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let store = Store::new(fixture.path().join("store"));
+    store.activate_verified_tree(&digest, &source).unwrap();
+    let snapshot = store.verified_tree_snapshot(&digest).unwrap();
+    let lease = fs::read_dir(store.root.join(".staging"))
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("replay-lease-")
+        })
+        .unwrap()
+        .path();
+    fs::rename(&lease, fixture.path().join("moved-lease")).unwrap();
+    fs::write(&lease, b"replacement").unwrap();
+    drop(snapshot);
+    assert_eq!(fs::read(lease).unwrap(), b"replacement");
+}
+
+#[test]
+#[cfg(unix)]
+fn snapshot_drop_does_not_accumulate_file_descriptors() {
+    const ROLE: &str = "TAPID_TEST_REPLAY_LEASE_FDS";
+    if std::env::var_os(ROLE).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::snapshot_drop_does_not_accumulate_file_descriptors",
+            ])
+            .env(ROLE, "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        return;
+    }
+    let fixture = tapid_test_support::TempProject::new("snapshot-descriptor-count").unwrap();
+    let source = fixture.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("file"), b"snapshot").unwrap();
+    let digest = tapid_archive::canonical_tree_digest(&source)
+        .unwrap()
+        .parse()
+        .unwrap();
+    #[cfg(target_os = "macos")]
+    let descriptor_directory = "/dev/fd";
+    #[cfg(not(target_os = "macos"))]
+    let descriptor_directory = "/proc/self/fd";
+    let count = || fs::read_dir(descriptor_directory).unwrap().count();
+    let before = count();
+    for index in 0..16 {
+        let store = Store::new(fixture.path().join(format!("store-{index}")));
+        store.activate_verified_tree(&digest, &source).unwrap();
+        drop(store.verified_tree_snapshot(&digest).unwrap());
+    }
+    assert_eq!(
+        count(),
+        before,
+        "snapshot leases must release their descriptors"
+    );
+}
+
+#[test]
+fn last_snapshot_drop_releases_shared_lease_and_allows_reuse() {
+    let fixture = tapid_test_support::TempProject::new("snapshot-lease-cleanup").unwrap();
+    let source = fixture.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("file"), b"snapshot").unwrap();
+    let digest = tapid_archive::canonical_tree_digest(&source)
+        .unwrap()
+        .parse()
+        .unwrap();
+    for index in 0..8 {
+        let store = Store::new(fixture.path().join(format!("store-{index}")));
+        store.activate_verified_tree(&digest, &source).unwrap();
+        for _ in 0..2 {
+            let first = store.verified_tree_snapshot(&digest).unwrap();
+            let second = store.verified_tree_snapshot(&digest).unwrap();
+            drop(first);
+            store.cleanup_stale_replay_snapshots().unwrap();
+            assert_eq!(fs::read(second.join("file")).unwrap(), b"snapshot");
+            drop(second);
+            assert_eq!(
+                fs::read_dir(store.root.join(".staging")).unwrap().count(),
+                0,
+                "the last snapshot must release its shared lease file"
+            );
+        }
+    }
+}
+
+#[test]
 fn owned_snapshot_releases_reservation_on_drop() {
     let fixture = tapid_test_support::TempProject::new("owned-snapshot").unwrap();
     let store = Store::new(fixture.path().join("store"));
@@ -989,4 +1356,204 @@ fn snapshot_drop_preserves_a_replaced_reservation() {
     fs::write(reservation.join("replacement"), b"keep").unwrap();
     drop(snapshot);
     assert_eq!(fs::read(reservation.join("replacement")).unwrap(), b"keep");
+}
+
+/// A separate process makes an unbounded acquisition fail under a watchdog.
+#[test]
+fn store_contention_has_a_finite_acquisition_budget() {
+    if let Some(root) = std::env::var_os("TAPID_TEST_CONTENDED_STORE") {
+        let started = std::time::Instant::now();
+        let error = Store::new(PathBuf::from(root))
+            .read_guard()
+            .err()
+            .expect("contention must expire");
+        assert!(
+            matches!(error, IngestError::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
+        );
+        assert!(started.elapsed() >= std::time::Duration::from_secs(5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(7));
+        return;
+    }
+    let project = tapid_test_support::TempProject::new("store-contention").unwrap();
+    let holder = open_store_lock(project.path(), true).unwrap();
+    FileExt::lock(&holder).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::store_contention_has_a_finite_acquisition_budget",
+        ])
+        .env("TAPID_TEST_CONTENDED_STORE", project.path())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(9);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "contention child failed: {status}");
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("store acquisition exceeded watchdog");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn store_lock_budget_covers_exclusive_and_recovery_escalation() {
+    use std::time::{Duration, Instant};
+    let project = tapid_test_support::TempProject::new("store-lock-transitions").unwrap();
+    let holder = open_store_lock(project.path(), true).unwrap();
+    FileExt::lock_shared(&holder).unwrap();
+    // Compatible readers succeed, but both publication and recovery need exclusion.
+    drop(lock_file(project.path(), false).unwrap());
+    for recovery in [false, true] {
+        if recovery {
+            fs::write(project.path().join(STORE_JOURNAL), b"pending").unwrap();
+        }
+        let start = Instant::now();
+        let error = lock_file_until(project.path(), !recovery, start + Duration::from_millis(80))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(start.elapsed() >= Duration::from_millis(80));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+    fs::remove_file(project.path().join(STORE_JOURNAL)).unwrap();
+    FileExt::unlock(&holder).unwrap();
+    // An expired deadline forbids another attempt, even on a now-free lock.
+    assert_eq!(
+        lock_file_until(project.path(), false, Instant::now())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(lock_file(project.path(), true).unwrap());
+}
+
+struct StoreLockTestGuard;
+
+impl Drop for StoreLockTestGuard {
+    fn drop(&mut self) {
+        STORE_LOCK_TIME.with(|time| time.set(None));
+        BUDGET_RECOVERIES.with(|count| count.set(0));
+        BUDGET_RECOVERY_STEP.with(|step| step.set(std::time::Duration::ZERO));
+        STORE_RECOVERY_CHECKPOINT.with(|checkpoint| checkpoint.set(None));
+        STORE_LOCK_CONTENDED.with(|checkpoint| *checkpoint.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn store_lock_release_before_expiry_allows_acquisition() {
+    use std::time::{Duration, Instant};
+    let project = tapid_test_support::TempProject::new("store-lock-release").unwrap();
+    for exclusive in [false, true] {
+        let _reset = StoreLockTestGuard;
+        let holder = open_store_lock(project.path(), true).unwrap();
+        FileExt::lock(&holder).unwrap();
+        let (observed, waiting) = std::sync::mpsc::sync_channel(1);
+        let (released, release) = std::sync::mpsc::sync_channel(1);
+        STORE_LOCK_CONTENDED.with(|checkpoint| {
+            let mut observed = Some(observed);
+            *checkpoint.borrow_mut() = Some(Box::new(move || {
+                if let Some(observed) = observed.take() {
+                    observed.send(()).unwrap();
+                    release.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+            }));
+        });
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                let contention = waiting.recv_timeout(Duration::from_secs(5));
+                // Release even if acquisition failed before observing contention.
+                FileExt::unlock(&holder).unwrap();
+                contention.unwrap();
+                released.send(()).unwrap();
+            });
+            let acquired = lock_file_until(
+                project.path(),
+                exclusive,
+                Instant::now() + Duration::from_secs(5),
+            );
+            holder.join().unwrap();
+            drop(acquired.unwrap());
+        });
+    }
+}
+
+#[test]
+fn store_lock_preserves_non_contention_errors() {
+    let project = tapid_test_support::TempProject::new("store-lock-invalid").unwrap();
+    fs::create_dir(project.path().join(".store.lock")).unwrap();
+    assert_eq!(
+        lock_file(project.path(), true).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+thread_local! {
+    static BUDGET_RECOVERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BUDGET_RECOVERY_STEP: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+fn recovery_budget_case(step: std::time::Duration, expected_recoveries: usize) {
+    use std::time::{Duration, Instant};
+    let _reset = StoreLockTestGuard;
+    BUDGET_RECOVERIES.with(|count| count.set(0));
+    BUDGET_RECOVERY_STEP.with(|value| value.set(step));
+    let project = tapid_test_support::TempProject::new("store-budget-recovery").unwrap();
+    let root = project.path().join("store");
+    fs::create_dir(&root).unwrap();
+    let coordinator = coordinator(project.path(), "Prepared");
+    write_store_journal(&root, &coordinator, &[], false).unwrap();
+    fs::copy(root.join(STORE_JOURNAL), root.join("fixture-journal")).unwrap();
+    let started = Instant::now();
+    STORE_LOCK_TIME.with(|time| time.set(Some(started)));
+    STORE_RECOVERY_CHECKPOINT.with(|checkpoint| {
+        checkpoint.set(Some(|root| {
+            let count = BUDGET_RECOVERIES.with(|count| {
+                count.set(count.get() + 1);
+                count.get()
+            });
+            assert!(
+                !root.join(STORE_JOURNAL).exists(),
+                "recovery must finish before expiry is enforced"
+            );
+            if count == 1 {
+                fs::copy(root.join("fixture-journal"), root.join(STORE_JOURNAL)).unwrap();
+            }
+            // Advance controlled time only after real filesystem recovery completes.
+            STORE_LOCK_TIME.with(|time| {
+                time.set(Some(
+                    time.get().unwrap() + BUDGET_RECOVERY_STEP.with(|step| step.get()),
+                ));
+            });
+        }));
+    });
+    let deadline = started + Duration::from_millis(150);
+    let result = lock_file_until(&root, false, deadline);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(
+        BUDGET_RECOVERIES.with(|count| count.get()),
+        expected_recoveries
+    );
+    assert_eq!(root.join(STORE_JOURNAL).exists(), expected_recoveries == 1);
+    // Expiry prevents another attempt even though the native lock is now available.
+    assert_eq!(
+        lock_file_until(&root, false, deadline).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    STORE_RECOVERY_CHECKPOINT.with(|checkpoint| checkpoint.set(None));
+    drop(lock_file(&root, false).unwrap());
+    assert!(!root.join(STORE_JOURNAL).exists());
+}
+
+#[test]
+fn store_recovery_retries_do_not_restart_the_acquisition_budget() {
+    recovery_budget_case(std::time::Duration::from_millis(100), 2);
+}
+
+#[test]
+fn store_recovery_finishes_when_first_recovery_exhausts_budget() {
+    recovery_budget_case(std::time::Duration::from_millis(200), 1);
 }

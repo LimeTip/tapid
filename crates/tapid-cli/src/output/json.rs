@@ -5,6 +5,8 @@ use crate::application::outcome::{
 mod cache;
 mod dependency;
 mod explain;
+mod lock_graph;
+pub(crate) use lock_graph::lock_graph;
 mod outdated;
 mod preview;
 mod tools;
@@ -102,29 +104,56 @@ fn envelope(operation: &str, outcome: &str, changes: Option<&OperationOutcome>) 
         changes
             .warnings
             .iter()
+            .map(Warning::code)
+            .collect::<Vec<_>>()
+    });
+    let mut warning_details = changes.map_or_else(Vec::new, |changes| {
+        changes
+            .warnings
+            .iter()
+            .take(1024)
             .map(|warning| match warning {
-                Warning::UnapprovedDependencyScriptsAllowed => {
-                    "UNAPPROVED_DEPENDENCY_SCRIPTS_ALLOWED"
+                Warning::DependencyLifecycleHookSkipped { package, hook } => json!({
+                    "code": "DEPENDENCY_LIFECYCLE_HOOK_SKIPPED",
+                    "package": lifecycle_identity(package), "hook": hook,
+                }),
+                Warning::DependencyLifecycleDiscoveryFailed { package } => json!({
+                    "code": "DEPENDENCY_LIFECYCLE_DISCOVERY_FAILED",
+                    "package": lifecycle_identity(package),
+                }),
+                Warning::UpdateGraphChange { package, reason } => {
+                    json!({"code": warning.code(), "package": package, "reason": reason})
                 }
-                Warning::DependencyScriptsWithoutContainment => {
-                    "DEPENDENCY_SCRIPTS_WITHOUT_CONTAINMENT"
-                }
-                Warning::UpdateGraphChange { .. } => "UPDATE_GRAPH_CHANGE",
-                Warning::UnverifiedRegistryArtifactsAllowed => {
-                    "UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED"
-                }
-                Warning::PreviousTransactionRecovered => "PREVIOUS_TRANSACTION_RECOVERED",
-                Warning::DependencyLifecycleHookSkipped { .. } => {
-                    "DEPENDENCY_LIFECYCLE_HOOK_SKIPPED"
-                }
-                Warning::DependencyLifecycleDiscoveryFailed { .. } => {
-                    "DEPENDENCY_LIFECYCLE_DISCOVERY_FAILED"
-                }
+                _ => json!({"code": warning.code()}),
             })
             .collect::<Vec<_>>()
     });
+    let warning_truncation_start = truncated_fields.len();
+    for (index, value) in warning_details.iter_mut().enumerate() {
+        status_text(
+            value,
+            &format!("/warning_details/{index}"),
+            &mut truncated_fields,
+        );
+    }
+    let warning_details_complete = truncated_fields.len() == warning_truncation_start
+        && changes.is_none_or(|c| c.omitted_warnings == 0 && c.warnings.len() <= 1024);
+    if let Some(changes) = changes {
+        warnings.extend(changes.omitted_warning_codes.iter().copied());
+    }
+    let mut lifecycle = changes
+        .and_then(|c| c.lifecycle.as_ref())
+        .map(lifecycle_report)
+        .unwrap_or(Value::Null);
+    let before = truncated_fields.len();
+    status_text(&mut lifecycle, "/lifecycle", &mut truncated_fields);
+    if !lifecycle.is_null() && truncated_fields.len() != before {
+        lifecycle["details_complete"] = json!(false);
+    }
     warnings.sort_unstable();
+
     warnings.dedup();
+    truncated_fields.sort_unstable();
     json!({
         "schema_version": 1,
         "operation": operation,
@@ -134,10 +163,108 @@ fn envelope(operation: &str, outcome: &str, changes: Option<&OperationOutcome>) 
         "changes": {"state": state, "files": files, "paths": native_files},
         "truncated_fields": truncated_fields,
         "warnings": warnings,
+        "warning_details": warning_details,
+        "warning_details_complete": warning_details_complete,
+        "warning_details_omitted": changes.map_or(0, |c| c.omitted_warnings + c.warnings.len().saturating_sub(1024)),
+        "lifecycle": lifecycle,
         "errors": [],
         "retry": null,
         "data": null,
     })
+}
+
+fn lifecycle_report(report: &crate::application::outcome::LifecycleReport) -> Value {
+    let mut packages = report.packages.iter().collect::<Vec<_>>();
+    packages.sort_by(|a, b| a.identity.key.cmp(&b.identity.key));
+    json!({"coverage": report.coverage, "reason": report.reason,
+        "selected_packages": report.selected_packages, "inspected_packages": report.inspected_packages,
+        "details_complete": report.omitted_packages == 0 && report.packages.iter().all(|p| p.omitted_hooks == 0),
+        "omitted_packages": report.omitted_packages,
+        "hooks_executed": report.executed, "generated_outputs_reused": report.reused, "hooks_skipped": report.skipped,
+        "packages": packages.into_iter().map(|p| {
+            let mut hooks = p.hooks.iter().collect::<Vec<_>>();
+            hooks.sort_by(|a,b| a.hook.cmp(&b.hook));
+            json!({"identity": lifecycle_identity(&p.identity), "discovery": p.discovery,
+                "omitted_hooks": p.omitted_hooks,
+                "hooks": hooks.into_iter().map(|h| json!({"hook": h.hook, "authorization": h.authorization,
+                    "disposition": h.disposition, "reason": h.reason})).collect::<Vec<_>>()})
+        }).collect::<Vec<_>>()})
+}
+
+fn lifecycle_identity(identity: &crate::application::outcome::LifecycleIdentity) -> Value {
+    let key = &identity.key;
+    json!({"key": key.to_string(), "name": key.name.to_string(),
+        "version": key.version.to_string(), "source": key.source.package_source().expect("verified artifact source").to_string(),
+        "archive_digest": identity.archive_digest,
+        "peer_context": key.peer_context,
+        "platform_context": key.platform_context})
+}
+
+/// Emit an unchanged-project status envelope with bounded, sanitized report strings.
+/// Output truncation changes the assessment and exit status to failure, so shortening
+/// untrusted metadata cannot silently produce a successful preflight result.
+pub(crate) fn status_result(report: &crate::application::status::StatusReport) -> ExitCode {
+    let outcome = crate::application::outcome::OperationOutcome::unchanged(&report.project);
+    let blocked = report.assessment == "blocked";
+    let mut result = envelope(
+        "status",
+        if blocked { "failure" } else { "success" },
+        Some(&outcome),
+    );
+    let mut data = serde_json::to_value(report).expect("status consists of JSON values");
+    let mut truncated = result["truncated_fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    status_text(&mut data, "/data", &mut truncated);
+    let shortened = !truncated.is_empty();
+    if shortened {
+        data["truncated"] = json!(true);
+        data["assessment"] = json!("blocked");
+        result["outcome"] = json!("failure");
+    }
+    result["errors"] = json!(
+        report
+            .blockers
+            .iter()
+            .map(|b| json!({"code": b.code}))
+            .collect::<Vec<_>>()
+    );
+    if report.truncated || shortened {
+        result["errors"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"code": "INSPECTION_TRUNCATED"}));
+    }
+    result["data"] = data;
+    truncated.sort_unstable();
+    result["truncated_fields"] = json!(truncated);
+    emit(result, u8::from(blocked || shortened))
+}
+
+/// Sanitize every report string and record shortened fields by escaped JSON pointer.
+fn status_text(value: &mut Value, pointer: &str, truncated: &mut Vec<String>) {
+    match value {
+        Value::String(text) => *text = recorded_text(&*text, pointer, truncated),
+        Value::Array(values) => {
+            for (index, value) in values.iter_mut().enumerate() {
+                status_text(value, &format!("{pointer}/{index}"), truncated);
+            }
+        }
+        Value::Object(values) => {
+            for (key, value) in values {
+                status_text(
+                    value,
+                    &format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1")),
+                    truncated,
+                );
+            }
+        }
+        _ => {}
+    }
 }
 
 fn emit(result: Value, status: u8) -> ExitCode {
@@ -156,9 +283,12 @@ pub(crate) fn information(operation: &str, data: Value) -> ExitCode {
     emit(result, 0)
 }
 
-pub(crate) fn operation_error(operation: &str, code: &str) -> ExitCode {
+/// Emit a schema-v1 operation failure envelope and return exit status 1.
+/// Callers must supply bounded, non-sensitive structured context rather than raw
+/// capability diagnostics.
+pub(crate) fn operation_error(operation: &str, code: &str, context: Option<Value>) -> ExitCode {
     let mut result = envelope(operation, "failure", None);
-    result["errors"] = json!([{"code": code, "phase": "operation", "context": null}]);
+    result["errors"] = json!([{"code": code, "phase": "operation", "context": context}]);
     emit(result, 1)
 }
 
@@ -356,3 +486,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod lifecycle_tests;

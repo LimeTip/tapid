@@ -22,7 +22,31 @@ const step = (section: string, name: string) => {
   return matches[0];
 };
 
+test('release contracts use a verified PowerShell runtime before executing tests', async () => {
+  const owner = job(await workflow('ci'), 'release-contract');
+  const provision = step(owner, 'Provision verified PowerShell');
+  assert.match(provision, /sha256sum --check --strict/);
+  assert.match(provision, /powershell-7\.4\.21-linux-x64\.tar\.gz/);
+  assert(provision.indexOf('sha256sum --check --strict') < provision.indexOf('tar -xzf'));
+  assert.match(provision, /GITHUB_PATH/);
+  assert.match(provision, /for attempt in 1 2 3/);
+  assert.match(provision, /-NoProfile -NonInteractive -Command/);
+  assert(owner.indexOf(provision) < owner.indexOf(step(owner, 'Test release helpers and workflows')));
+});
+
 const assertStandaloneTestOwners = (ci: string) => {
+  const failureCapture = step(job(ci, 'coverage'), 'Upload failed coverage profiles');
+  assert.equal(failureCapture.trimEnd(), `      - name: Upload failed coverage profiles
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: failed-coverage-profiles
+          path: |
+            target/llvm-cov-target/*.profraw
+            target/llvm-cov-target/*-profraw-list
+          if-no-files-found: warn
+          retention-days: 1`);
+  ci = ci.replace(failureCapture, '');
   assert.doesNotMatch(ci, /nextest-coverage-pilot|stage5-|cargo llvm-cov nextest|cargo nextest list|cargo llvm-cov report|cargo llvm-cov show-env|--no-report|-- --list|\.profraw|tee /);
   for (const [id, name, command, tool] of [
     ['nextest', 'Run tests with nextest', 'cargo nextest run --workspace --all-features --locked', 'cargo-nextest'],
@@ -51,6 +75,18 @@ test('standalone nextest and Cargo coverage remain mandatory without comparison 
   await assert.rejects(source('tools/release/nextest_coverage_pilot_test.ts'), { code: 'ENOENT' });
 });
 
+test('failed coverage preserves raw profiles without changing the mandatory generation command', async () => {
+  const coverage = job(await workflow('ci'), 'coverage');
+  assert.equal(step(coverage, 'Generate LCOV coverage report').trimEnd(), '      - name: Generate LCOV coverage report\n        run: cargo llvm-cov --workspace --all-features --locked --lcov --output-path lcov.info');
+  const capture = step(coverage, 'Upload failed coverage profiles');
+  assert.match(capture, /\n        if: failure\(\)\n/);
+  assert.match(capture, /uses: actions\/upload-artifact@[a-f0-9]{40} # v7/);
+  assert.match(capture, /target\/llvm-cov-target\/\*\.profraw/);
+  assert.match(capture, /target\/llvm-cov-target\/\*-profraw-list/);
+  assert.match(capture, /retention-days: 1/);
+  assert.doesNotMatch(capture, /run:|continue-on-error|always\(\)/);
+});
+
 test('standalone contracts reject missing gates, assertion bypass and comparison work', async () => {
   const ci = await workflow('ci');
   assertStandaloneTestOwners(ci);
@@ -67,11 +103,14 @@ test('standalone contracts reject missing gates, assertion bypass and comparison
       owner.replace('    steps:', '    steps:\n      - name: Discover comparison tests\n        run: cargo nextest list --workspace --all-features --locked\n'),
     ]) assert.throws(() => assertStandaloneTestOwners(ci.replace(owner, replacement)), undefined, id);
   }
+  const coverageUpload = step(job(ci, 'coverage'), 'Upload LCOV coverage report');
   for (const broken of [
+    ci.replace('if: failure()', 'if: always()'),
+    ci.replace('retention-days: 1\n', 'retention-days: 30\n'),
     ci + '\n  nextest-coverage-pilot:\n    runs-on: ubuntu-latest\n',
     ci.replace('cargo llvm-cov --workspace', 'cargo llvm-cov nextest --workspace'),
     ci.replace('name: lcov-coverage', 'name: comparison-coverage'),
-    ci.replace('retention-days: 30\n\n  release-platform-build:', 'retention-days: 14\n\n  release-platform-build:'),
+    ci.replace(coverageUpload, coverageUpload.replace('retention-days: 30', 'retention-days: 14')),
     ci.replace('cargo nextest run --workspace', 'cargo nextest run --workspace --no-fail-fast'),
     ci.replace('    steps:', '    steps:\n      - name: Export comparison\n        run: cargo llvm-cov report --json\n'),
   ]) assert.throws(() => assertStandaloneTestOwners(broken));
@@ -394,12 +433,16 @@ test('native and public smoke verification can be called with exact release iden
   }
 });
 const handoffName = 'ci-cli-${{ github.run_id }}-${{ github.run_attempt }}-windows-latest-Windows-X64-default-debug';
+/** Enforce single-producer, same-run Windows artifact ownership and verification before execution; retain failure cleanup. */
 function assertWindowsHandoff(ci: string) {
   assertSourceOnlyOwners(ci);
   const producer = job(ci, 'platform-consumer-validation');
   const verifier = job(ci, 'windows-installer-contract');
   assert.match(verifier, /name: Windows installer contract\n    runs-on: windows-latest\n    needs: \[platform-consumer-validation\]\n    if: \$\{\{ always\(\) && !cancelled\(\) \}\}\n    steps:/);
-  assert.match(producer, /name: Consumer validation \(\$\{\{ matrix.os \}\}\)/);
+  assert.match(producer, /name: Consumer validation \(\$\{\{ matrix.os \}\}, Node \$\{\{ matrix.node-version \}\}\)/);
+  assert.match(producer, /os: \[ubuntu-latest, macos-latest, windows-latest\]/);
+  assert.match(producer, /node-version: \['26', '24', '22'\]/);
+  assert.match(step(producer, 'Install Node.js fixture runtime'), /node-version: \$\{\{ matrix.node-version \}\}\n          check-latest: true\n/);
   assert.match(producer, /fail-fast: false/);
   assert(producer.includes('    outputs:\n      windows-image-version: ${{ steps.windows-cli-provenance.outputs.image-version }}\n'));
   assert.match(step(producer, 'Build Tapid binary'), /run: cargo build --bin tapid --locked\n/);
@@ -410,7 +453,9 @@ function assertWindowsHandoff(ci: string) {
   ] as const) assert.equal(step(producer, name), `      - name: ${name}\n        if: ${condition}\n${timeout}        run: node tests/fixtures/validate_consumer_project.js\n`);
   const prepare = step(producer, 'Prepare same-run Windows CLI handoff');
   const upload = step(producer, 'Retain same-run Windows CLI');
-  for (const s of [prepare, upload]) assert.match(s, /if: runner.os == 'Windows'\n/);
+  for (const s of [prepare, upload, step(producer, 'Record Windows handoff artifact identity')]) {
+    assert.match(s, /if: runner.os == 'Windows' && matrix.node-version == '26'\n/);
+  }
   assert.match(prepare, /id: windows-cli-provenance\n/);
   assert(prepare.includes('node --experimental-strip-types tools/release/ci_binary.ts prepare --directory "$env:RUNNER_TEMP/tapid-ci-cli" --binary target/debug/tapid.exe\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n          "image-version=$env:ImageVersion" >> $env:GITHUB_OUTPUT\n'));
   assert(producer.indexOf(prepare) > producer.indexOf(step(producer, 'Verify native Restricted child, forwarding and exit codes (macOS)')));
@@ -446,10 +491,14 @@ test('Windows handoff contract rejects ownership, stale-attempt, bypass and fixt
   const producer = job(ci, 'platform-consumer-validation'); const verifier = job(ci, 'windows-installer-contract');
   const upload = step(producer, 'Retain same-run Windows CLI');
   const mutations = [
+    ci.replace("os: [ubuntu-latest, macos-latest, windows-latest]\n        # Keep", "os: [ubuntu-latest, windows-latest]\n        # Keep"),
+    ci.replace("node-version: ['26', '24', '22']", "node-version: ['26', '24']"),
+    ci.replace('check-latest: true', 'check-latest: false'),
+    ci.replaceAll(" && matrix.node-version == '26'", ''),
     ci.replace(verifier, ''), ci.replace(verifier, verifier.replace('    steps:', '    continue-on-error: true\n    steps:')),
     ci.replace('always() && !cancelled()', "needs.platform-consumer-validation.result == 'success'"),
     ci.replace('always() && !cancelled()', 'always()'),
-    ci.replace('    needs: [platform-consumer-validation]\n', ''),
+    ci.replace(verifier, verifier.replace('    needs: [platform-consumer-validation]\n', '')),
     ci.replace(verifier, verifier.replace('    steps:', '    if: false\n    steps:')),
     ci.replace('digest-mismatch: error', 'digest-mismatch: warn'),
     ci.replaceAll('${{ github.run_attempt }}-', ''),
@@ -538,4 +587,70 @@ test('previous-release upgrade uses that release installer beneath the current r
   assert(windowsUpgrade.includes('-fsSL $env:PREVIOUS_INSTALLER_URL --output $previousInstaller'));
   assert(windowsUpgrade.includes('& $previousInstaller -Version $env:PREVIOUS_TAG'));
   assert(!windowsUpgrade.includes('& $installer -Version $env:PREVIOUS_TAG'));
+});
+
+test('authoritative review evidence precedes signing and always reporting cannot gate publication', async () => {
+  const signing = job(await workflow('release-publication'), 'draft-release');
+  assert(signing.indexOf('evidence.ts authorize') > signing.indexOf('validate-unsigned'));
+  assert(signing.indexOf('evidence.ts authorize') < signing.indexOf('sign.ts sign'));
+  assert.match(signing, /name: release-authorization-\$\{\{ github.run_attempt \}\}/);
+  const coordinator = await workflow('crates-publication');
+  const report = job(coordinator, 'report');
+  assert.match(report, /if: \$\{\{ always\(\) \}\}/);
+  assert.match(report, /needs: \[preflight, select, candidate, verify, promote, smoke, publish\]/);
+  assert.doesNotMatch(report, /contents: write|id-token: write|secrets\./);
+  assert.match(report, /evidence.ts report/);
+  assert.match(job(coordinator, 'publish'), /"\$INSTALL_ROOT\/bin\/tapid" --help/);
+  assert.match(job(coordinator, 'publish'), /name: release-install-\$\{\{ github.run_attempt \}\}/);
+  assert.doesNotMatch(job(coordinator, 'publish'), /needs:.*report/);
+});
+
+/** Preserve stable required contexts that fail unless the complete native consumer matrix succeeds. */
+function assertConsumerCompatibility(ci: string) {
+  const compatibility = job(ci, 'consumer-validation');
+  assert.match(compatibility, /name: Consumer validation \(\$\{\{ matrix.os \}\}\)\n/);
+  assert.equal(ci.match(/name: Consumer validation \(\$\{\{ matrix.os \}\}\)\n/g)?.length, 1);
+  assert.match(compatibility, /needs: \[platform-consumer-validation\]\n/);
+  assert.match(compatibility, /if: \$\{\{ always\(\) \}\}\n/);
+  assert.match(compatibility, /runs-on: ubuntu-latest\n/);
+  assert.match(compatibility, /matrix:\n        os: \[ubuntu-latest, windows-latest\]\n/);
+  assert.doesNotMatch(compatibility, /continue-on-error:|exclude:|include:/);
+  assert.equal(step(compatibility, 'Require all native consumer legs to succeed').trimEnd(), `      - name: Require all native consumer legs to succeed
+        shell: bash
+        env:
+          CONSUMER_RESULT: \${{ needs.platform-consumer-validation.result }}
+        run: test "$CONSUMER_RESULT" = success`);
+  assert.match(job(ci, 'platform-consumer-validation'), /name: Consumer validation \(\$\{\{ matrix.os \}\}, Node /);
+}
+
+test('stable consumer contexts require successful completion of every native leg', async () => {
+  assertConsumerCompatibility(await workflow('ci'));
+});
+
+test('stable consumer context contract rejects renamed checks and fail-open aggregation', async () => {
+  const ci = await workflow('ci');
+  const owner = job(ci, 'consumer-validation');
+  for (const replacement of [
+    owner.replace('name: Consumer validation (', 'name: Compatibility ('),
+    owner.replace('os: [ubuntu-latest, windows-latest]', 'os: [ubuntu-latest]'),
+    owner.replace('    needs: [platform-consumer-validation]\n', ''),
+    owner.replace('    if: ${{ always() }}\n', ''),
+    owner.replace('run: test "$CONSUMER_RESULT" = success', 'run: true'),
+    owner.replace('run: test "$CONSUMER_RESULT" = success', 'run: test "$CONSUMER_RESULT" != failure'),
+    owner.replace('run: test "$CONSUMER_RESULT" = success', 'run: test "$CONSUMER_RESULT" = success || true'),
+    owner.replace('        shell: bash', '        continue-on-error: true\n        shell: bash'),
+    ...['failure', 'cancelled', 'skipped'].map(result => owner.replace('= success', `= ${result}`)),
+  ]) {
+    assert.notEqual(replacement, owner, 'compatibility mutation must not be vacuous');
+    assert.throws(() => assertConsumerCompatibility(ci.replace(owner, replacement)));
+  }
+});
+
+test('stable consumer shell gate rejects failure cancellation skipped abandoned and absent results', async () => {
+  const gate = step(job(await workflow('ci'), 'consumer-validation'), 'Require all native consumer legs to succeed');
+  const command = gate.match(/        run: (.+)\n/)![1];
+  await execFileAsync('bash', ['-c', command], { env: { CONSUMER_RESULT: 'success' } });
+  for (const result of ['failure', 'cancelled', 'skipped', 'abandoned', '']) {
+    await assert.rejects(execFileAsync('bash', ['-c', command], { env: { CONSUMER_RESULT: result } }));
+  }
 });

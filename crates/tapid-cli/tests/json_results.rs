@@ -1,3 +1,6 @@
+#[path = "json_cases/lock_graph.rs"]
+mod lock_graph;
+
 #[path = "json_cases/outdated.rs"]
 mod outdated;
 
@@ -9,7 +12,7 @@ fn invoke(project: &TempProject, args: &[&str]) -> (std::process::Output, serde_
     let home = TempHome::new("json-result").unwrap();
     let output = command(project, &home, args).output().unwrap();
     let value = serde_json::from_slice(&output.stdout).expect("one JSON result on stdout");
-    assert!(output.stderr.is_empty(), "{:?}", output);
+    assert!(output.stderr.is_empty(), "{output:?}");
     (output, value)
 }
 
@@ -572,6 +575,164 @@ fn json_install_success_and_handled_failure() {
     assert_eq!(result["retry"], "after_correction");
 }
 
+#[test]
+fn json_init_creates_manifest_and_preserves_it_on_repeat() {
+    let project = TempProject::new("json-init").unwrap();
+    let (output, result) = invoke(&project, &["--json", "init"]);
+    assert_eq!(output.status.code(), Some(0), "{result}");
+    assert_eq!(result["schema_version"], 1);
+    assert_eq!(result["operation"], "init");
+    assert_eq!(result["outcome"], "success");
+    assert_eq!(result["changes"]["state"], "committed");
+    let manifest_path = fs::canonicalize(project.path())
+        .unwrap()
+        .join("package.json");
+    assert_eq!(
+        result["changes"]["files"],
+        serde_json::json!([manifest_path])
+    );
+    assert_eq!(
+        result["changes"]["paths"],
+        serde_json::json!([
+            {"encoding": "utf8", "value": manifest_path}
+        ])
+    );
+    assert_eq!(result["data"]["manifest"], "package.json");
+    let bytes = fs::read(&manifest_path).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        manifest["name"],
+        project.path().file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(manifest["version"], "0.1.0");
+    assert_eq!(manifest["private"], true);
+
+    let (output, result) = invoke(&project, &["--json", "init"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(result["operation"], "init");
+    assert_eq!(result["outcome"], "failure");
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(result["errors"][0]["code"], "MANIFEST_ALREADY_EXISTS");
+    assert_eq!(result["changes"]["state"], "unchanged");
+    assert_eq!(result["changes"]["files"], serde_json::json!([]));
+    assert_eq!(result["changes"]["paths"], serde_json::json!([]));
+    assert_eq!(fs::read(manifest_path).unwrap(), bytes);
+}
+
+#[test]
+fn json_init_preserves_custom_manifest() {
+    let project = TempProject::new("json-init-custom").unwrap();
+    let bytes = b"{\n  \"name\": \"custom\", \"version\": \"7.2.1\", \"scripts\": {\"test\": \"custom\"}\n}\n";
+    project.write("package.json", bytes).unwrap();
+    let (output, result) = invoke(&project, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(result["operation"], "init");
+    assert_eq!(result["outcome"], "failure");
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(result["errors"][0]["code"], "MANIFEST_ALREADY_EXISTS");
+    assert_eq!(result["changes"]["state"], "unchanged");
+    assert_eq!(result["changes"]["files"], serde_json::json!([]));
+    assert_eq!(result["changes"]["paths"], serde_json::json!([]));
+    assert_eq!(
+        fs::read(project.path().join("package.json")).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn json_init_unavailable_targets_leave_files_unchanged() {
+    let project = TempProject::new("json-init-unavailable").unwrap();
+    project
+        .write("regular-file", b"preserved target bytes")
+        .unwrap();
+    for target in ["missing", "regular-file"] {
+        let (output, result) = invoke(&project, &["--json", "init", target]);
+        assert_eq!(output.status.code(), Some(1), "{result}");
+        assert_eq!(result["operation"], "init");
+        assert_eq!(result["outcome"], "failure");
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(result["errors"][0]["code"], "PROJECT_UNAVAILABLE");
+        assert_eq!(result["changes"]["state"], "unchanged");
+        assert_eq!(result["changes"]["files"], serde_json::json!([]));
+        assert_eq!(result["changes"]["paths"], serde_json::json!([]));
+        assert!(!project.path().join("missing").exists());
+        assert!(!project.path().join("package.json").exists());
+        assert_eq!(
+            fs::read(project.path().join("regular-file")).unwrap(),
+            b"preserved target bytes"
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn json_init_reports_manifest_write_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = TempProject::new("json-init-readonly").unwrap();
+    let permissions = fs::metadata(project.path()).unwrap().permissions();
+    fs::set_permissions(project.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let home = TempHome::new("json-init-readonly").unwrap();
+    let output = command(&project, &home, &["--json", "init"]).output();
+    fs::set_permissions(project.path(), permissions).unwrap();
+    let output = output.unwrap();
+    assert!(output.stderr.is_empty());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(result["operation"], "init");
+    assert_eq!(result["outcome"], "failure");
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(result["errors"][0]["code"], "MANIFEST_WRITE_FAILED");
+    assert_eq!(
+        result["errors"][0]["context"]["io_kind"],
+        "PermissionDenied"
+    );
+    let context = result["errors"][0]["context"].as_object().unwrap();
+    assert_eq!(context.len(), 2);
+    assert!(context["io_kind"].is_string());
+    assert!(context["os_code"].is_i64() || context["os_code"].is_null());
+    assert!(!context.contains_key("message"));
+    assert!(
+        !serde_json::to_string(context)
+            .unwrap()
+            .contains(project.path().to_str().unwrap())
+    );
+    assert_eq!(result["changes"]["state"], "unchanged");
+    assert_eq!(result["changes"]["files"], serde_json::json!([]));
+    assert_eq!(result["changes"]["paths"], serde_json::json!([]));
+    assert!(!project.path().join("package.json").exists());
+}
+
+#[test]
+fn json_init_selects_explicit_existing_directory() {
+    let project = TempProject::new("json-init-explicit").unwrap();
+    for (target, args) in [
+        ("first-child", vec!["--json", "init", "first-child"]),
+        ("second-child", vec!["init", "second-child", "--json"]),
+    ] {
+        fs::create_dir(project.path().join(target)).unwrap();
+        let (output, result) = invoke(&project, &args);
+        assert_eq!(output.status.code(), Some(0), "{result}");
+        assert_eq!(result["schema_version"], 1);
+        assert_eq!(result["operation"], "init");
+        assert_eq!(result["outcome"], "success");
+        assert_eq!(result["changes"]["state"], "committed");
+        let manifest_path = fs::canonicalize(project.path().join(target))
+            .unwrap()
+            .join("package.json");
+        assert_eq!(
+            result["changes"]["files"],
+            serde_json::json!([manifest_path])
+        );
+        assert_eq!(result["data"]["manifest"], "package.json");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest["name"], target);
+        assert_eq!(manifest["version"], "0.1.0");
+        assert_eq!(manifest["private"], true);
+        assert!(!project.path().join("package.json").exists());
+    }
+}
+
 /// Reject malformed or unsupported requests without echoing values or writing project outputs.
 #[test]
 fn json_parse_errors_and_unsupported_commands_do_not_echo_input() {
@@ -580,10 +741,9 @@ fn json_parse_errors_and_unsupported_commands_do_not_echo_input() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(result["errors"][0]["code"], "ARGUMENT_INVALID");
     assert!(!String::from_utf8_lossy(&output.stdout).contains("fixture-secret"));
-    let (output, result) = invoke(&project, &["--json", "init"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(result["errors"][0]["code"], "JSON_UNSUPPORTED_COMMAND");
-    assert!(!project.path().join("package.json").exists());
+    project
+        .write("package.json", br#"{"name":"app","version":"0.1.0"}"#)
+        .unwrap();
     let (output, result) = invoke(
         &project,
         &["--json", "import-package-lock", "package-lock.json"],
@@ -858,7 +1018,6 @@ fn json_workspace_selection_errors_have_consistent_codes() {
 fn json_unsupported_results_preserve_canonical_command_names() {
     let project = TempProject::new("json-unsupported-operation").unwrap();
     for (args, operation) in [
-        (vec!["--json", "init"], "init"),
         (vec!["--json", "run", "test"], "run"),
         (vec!["--json", "license"], "license"),
         (vec!["--json", "upgrade"], "upgrade"),
@@ -1118,5 +1277,210 @@ fn json_import_failed_replacement_cannot_strand_the_old_lock() {
             fs::read(project.path().join("node_modules/KEEP")).unwrap(),
             b"previous installation"
         );
+    }
+}
+
+#[test]
+fn candidate_exclusions_survive_install_preview_and_replay() {
+    for preview in [false, true] {
+        let project = TempProject::new("json-candidate-exclusions").unwrap();
+        project
+            .write(
+                "package.json",
+                br#"{"name":"app","version":"1.0.0","dependencies":{"h3":"^1"}}"#,
+            )
+            .unwrap();
+        let mut fixture: serde_json::Value =
+            serde_json::from_slice(include_bytes!("fixtures/npm-aliases.json")).unwrap();
+        let mut rejected = fixture["packages"][0].clone();
+        rejected["version"] = "0.1.0".into();
+        rejected["dependencies"] = serde_json::json!({"hostile":"git+https://user:password@example.test/private?token=secret界\u{001b}"});
+        for n in 1..=10 {
+            let mut historical = rejected.clone();
+            historical["version"] = format!("0.1.{n}").into();
+            fixture["packages"].as_array_mut().unwrap().push(historical);
+        }
+        let mut long_version = rejected.clone();
+        long_version["version"] = format!("0.0.0-{}", "a".repeat(1024)).into();
+        fixture["packages"]
+            .as_array_mut()
+            .unwrap()
+            .extend([rejected, long_version]);
+        project
+            .write("registry.json", fixture.to_string().as_bytes())
+            .unwrap();
+        let store = project.path().join("store");
+        let store = store.to_str().unwrap();
+        let mut args = vec![
+            "install",
+            "--json",
+            "--registry-fixture",
+            "registry.json",
+            "--store-dir",
+            store,
+        ];
+        if preview {
+            args.push("--dry-run");
+        }
+        let (output, result) = invoke(&project, &args);
+        assert!(output.status.success(), "{result}");
+        let evidence = &result["data"]["candidate_exclusions"];
+        assert_eq!(evidence["total_candidates"], 12, "{result}");
+        assert_eq!(evidence["omitted_candidates"], 4);
+        assert_eq!(evidence["truncated"], true);
+        assert_eq!(evidence["packages"][0]["candidates"][1]["version"], "0.1.0");
+        assert!(
+            evidence["packages"][0]["candidates"][0]["version"]
+                .as_str()
+                .unwrap()
+                .len()
+                <= 256
+        );
+        assert!(
+            result["truncated_fields"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(
+                    "/data/candidate_exclusions/packages/0/candidates/0/version"
+                ))
+        );
+        assert_eq!(
+            evidence["packages"][0]["candidates"][0]["reason_code"],
+            "unsupported_dependency_requirement"
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("password"));
+        if preview {
+            assert_eq!(result["data"]["starting_state"]["schema_version"], 1);
+            assert_eq!(result["data"]["starting_state"]["lock"]["state"], "absent");
+            assert_eq!(
+                result["data"]["starting_state"]["consistency"],
+                "rechecked_non_atomic_observation"
+            );
+            assert!(!project.path().join("tapid.lock").exists());
+            assert!(!project.path().join("node_modules").exists());
+        } else {
+            assert_eq!(result["lifecycle"]["coverage"], "complete", "{result}");
+            assert_eq!(result["lifecycle"]["selected_packages"], 1);
+            assert_eq!(result["lifecycle"]["inspected_packages"], 1);
+            assert_eq!(result["lifecycle"]["packages"][0]["discovery"], "succeeded");
+            assert_eq!(
+                result["lifecycle"]["packages"][0]["hooks"],
+                serde_json::json!([])
+            );
+            let (output, replay) = invoke(&project, &args);
+            assert!(output.status.success(), "{replay}");
+            assert_eq!(replay["data"]["replayed"], true);
+            assert!(replay["data"].get("candidate_exclusions").is_none());
+            let mut lock_preview_args = args.clone();
+            lock_preview_args.push("--dry-run");
+            let (output, lock_preview) = invoke(&project, &lock_preview_args);
+            assert!(output.status.success(), "{lock_preview}");
+            assert!(lock_preview["data"].get("candidate_exclusions").is_none());
+            assert_eq!(
+                lock_preview["data"]["starting_state"]["lock"]["state"],
+                "present"
+            );
+            let (output, refreshed) = invoke(
+                &project,
+                &[
+                    "update",
+                    "--json",
+                    "--registry-fixture",
+                    "registry.json",
+                    "--store-dir",
+                    store,
+                ],
+            );
+            assert!(output.status.success(), "{refreshed}");
+            assert_eq!(
+                refreshed["data"]["candidate_exclusions"]["total_candidates"],
+                12
+            );
+            let home = TempHome::new("quiet-exclusions").unwrap();
+            let output = command(
+                &project,
+                &home,
+                &[
+                    "update",
+                    "--registry-fixture",
+                    "registry.json",
+                    "--store-dir",
+                    store,
+                ],
+            )
+            .output()
+            .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("excluded"));
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("excluded"));
+        }
+    }
+}
+
+#[test]
+fn terminal_candidate_exclusions_are_structured_in_json() {
+    for mode in ["missing", "conflict", "all-excluded"] {
+        let project = TempProject::new("json-terminal-exclusions").unwrap();
+        let manifest = if mode == "conflict" {
+            serde_json::json!({"name":"app","version":"1.0.0","dependencies":{"h3":"^1"},"devDependencies":{"h3":"^2"}})
+        } else {
+            serde_json::json!({"name":"app","version":"1.0.0","dependencies":{"h3":"^9"}})
+        };
+        project
+            .write("package.json", manifest.to_string().as_bytes())
+            .unwrap();
+        let mut fixture: serde_json::Value =
+            serde_json::from_slice(include_bytes!("fixtures/npm-aliases.json")).unwrap();
+        let template = fixture["packages"][0].clone();
+        if mode == "all-excluded" {
+            fixture["packages"] = serde_json::json!([]);
+        }
+        for n in 0..12 {
+            let mut rejected = template.clone();
+            rejected["version"] = format!("0.1.{n}").into();
+            rejected["dependencies"] = serde_json::json!({"../rejected-name":"git+https://user:password@example.test/private?token=secret界\u{001b}"});
+            fixture["packages"].as_array_mut().unwrap().push(rejected);
+        }
+        project
+            .write("registry.json", fixture.to_string().as_bytes())
+            .unwrap();
+        let (output, result) = invoke(
+            &project,
+            &["install", "--json", "--registry-fixture", "registry.json"],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        let context = &result["errors"][0]["context"];
+        assert_eq!(result["errors"][0]["code"], "RESOLUTION_FAILED");
+        assert_eq!(context["package"]["name"], "h3");
+        let evidence = &context["candidate_exclusions"];
+        assert_eq!(evidence["total_candidates"], 12);
+        assert_eq!(evidence["omitted_candidates"], 4);
+        assert_eq!(
+            evidence["packages"][0]["candidates"][0]["reason_code"],
+            "unsupported_dependency_name"
+        );
+        if mode == "all-excluded" {
+            assert_eq!(context["available"], serde_json::json!([]));
+        } else {
+            assert_eq!(
+                context["available"],
+                serde_json::json!(["1.0.0", "2.0.0", "2.0.1-rc.20"])
+            );
+        }
+        if mode == "conflict" {
+            assert_eq!(context["requirements"].as_array().unwrap().len(), 2);
+        }
+        for secret in [
+            "password",
+            "rejected-name",
+            "example.test",
+            "token",
+            "\u{001b}",
+        ] {
+            assert!(
+                !String::from_utf8_lossy(&output.stdout).contains(secret),
+                "{result}"
+            );
+        }
     }
 }

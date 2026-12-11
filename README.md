@@ -34,7 +34,7 @@ Windows PowerShell:
 iwr -useb https://tapid.dev/install.ps1 | iex
 ```
 
-These install the latest published development release. Open a new terminal, or follow the PATH instructions printed by the installer, before using `tapid`.
+These install the latest published development release. On Unix, run the activation command printed by the installer before using `tapid`; persistent PATH changes require `--configure-path`. On Windows, persistent user PATH changes require `-ConfigurePath`; run the printed activation command for the current PowerShell session.
 
 For specific versions, source builds, verification, upgrades, and uninstall instructions, see the [installation details](#installation-details). For release readiness, see [Development status](#development-status).
 
@@ -53,6 +53,10 @@ tapid install --offline --frozen
 `tapid i` adds the dependency to `package.json`, writes `tapid.lock`, and creates `node_modules`. The replay command uses the lockfile and locally stored verified package trees. Use your project's Node.js runtime and tooling to execute code.
 
 See the [CLI guide](crates/tapid-cli/README.md) for adding, removing, updating, and inspecting dependencies.
+
+## Evaluate an existing project
+
+Tapid releases are available for development and compatibility evaluation; production support has not been declared. It manages packages and lockfiles, not application execution: keep Node.js (or your existing runtime), build/test tools, and deployment workflow unchanged during evaluation. Start with the [supported compatibility subset](docs/compatibility.md), then follow the [existing-project npm lock migration and rollback guide](docs/npm-lockfile-import.md) in a disposable checkout. Keep the npm lock and known-good install path until your application passes its own checks; dependency lifecycle scripts are disabled by default. A successful import or fixture run is not a production-support claim.
 
 Standalone commands can use `tapid tool install <package>` without a project. Each tool has an isolated lock and dependency environment, with managed commands exposed from the reported bin directory. See the [tool workflow](crates/tapid-cli/README.md#standalone-cli-tools) for PATH setup, runtime requirements, and update/removal behavior.
 
@@ -176,7 +180,21 @@ Invoke-WebRequest https://tapid.dev/install.ps1 -OutFile $installer
 Remove-Item $installer
 ```
 
-The Unix installer manages only `~/.local/bin` through a versioned `tapid-path-managed-v1` block in an owned, writable Bash or POSIX startup file (`$HOME/.bash_profile`, `$HOME/.bashrc`, or `$HOME/.profile`). Repeated installs are idempotent; uninstall removes only that exact Tapid block and preserves unrelated PATH entries. Symlinked, non-regular, foreign, or unwritable startup files are rejected. For a custom `--install-dir`, the installer prints the directory that must be added manually. PowerShell updates the user-level Windows PATH. Open a new terminal, or follow the command printed by the installer, before using `tapid`. Other Unix shells remain outside this slice.
+The Unix installer accepts `--shell auto|bash|zsh|fish|posix`; explicit selection overrides the `$SHELL` preference used by `auto`. Persistent startup-file changes require `--configure-path`. Without it, startup files remain unchanged and the installer prints a literal activation command. Unknown or unset auto preferences also leave startup files unchanged.
+
+Use `--shell-mode login|interactive|both` to select startup behavior. Bash, Zsh, and fish default to `both`; POSIX supports only `login`. Bash login selection uses the first existing `.bash_profile`, `.bash_login`, or `.profile`, creating `.profile` if none exists; an unsafe higher-precedence file is rejected. Interactive Bash uses `.bashrc`. Zsh uses `.zprofile` for login and `.zshrc` for interactive shells, under an absolute exported `ZDOTDIR` when supplied, otherwise HOME. Empty or relative `ZDOTDIR` is rejected; the installer does not execute startup files to discover dynamic overrides.
+
+Fish manages `$XDG_CONFIG_HOME/fish/config.fish`, defaulting to `$HOME/.config/fish/config.fish`. A supplied XDG directory must be absolute and non-empty. Persistence requires a native fish supporting `fish_add_path --path --prepend`; the installer probes capabilities without loading user configuration before downloading. Login and interactive guards restrict activation to the selected mode; `both` covers their union. No universal variables are modified. Changing an existing fish receipt’s mode requires uninstalling its owned block first. Fish itself represents empty PATH segments as `.` and supplies defaults for unset PATH; activation preserves that shell-provided representation.
+
+Default and absolute custom install directories support spaces and shell metacharacters; colon and line-break characters are rejected before installation. New managed blocks prepend the literal directory only if absent, preserving unrelated PATH segments, including empty segments. Reading both startup files does not add the directory twice. The printed activation command updates the current shell directly without sourcing the entire startup file. An installer subprocess cannot activate its parent shell.
+
+Newly written blocks have a private `.tapid-path-v1` receipt beside the executable. Two-profile installs preflight both targets and stage two numbered records before writing either block. Each record tracks pending/completed progress and exact before/after bytes; retries reconcile pending snapshots and preserve conflicting edits with an error. An unmarked equivalent export stays user-owned and is recorded as pre-existing. Uninstall uses recorded locations even after shell changes or a missing binary, removes only exact owned blocks, and preserves unrelated bytes. Edited blocks cause an error and retain ownership metadata for retry. Receipt readers reject unknown fields, symlinks, inconsistent snapshots, scalar fields over 64 KiB, and snapshots over 8 MiB. Startup files must be owned, writable regular files with no symlink ancestors.
+
+Legacy one-profile receipts expand automatically to Bash/Zsh `both` mode when their recorded target is one of the selected files. The original payload, ownership and snapshots are preserved. A private `.tapid-path-previous-v1` recovery receipt bridges publication; install retries and uninstall reconcile either side of the rename before changing profiles. Conflicting target selections and unreceipted blocks in a two-profile install are refused. Legacy uninstall searches bounded default locations and validates the exact old payload. PowerShell requires `-ConfigurePath` for persistence and never silently changes process PATH. It compares fully qualified paths without rewriting existing tokens, preserving empty, relative, malformed, and environment-variable entries and their order. Literal paths compare without case, slash-direction, or trailing-separator differences; unresolved variables remain opaque. Windows receipts record raw before/after values, value presence, and registry kind. Windows directories containing `%` require manual activation because persisted environment expansion can change their meaning. Repeated installs reconcile pending writes; uninstall restores only an unchanged owned snapshot, including after a missing executable. Concurrent edits cause refusal and retain recovery metadata rather than guessing which token to remove. The full native platform matrix still requires Windows CI evidence under issue #37.
+
+For Windows persistence, run `& $installer -ConfigurePath` after downloading the installer. New processes inherit their parent’s environment; a terminal launched from a stale parent may still need a fresh sign-in session. Read-back verifies stored configuration, not native resolution.
+
+For example, opt in to Bash login configuration with `sh install.sh --configure-path --shell bash --shell-mode login` after downloading the installer. Local macOS probes cover automatic POSIX login startup and Bash, Zsh, and fish login and interactive startup with a custom directory; persistence read-back alone does not prove resolution on other platforms or with arbitrary user startup overrides.
 
 Remove the Tapid CLI binary and its managed PATH block on Unix:
 
@@ -239,7 +257,7 @@ Cleaning refuses competing replay or publication operations. Installed projects 
 - Vulnerability intelligence, package malware scanning, publisher/provenance verification, and human audit attestations are not implemented. A verified archive is not necessarily safe or vulnerability-free.
 - Dependency lifecycle scripts are denied by default. Exact checked-in approvals can run supported hooks through Linux ManagedTree; see [policy and platform requirements](docs/dependency-lifecycle.md).
 - JSR support is experimental. Live JSR installation is not verified. A JSR artifact is accepted only when metadata supplies an HTTPS npm tarball URL and a valid SHA-512 SRI value. Tapid does not derive or trust integrity from transport bytes.
-- CI runs workspace and nested integration tests on Ubuntu, macOS, and Windows. Dedicated consumer validation runs on Ubuntu and Windows. The published v0.0.8 installers were also exercised through public installation and binary-execution smoke tests on all three operating systems. A local run on one platform is not evidence for another.
+- CI runs workspace and nested integration tests on Ubuntu, macOS, and Windows. Dedicated consumer validation runs on Ubuntu, macOS, and Windows. The published v0.0.8 installers were also exercised through public installation and binary-execution smoke tests on all three operating systems. A local run on one platform is not evidence for another.
 - ADR 0005 default-on, fail-closed CLI wiring and configuration parsing are integrated. macOS 26 Restricted execution is experimental and uses deprecated/private native Seatbelt APIs; Linux Restricted uses Landlock and seccomp and has targeted Ubuntu 24.04.5 x86_64 local-VM and hosted CI validation. Linux ManagedTree and resource-limit profiles require delegated cgroup v2 and private namespaces. macOS ManagedTree, Windows native containment, and the broader platform probe matrix remain unsupported or pending. Package-level malware scanning, package provenance verification, and independently authenticated client release metadata also remain unavailable.
 
 ## Contributing
@@ -255,11 +273,15 @@ Start with the [contributing guide](CONTRIBUTING.md) and [open issues](https://g
 
 ## Development
 
-Use Git, Rust with rustfmt and Clippy, and Node.js 22.7.0 or later. Run Cargo through the development wrapper to reuse build artifacts across worktrees. See the [testing guide](docs/testing.md) for focused checks and the full local lane.
+Use Git, Rust with rustfmt and Clippy, and a supported Node.js major (26 preferred, 24, or 22). Run Cargo through the development wrapper to reuse build artifacts across worktrees. See the [testing guide](docs/testing.md) for focused checks and the full local lane.
 
 Rust owns Tapid behavior and security verification. TypeScript owns developer
 scripts, release orchestration, documentation checks, and website/consumer
 fixtures, with tests run by Node. Python and uv are not project prerequisites.
+
+Tapid supports every released Node.js major in Current, Active LTS, or Maintenance LTS status according to the [official Node.js release lifecycle](https://nodejs.org/en/about/previous-releases). End-of-life versions and prereleases are outside the support policy. The current supported majors are 26 (preferred), 24, and 22. Tapid itself is a Rust binary and does not require Node.js for installation commands.
+
+Consumer CI checks use the latest release of every supported major on Linux, macOS, and Windows, with `check-latest: true` to avoid stale runner versions. Update the CI major-version matrix when Node.js releases a new Current version or a supported major reaches end of life.
 
 ```text
 node --experimental-strip-types tools/check_architecture.ts

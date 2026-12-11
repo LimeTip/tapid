@@ -247,7 +247,7 @@ impl DependencyLifecyclePolicy {
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
                     || tool.name == "."
                     || tool.name == ".."
-                    || !names.insert(&tool.name)
+                    || !names.insert(tool.name.as_str())
                     || executable_name.len() > 255
                     || !portable_names.insert(executable_name.to_ascii_lowercase())
                 {
@@ -261,7 +261,7 @@ impl DependencyLifecyclePolicy {
                 }
                 check_sha256(&tool.digest)?;
             }
-            if !names.contains(&"sh".to_owned()) && !names.contains(&"cmd".to_owned()) {
+            if !names.contains("sh") && !names.contains("cmd") {
                 return Err("lifecycle tools must pin sh or cmd".into());
             }
             approvals.push(DependencyLifecycleApproval {
@@ -465,6 +465,23 @@ tools = [{{ name = "sh", path = {}, digest = "sha256-{}" }}]
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn approvals_require_an_exact_pinned_shell_name() {
+        let document = document();
+        for name in ["sh", "cmd"] {
+            let input = document.replace("name = \"sh\"", &format!("name = \"{name}\""));
+            assert!(DependencyLifecyclePolicy::parse(input.as_bytes()).is_ok());
+        }
+        for name in ["node", "SH", "CMD", "sh.exe"] {
+            let input = document.replace("name = \"sh\"", &format!("name = \"{name}\""));
+            assert_eq!(
+                DependencyLifecyclePolicy::parse(input.as_bytes()).unwrap_err(),
+                "lifecycle tools must pin sh or cmd",
+                "accepted tool {name} without a pinned shell"
+            );
+        }
     }
 
     #[test]

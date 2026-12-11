@@ -14,9 +14,36 @@ Use `tapid-test-support` for integration-test setup:
 
 Never construct test paths from `/tmp`, `/Users`, `C:\\`, the repository path, or a user-specific home. Never use the network or real credentials. Fixture writers reject absolute paths and parent-directory components.
 
+On Unix, the runtime temporary directory must permit executing fixture files.
+Installer, verified-tool, and package-bin tests deliberately launch freshly written scripts
+directly, so a `noexec` temporary mount produces `PermissionDenied` even with the
+correct executable mode. For an isolated worker with a non-executable default
+temporary mount, configure `TMPDIR` before starting Node/Cargo to an absolute,
+private directory on the worker's executable workspace filesystem. For example,
+from the repository root:
+
+```sh
+mkdir -p target/test-tmp
+chmod 700 target/test-tmp
+TMPDIR="$PWD/target/test-tmp" CARGO_TARGET_DIR=target node --experimental-strip-types scripts/dev.ts test -p tapid --lib --locked
+```
+
+This selects fixture storage through the existing runtime API; do not replace
+direct executable launches with shell invocations or skip execution assertions.
+If execution is still denied, inspect the worker mount/security policy before
+attributing the failure to executable permissions. This configuration does not
+supply native containment prerequisites or establish native platform support.
+
+Keep validation inside the isolated worker, without host credentials or an
+unsandboxed host fallback. Check both mount options and worker execution policy
+when generated fixtures cannot launch; a passing host run cannot prove the
+worker configuration. Linux results do not establish native macOS or Windows
+containment behavior.
+
 ## Development prerequisites and build reuse
 
-Use Git, Rust with rustfmt and Clippy, and Node.js 22.7.0 or later.
+Use Git, Rust with rustfmt and Clippy, and a supported Node.js major (26 preferred,
+24, or 22), following the [repository support policy](../README.md#development).
 Rust owns package-manager behavior and security verification. TypeScript owns
 developer scripts, release orchestration, documentation checks, and website/consumer
 fixtures. Python and uv are not required to develop or test Tapid.
@@ -78,6 +105,33 @@ Prose-only documentation changes need link and command review, not Rust compilat
 
 ## CI and periodic checks
 
+The advanced CodeQL workflow in `.github/workflows/codeql.yml` scans Rust,
+JavaScript/TypeScript, and GitHub Actions with the `security-extended` query suite.
+It runs when pull requests open, receive commits, reopen, become ready for review,
+or are edited, including base-branch changes. There are no PR branch or path
+filters. It also runs on pushes to `main`, daily at 03:17 UTC, and manual dispatch.
+Extraction starts at the repository root without path filters or crate selection,
+covering supported source files across crates, nested workspaces, tests, tools,
+scripts, and website fixtures. Rust uses `build-mode: none` rather than selecting
+only crates built for the runner platform. CodeQL does not analyze unsupported
+file types such as shell scripts or Markdown.
+
+Scheduled runs start after the workflow reaches the default branch. When moving
+from GitHub's default CodeQL setup, disable default setup before running this
+advanced workflow so GitHub accepts its analysis results.
+Main's protection rules require all three `Analyze (...)` checks. First-time fork
+contributors require workflow approval under the repository's Actions settings.
+GitHub does not run `pull_request` workflows while a PR has merge conflicts and
+may delay or drop scheduled runs during service load. Public repositories also
+have scheduled workflows disabled after 60 days without repository activity;
+re-enable the workflow if this happens. See GitHub's [schedule event
+documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+These platform limits mean the cron schedule is not a guarantee of a completed
+scan every calendar day.
+Check the first successful PR run and a default-branch run after activation,
+including extraction diagnostics. Source discovery does not guarantee error-free
+extraction or complete semantic analysis of platform-specific code.
+
 Workspace packaging, nextest, coverage, dependency audit, and dependency policy remain required in their existing CI jobs. They are not additional local steps for every code change. Run them locally when investigating their results or changing their configuration:
 
 ```text
@@ -85,7 +139,8 @@ node --experimental-strip-types scripts/dev.ts package --workspace --locked
 node --experimental-strip-types scripts/dev.ts nextest run --workspace --all-features --locked
 node --experimental-strip-types scripts/dev.ts llvm-cov --workspace --all-features --locked --lcov --output-path lcov.info
 node --experimental-strip-types scripts/dev.ts deny check
-node --experimental-strip-types scripts/dev.ts audit
+node --experimental-strip-types scripts/dev.ts audit --deny unsound
+node --experimental-strip-types scripts/dev.ts audit --deny unsound --file tests/integration/Cargo.lock
 ```
 
 Coverage writes the CI artifact `lcov.info`. Mutation testing is a focused periodic test-strength check, not a per-change requirement:
@@ -101,6 +156,9 @@ Install optional tools when working on their lanes. Their absence does not block
 The GitHub Actions workflow runs native tests and Clippy on Ubuntu, macOS, and Windows. Source-only formatting and the pinned JavaScript node-semver oracle run once, on the Ubuntu leg of the existing `Test` matrix: both steps use `if: matrix.os == 'ubuntu-latest'`, and neither the job nor these steps permits failure. Main-push and pull-request CI always include that Ubuntu owner; oracle or formatting failures fail the native test job and therefore block dependent packaging. No separate checkout or toolchain job is added. Separate Ubuntu jobs run nextest, generate an LCOV coverage artifact, and enforce dependency policy with `cargo deny check` and `cargo audit`. Packaging waits for both test and security jobs and validates metadata before `cargo package --workspace --locked`.
 
 Standalone nextest and normal Cargo/libtest coverage remain separate required lanes. Per-test process isolation in combined nextest coverage lost execution of a store traversal instantiation despite matching test identities and aggregate source coverage; normal Cargo coverage therefore remains authoritative. Both Ubuntu lanes explicitly install Node.js 22 and require CLI Node assertions (`TAPID_REQUIRE_NODE_ASSERTIONS=1`). Coverage retains the `lcov-coverage` artifact; no combined lane or comparison-only discovery build is retained.
+
+Failed coverage runs also upload raw profiles and the merge input list as
+`failed-coverage-profiles` for one day. A profile merge failure still fails the job.
 
 The oracle uses Node.js 22 and lockfile-pinned `semver` 7.8.5 to validate the authoritative compatibility fixture answers. To reproduce it locally:
 
@@ -145,3 +203,68 @@ checkouts model worktree consumers of the same cache; they do not invoke Git.
 These are deterministic contract tests, not measurements of an external agent's
 reasoning or model tool selection. Existing transaction and containment tests
 remain responsible for their broader platform and attack-path coverage.
+
+### Bounded wait and lost-response evaluation
+
+Issue [#198](https://github.com/LimeTip/tapid/issues/198) is evaluated through
+existing store and `agent_workflows` seams, without operation IDs or completion
+records. A controlled macOS run of the nine workflow tests passed with these
+measurements (bytes include stdout and stderr; temporary path lengths can change
+them on another run):
+
+| Controlled scenario | Calls | Output bytes | Safe next action / limitation |
+| --- | ---: | ---: | --- |
+| Project contention, then release | 2 | 1,514 | Retry only after release; contender inputs stay unchanged. |
+| Two projects, shared-store expiry, then release | 3 | 7,496 | `STORE_BUSY`, `unchanged`, `after_contention`; retry succeeds after release. Expiry measured 5,043 ms. |
+| Existing lost commit response and frozen offline recovery | 3 | 2,694 | Inspect pending recovery, then preserve the committed lock through recovery. |
+| Abrupt interruption at `activation_complete` | 3 | 5,267 | Status preserves all entries/bytes; recovery rolls back project activation and published trees. |
+| Abrupt interruption at `commit_decision` | 3 | 5,282 | Status preserves evidence; recovery retains the committed lock, installed package, and store trees. |
+| Abrupt interruption at `post_commit_cleanup` | 3 | 5,282 | Activation cleanup has run; recovery removes remaining evidence without undoing commit. |
+| Completed install with response withheld, unchanged status, later add, status | 4 | 11,745 | Reconcile expected state; subsequent status describes the later state, without historical attribution. |
+
+Every scenario reports zero unnecessary repeated failures and enforces the 8 KiB
+per-result budget. Retrying after observed lock release is necessary and excluded
+from unnecessary repetitions. The response-withholding harness first observes
+subprocess completion; it does not simulate a particular transport failure rate.
+The three abrupt interruptions use debug-only crash checkpoints. The same
+workflow also pauses the parent at each boundary on Unix, sends it SIGTERM,
+asserts signal termination, and checks read-only inspection and normal recovery.
+Readiness is synchronized through an isolated temporary file; parent exit has a
+ten-second watchdog, and the debug-only pause aborts after fifteen seconds if
+the supervisor disappears. This proves parent-signal cancellation settlement,
+not graceful cancellation or process-tree termination. Existing lifecycle and CI
+crash tests also cover store publication and activation boundaries.
+
+A fresh integrated macOS run passed all 11 workflow tests, including both guide
+additions and all six crash/signal boundary cases. Shared-store expiry measured
+5,068 ms; its three calls emitted 7,502 bytes. Project contention emitted 1,520
+bytes over two calls, and completed-response withholding emitted 11,745 bytes
+over four calls. All scenarios reported zero unnecessary retries and enforced
+the per-result budget. These are local fixture measurements with variable path
+lengths, not production frequency or timeout-tuning evidence.
+
+Store unit tests use a subprocess watchdog for the real five-second default,
+short private deadlines for shared/exclusive and recovery escalation, compatible
+readers, and error preservation. Recovery accounting uses thread-local controlled
+monotonic time advanced after real filesystem recovery: expiry after the second
+recovery and expiry during the first recovery are checked without
+scheduler-dependent sleeps. A guard restores test overrides on panic. Native
+shared/exclusive release-during-wait tests synchronize unlock with an observed
+contended attempt and use channel watchdogs. The CLI separately proves expiry
+followed by a successful retry launched after confirmed release. CLI contention
+permits two seconds of scheduling tolerance and kills/reaps a contender at its
+nine-second watchdog.
+Whole-command duration is not bounded. Status snapshots include manifest,
+lockfile, installed layout, store contents, and recovery evidence, ignoring access
+timestamps. Status neither acquires transaction locks nor opens the shared store.
+
+These are controlled scenarios, not a production incident sample: response-loss
+frequency and its denominator remain unknown. After cleanup, present-state
+inspection cannot prove invocation identity or reconstruct ownership/ordering
+after later mutations. An `unchanged` inspection describes only that call, not the
+lost mutation. Existing reconciliation and recovery support the tested workflows;
+historical attribution remains explicitly unresolved. Operation IDs and bounded
+durable completion records are therefore deferred pending evidence of a required
+workflow needing that attribution, rather than adding cross-agent coordination
+for isolated worktrees. Native locking behavior remains subject to the existing
+Linux, macOS, and Windows CI matrix.
