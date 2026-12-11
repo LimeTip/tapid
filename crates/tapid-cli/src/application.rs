@@ -3,6 +3,8 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use std::process::ExitCode;
 
 pub(crate) mod audit;
+#[cfg(test)]
+pub(crate) mod dependency_edit_evaluation;
 mod dependency_scripts;
 pub(crate) use dependency_scripts::ExecutionOverrides;
 pub(crate) mod explain;

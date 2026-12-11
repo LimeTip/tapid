@@ -40,7 +40,7 @@ Use this checklist with [the release runbook](../../docs/release-automation.md).
 
 - Release notes read-back: <!-- exact reviewed file/body comparison and URL -->
 - Candidate authorization: <!-- one stable-release approval for the whole tested candidate -->
-- Authorization actor: <!-- independent reviewer login and authoritative timestamp if available -->
+- Authorization actor: <!-- reviewer login and authoritative timestamp if available -->
 - Authoritative review/deployment reference: <!-- GitHub review history and protected job/deployment URLs -->
 - Coordinator run ID/attempt: <!-- numeric run ID, attempt, and URL -->
 - Unsigned candidate fingerprint: <!-- SHA-256 binding source, tag object, notes, plan, and ten unsigned assets -->
@@ -72,4 +72,4 @@ Use this checklist with [the release runbook](../../docs/release-automation.md).
 ## Verification sign-off
 
 - [ ] All fields above are complete, independently read back, and tied to the stated product version.
-- [ ] One independent candidate authorization governed signing, GitHub promotion, and crates.io publication; all downstream checks passed.
+- [ ] One candidate authorization governed signing, GitHub promotion, and crates.io publication; all downstream checks passed.

@@ -262,7 +262,7 @@ rules are added. Future CLI and Web adapters compose these capabilities.
 
 ## Security report contract v2
 
-[ADR 0012](adr/0012-classified-evidence-contract.md) extends the closed v1
+[ADR 0013](adr/0013-classified-evidence-contract.md) extends the closed v1
 contract using `tapid-security-v2`. V1 types, verifier and frozen fixtures remain
 supported with their original meanings. V2 uses `SecurityRequest::validate_v2`,
 `SecurityResultV2` and `verify_security_evidence_v2`. The envelope subject, result

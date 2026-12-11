@@ -1,5 +1,7 @@
 # One candidate and one release approval
 
+> Amended by [ADR 0012](0012-maintainer-self-approved-releases.md): the `stable-release` approver may be the maintainer who started the run. References below to an independent reviewer and self-review prevention no longer apply.
+
 Tapid's 0.0.11 release required separate workflow dispatches, manually transferred release IDs, and repeated promotion approvals. We retain GitHub Actions and the existing verification helpers, but connect release preparation and publication around one exact candidate. This decision supersedes ADR 0004's manual draft publication and separate crates.io dispatch and approval requirements for the automatic release lane.
 
 A maintainer starts the GitHub-native preparation workflow and reviews its release PR. The intent records the analyzed `main` commit in `prepared_from`; the merge must have that SHA as its first parent. If `main` advances, preparation must run again before merge. Merging the current release PR starts the release coordinator from protected `main`. It selects the exact merge commit, waits for its required checks, builds the six archives, and prepares the notes, package plan, package compatibility evidence, and digests of all ten unsigned files before requesting approval. Signing adds the eleventh asset, the detached sidecar. Neither T3 Code nor Codex is required.

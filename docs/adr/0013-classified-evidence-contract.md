@@ -1,4 +1,4 @@
-# ADR 0012: Negotiate security report metadata through v2
+# ADR 0013: Negotiate security report metadata through v2
 
 [ADR 0011](0011-security-evidence-contract.md) defines closed signed security
 schemas. Locked-graph audit needs report classification, revision, withdrawal and
