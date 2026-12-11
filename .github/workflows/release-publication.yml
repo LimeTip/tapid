@@ -251,7 +251,7 @@ jobs:
           path: prior-authorization
           merge-multiple: true
           digest-mismatch: error
-      - name: Collect independent authorization before signing
+      - name: Collect release authorization before signing
         env:
           GH_TOKEN: ${{ github.token }}
           RETAINED_AUTHORIZATION_ARTIFACT_ID: ${{ steps.prior-authorization.outputs.artifact_id }}

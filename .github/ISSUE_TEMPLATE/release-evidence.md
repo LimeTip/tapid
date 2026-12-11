@@ -62,7 +62,7 @@ Follow the [operator guide](../../docs/release-automation.md) and [ADR 0007](../
 
 - Release notes read-back: <!-- exact reviewed file/body comparison and URL -->
 - Candidate authorization: <!-- one stable-release approval for the whole tested candidate -->
-- Authorization actor: <!-- independent reviewer login and authoritative timestamp if available -->
+- Authorization actor: <!-- reviewer login and authoritative timestamp if available -->
 - Authoritative review/deployment reference: <!-- GitHub review history and protected job/deployment URLs -->
 - Coordinator run ID/attempt: <!-- numeric run ID, attempt, and URL -->
 - Unsigned candidate fingerprint: <!-- SHA-256 binding source, tag object, notes, plan, and ten unsigned assets -->
