@@ -11,6 +11,7 @@ Use `tapid-test-support` for integration-test setup:
 - `fixture_name(label, ordinal)` produces deterministic, filesystem-safe names for snapshots and fixture entries.
 - `FakeRegistry` stores copied metadata and archive bytes in memory; it does not bind a socket, read credentials, or depend on a production crate.
 - `adversarial_inputs()` supplies traversal, absolute-path, NUL, Unicode, empty, and whitespace cases for boundary validation.
+- `read_only_directories_refuse_writes(directory)` reports whether permission bits are enforced for the current process. Root and `CAP_DAC_OVERRIDE` bypass them, which is common in CI and agent containers, so a test that injects an I/O failure through a read-only directory must prefer a failure seam, or check this and skip. The suite is expected to pass when run as root.
 
 Never construct test paths from `/tmp`, `/Users`, `C:\\`, the repository path, or a user-specific home. Never use the network or real credentials. Fixture writers reject absolute paths and parent-directory components.
 
