@@ -1837,9 +1837,9 @@ pub(crate) fn host_containment() -> crate::host::HostContainmentReport {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        use crate::host::{
-            ContainmentUnavailableReason as Reason, HostContainmentReport, HostSupport,
-        };
+        #[cfg(not(windows))]
+        use crate::host::ContainmentUnavailableReason as Reason;
+        use crate::host::{HostContainmentReport, HostSupport};
         #[cfg(target_os = "macos")]
         let (backend, restricted, managed) = (
             "macos-seatbelt",
