@@ -1,8 +1,10 @@
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 
+mod audit;
 mod cache;
 mod ci;
+mod dependency_edits;
 mod explain;
 pub(crate) mod init;
 pub(crate) mod install;
@@ -55,6 +57,11 @@ impl Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Check the persisted graph for known security reports (provider unavailable).
+    #[command(
+        long_about = "Read and validate the persisted lock graph without installing, resolving, executing packages, recovering transactions or modifying project/store content. Security-provider configuration is not yet available: reports are explicitly not checked and exit 3. No live requests or private identity disclosure occur. This command does not establish a clean audit."
+    )]
+    Audit(audit::Args),
     /// Inspect local project readiness without installing or recovering.
     #[command(
         long_about = "Inspect project/workspace selection, manifest and lock agreement, installation ownership, pending project recovery, registry configuration, and local compatibility blockers. Offline and read-only. Does not verify installed trees, inspect the shared store, assess runner assurance, or exclude concurrent writers. Exit 0 means no local blockers were found; complete compatibility remains unchecked.",
@@ -86,6 +93,8 @@ pub(crate) enum Command {
     Sandbox(sandbox::Args),
     #[command(name = "__verify-release-record", hide = true)]
     VerifyReleaseRecord(release_verification::Args),
+    #[command(name = "__verify-release-archive", hide = true)]
+    VerifyReleaseArchive(release_verification::ArchiveArgs),
     #[command(name = "__prepare-release-install", hide = true)]
     PrepareReleaseInstall(release_verification::InstallArgs),
     /// Create a private package.json manifest.
@@ -139,6 +148,8 @@ pub(crate) enum Command {
   tapid add --peer 'react@^19.0.0'"
     )]
     Add(lifecycle::AddArgs),
+    /// Apply a version-1 JSON batch with one recoverable install.
+    EditDependencies(dependency_edits::Args),
     /// Remove packages from package.json and reinstall dependencies.
     #[command(
         long_about = "Remove one or more declared packages from package.json, then resolve and install the remaining dependency graph and write tapid.lock. Pass package names as declared in the manifest, without version requirements.",
@@ -196,6 +207,7 @@ impl Command {
     fn operation(&self) -> &'static str {
         match self {
             Self::Status(_) => "status",
+            Self::Audit(_) => "audit",
 
             Self::Tool(_) => "tool",
             Self::ToolExec(_) => "__tool-exec",
@@ -204,6 +216,7 @@ impl Command {
             Self::Clean(_) => "clean",
             Self::License => "license",
             Self::Sandbox(_) => "sandbox",
+            Self::VerifyReleaseArchive(_) => "__verify-release-archive",
             Self::VerifyReleaseRecord(_) => "__verify-release-record",
             Self::PrepareReleaseInstall(_) => "__prepare-release-install",
             Self::Init(_) => "init",
@@ -214,6 +227,7 @@ impl Command {
             Self::Install(_) => "install",
             Self::Ci(_) => "ci",
             Self::Add(_) => "add",
+            Self::EditDependencies(_) => "edit-dependencies",
             Self::Remove(_) => "remove",
             Self::Update(_) => "update",
             Self::Rebuild(_) => "rebuild",
@@ -232,6 +246,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
             command,
             Some(
                 Command::Status(_)
+                    | Command::Audit(_)
                     | Command::Ci(_)
                     | Command::Manifest(_)
                     | Command::Lock(_)
@@ -242,6 +257,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
                     | Command::Install(_)
                     | Command::Explain(_)
                     | Command::Add(_)
+                    | Command::EditDependencies(_)
                     | Command::Remove(_)
                     | Command::Update(_)
                     | Command::Rebuild(_)
@@ -260,6 +276,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
     }
     match command {
         Some(Command::Status(args)) => status::run(args, json),
+        Some(Command::Audit(args)) => audit::run(args, json),
 
         Some(Command::Tool(args)) => tool::run(args, json),
         Some(Command::ToolExec(args)) => tool::execute(args),
@@ -268,6 +285,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
         Some(Command::Clean(args)) => cache::clean(args, json),
         Some(Command::License) => license::run(),
         Some(Command::Sandbox(args)) => sandbox::run(args),
+        Some(Command::VerifyReleaseArchive(args)) => release_verification::verify_archive(args),
         Some(Command::VerifyReleaseRecord(args)) => release_verification::run(args),
         Some(Command::PrepareReleaseInstall(args)) => release_verification::prepare_install(args),
         None => {
@@ -283,6 +301,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
         Some(Command::Install(args)) => install::run(args, json),
         Some(Command::Ci(args)) => ci::run(args, json),
         Some(Command::Add(args)) => lifecycle::add(args, json),
+        Some(Command::EditDependencies(args)) => dependency_edits::run(args, json),
         Some(Command::Remove(args)) => lifecycle::remove(args, json),
         Some(Command::Update(args)) => lifecycle::update(args, json),
         Some(Command::Rebuild(args)) => lifecycle::rebuild(args, json),
