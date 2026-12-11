@@ -1925,5 +1925,3 @@ fn prepare_launch(
 #[cfg(test)]
 #[path = "macos_restricted/tests.rs"]
 mod tests;
-
-// Temporary CI lane-selection probe for a macOS-only change; reverted in the next commit.
