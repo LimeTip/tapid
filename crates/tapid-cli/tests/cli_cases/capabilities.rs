@@ -2,6 +2,10 @@ use super::*;
 
 fn capabilities(fixture: &command_support::CliFixture, env: &[(&str, &str)]) -> serde_json::Value {
     let mut command = fixture.command(&["--json", "capabilities"]);
+    // Coverage builds otherwise write their profile into the project directory.
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     for (key, value) in env {
         command.env(key, value);
     }
