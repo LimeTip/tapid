@@ -66,8 +66,9 @@ for (const [body, expected] of [
     temporary(async (path) => {
       const port = await freePort();
       const pidFile = join(path, "pid");
-      const program = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));require('node:http').createServer((q,r)=>r.end(${JSON.stringify(body)})).listen(${port},'127.0.0.1')`;
-      const call = assertServer([process.execPath, "-e", program], {
+      // Values travel as arguments so no test data is interpolated into code.
+      const program = "const [file,body,port]=process.argv.slice(1);require('node:fs').writeFileSync(file,String(process.pid));require('node:http').createServer((q,r)=>r.end(body)).listen(Number(port),'127.0.0.1')";
+      const call = assertServer([process.execPath, "-e", program, pidFile, body, String(port)], {
         cwd: path,
         env: isolatedEnvironment(path),
         url: `http://127.0.0.1:${port}`,
@@ -129,9 +130,9 @@ test("server descendants are terminated on failed response", unix, () =>
   temporary(async (path) => {
     const port = await freePort(),
       file = join(path, "descendant");
-    const program = `const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'inherit'});require('node:fs').writeFileSync(${JSON.stringify(file)},String(child.pid));require('node:http').createServer((q,r)=>r.end('wrong')).listen(${port},'127.0.0.1')`;
+    const program = "const [file,port]=process.argv.slice(1);const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'inherit'});require('node:fs').writeFileSync(file,String(child.pid));require('node:http').createServer((q,r)=>r.end('wrong')).listen(Number(port),'127.0.0.1')";
     await assert.rejects(
-      assertServer([process.execPath, "-e", program], {
+      assertServer([process.execPath, "-e", program, file, String(port)], {
         cwd: path,
         env: isolatedEnvironment(path),
         url: `http://127.0.0.1:${port}`,
