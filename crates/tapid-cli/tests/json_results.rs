@@ -669,6 +669,11 @@ fn json_init_unavailable_targets_leave_files_unchanged() {
 fn json_init_reports_manifest_write_failure() {
     use std::os::unix::fs::PermissionsExt;
     let project = TempProject::new("json-init-readonly").unwrap();
+    if !tapid_test_support::read_only_directories_refuse_writes(project.path()).unwrap() {
+        // Root and CAP_DAC_OVERRIDE bypass permission bits, so this fixture cannot fail here.
+        eprintln!("skipped: permission bits are not enforced for this process");
+        return;
+    }
     let permissions = fs::metadata(project.path()).unwrap().permissions();
     fs::set_permissions(project.path(), fs::Permissions::from_mode(0o555)).unwrap();
     let home = TempHome::new("json-init-readonly").unwrap();

@@ -51,8 +51,8 @@ export async function collectAuthorization(context: RunContext, input: UnsignedC
   const reviews = pages.flat().filter(review => Array.isArray(review.environments) && review.environments.some((env: {name: string}) => env.name === 'stable-release'));
   if (reviews.length !== 1 || reviews[0].state !== 'approved') throw Error('missing, rejected or ambiguous candidate authorization');
   const review = reviews[0];
-  if (!review.user || review.user.type !== 'User' || !/^[A-Za-z0-9-]+$/.test(review.user.login) ||
-      [run.actor?.login, run.triggering_actor?.login].some(login => !login || login.toLowerCase() === review.user.login.toLowerCase())) throw Error('authorization must have an independent reviewer');
+  // ADR 0012: the reviewer may be the maintainer who started the run, but must be a human user.
+  if (!review.user || review.user.type !== 'User' || !/^[A-Za-z0-9-]+$/.test(review.user.login)) throw Error('authorization must come from a human reviewer');
   positive(review.user.id);
   if (context.attempt !== 1 && (review.user.id !== retained!.authorization.actor_id || review.user.login !== retained!.authorization.actor)) throw Error('retained authorization reviewer mismatch');
   const environments = review.environments.filter((env: {name: string}) => env.name === 'stable-release');

@@ -4,11 +4,93 @@ The ordinary release flow is GitHub-native. Start preparation, review and merge 
 
 [ADR 0007](adr/0007-one-candidate-one-release-approval.md) changes the approval policy. Deploying the workflow files alone does not prove that the required repository, App, environment, or registry configuration is active. Complete and verify the setup below before using this lane.
 
+## Pre-publication installer investigation (#126)
+
+**Decision (2026-10-26): no implementation for [#126](https://github.com/LimeTip/tapid/issues/126).** The bounded experiment reached the platform-machinery stop condition. This is a scope decision for non-blocking hardening, not successful native installation evidence or acceptance of the original feature. Revisit if a smaller exact-byte transport becomes available.
+
+| Option | Coverage and cost | Decision |
+| --- | --- | --- |
+| Native builds install their own archive | Exercises archive installation, but final generated installers and signed metadata are assembled downstream. Moving those inputs upstream duplicates candidate coordination; synthetic metadata misses the final candidate. | Reject as the primary check. |
+| Existing draft verification installs exact assets | Could exercise final installers, signature verification, installation policy and installed executables. Reuses numeric release/asset downloads and six native runners, but requires HTTPS routing and trust for unchanged URLs. | Preferred location if revisited; reject the present transport approach as too much platform machinery. |
+
+### Findings and scope stop
+
+Inspected source: `b040cef091d6267257b9a1fc5583fa5126924294`.
+[Bootstrap generation](../tools/release/bootstrap.ts) uses candidate archive hashes,
+version and release URL: normal generated bootstrap archives are already among the
+eleven draft assets. A future implementation must validate this for each actual
+handoff, including historical installer differences.
+
+The installers download metadata/signatures from `tapid.dev`, then bootstrap and
+target archives from embedded or signed GitHub URLs. `TAPID_RELEASE_RECORD_URL`
+alone cannot redirect the journey. Rewriting installers or signed records would
+weaken exact-draft evidence and was not used.
+
+A disposable Node HTTPS probe bound only to `127.0.0.1` on an ephemeral port. It
+served one exact host/path GET mapping and rejected an unmapped query with 404;
+its TLS client rejected untrusted and wrong-host certificates. The actual curl
+command shape from `scripts/install.sh` fetched exact synthetic bytes using
+child-only `CURL_HOME` configuration (`connect-to`, `cacert`, `noproxy`). OpenSSL
+provided a one-day self-signed certificate for `draft.invalid`. TLS verification
+stayed enabled. The probe used no credentials, forwarding, system trust changes,
+hosts edits, installer modifications or candidate execution. Requests had bounded
+timeouts; connections, server and temporary files were cleaned up. It did not
+exercise every routing failure or prove isolation against arbitrary candidate code.
+
+The Windows downloader constructs a fresh `HttpClientHandler`/`HttpClient`; it
+has no curl configuration hook. Microsoft's [handler proxy contract](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpclienthandler.proxy)
+describes handler/system proxy configuration. The draft workflow uses Windows
+PowerShell, so modern .NET proxy-environment behavior is not evidence of support.
+Direct routing would require hosts-file mapping of public hostnames, a port-443
+listener, temporary OS certificate trust, proxy bypass, and restoration after
+exceptions/timeouts. Installation also requires restoring Windows user PATH.
+The proxy alternative requires HTTPS interception. Neither was implemented or
+tested. Temporary runner changes were allowed; they are not claimed to be
+impossible or forbidden. Adding privileged routing and OS-specific trust/recovery
+is judged too much machinery for this small check. This is an early scope stop,
+not a failed Windows experiment or sandbox limitation.
+
+### Measurements and retained change
+
+One local synthetic transport sample: macOS arm64, Node 22.23.3, curl 8.7.1
+(SecureTransport). Child curl configuration plus HTTPS fetch: **22.4 ms**. Final
+probe test including certificate generation and TLS negative checks: **105.1 ms**;
+test-runner total: **177.7 ms**. The initial test failed with the missing module,
+then passed after implementation. No build or hosted queue was involved.
+
+**Exact-candidate native installation samples: zero on all six targets.** No
+candidate identity, numeric release/asset IDs, hosted run URL, per-phase installer
+timings, slowest native platform or added critical-path measurement exists. The
+under-ten-added-minutes target remains unproven. These transport timings establish
+no Ubuntu/Windows, candidate-installation or percentile claim. Existing extraction
+and native binary/signature checks do not fill the canonical-installer gap.
+
+The scratch probe was removed at the scope stop; no experimental module or
+workflow integration remains. Retained changes are this decision and the
+[distribution-runbook cross-reference](release-distribution.md#4-review-the-draft-by-numeric-release-id).
+Added production dependencies, jobs, permissions, credentials, approvals and
+operator steps: **zero**. Scratch dependencies were Node built-ins, curl and
+OpenSSL. The implementation handoff records actual changed lines.
+
+No new success receipt or release gate exists. Existing identity, checksum,
+signature, native-execution failures and fail-closed promotion ordering remain
+unchanged. The proposed provenance handoff and installer failure-path tests were
+not added after the scope stop. No release was created or mutated.
+
+Validation: release-tooling suite **287 passed, 6 skipped, 0 failed** (293 tests,
+22.51 s); all skips require unavailable PowerShell. `sh -n scripts/install.sh`
+passed. PowerShell parser/native checks remain with existing Windows CI. The
+removed transport probe is separate synthetic evidence, not a candidate receipt.
+
+Post-publication public installer and upgrade smoke remains unchanged. Even a
+successful fixture would not prove public DNS, redirects, endpoint routing,
+availability, discovery or upgrade behavior.
+
 ## One-time setup
 
 1. Merge the reviewed automation changes and pass the required checks on protected `main`.
 2. Install a repository-scoped GitHub App with Contents and Pull requests write access for release-PR preparation. Set the repository variable `RELEASE_APP_ID` and repository secret `RELEASE_APP_PRIVATE_KEY`. Keep the private key out of commands and logs. The App allows normal PR checks to start without a second workflow-approval click; do not substitute a personal access token.
-3. Configure `stable-release` with exactly one custom deployment policy of type `branch`, named `main`. Select "Selected branches and tags", not "Protected branches", and add no tag policies or other branch policies. Disable "Allow administrators to bypass". Require at least one independent user or team reviewer and enable "Prevent self-review". Retain its existing `TAPID_RELEASE_ED25519_PRIVATE_KEY` secret and `TAPID_RELEASE_SIGNING_KEY_ID` variable. Verify the key with the protected read-only key-check workflow after provisioning or rotation.
+3. Configure `stable-release` with exactly one custom deployment policy of type `branch`, named `main`. Select "Selected branches and tags", not "Protected branches", and add no tag policies or other branch policies. Disable "Allow administrators to bypass". Require at least one user or team reviewer. "Prevent self-review" may stay disabled so a sole maintainer can approve a release they started ([ADR 0012](adr/0012-maintainer-self-approved-releases.md)); enable it when a second maintainer is available. Retain its existing `TAPID_RELEASE_ED25519_PRIVATE_KEY` secret and `TAPID_RELEASE_SIGNING_KEY_ID` variable. Verify the key with the protected read-only key-check workflow after provisioning or rotation.
 4. Configure `crates-io-release` with the same single custom `main` branch policy and administrator bypass disabled. Retain the existing crates.io Trusted Publisher bindings for repository `LimeTip/tapid`, workflow `crates-publication.yml`, and environment `crates-io-release`. After verifying that the new candidate approval gate is active, remove this environment's additional reviewer requirement. Do not remove the `stable-release` reviewer or change registry bindings to a wrapper workflow.
 5. Configure an active branch ruleset covering `main`, with no excluded refs. Require `Release intent freshness` from GitHub Actions, integration ID `15368`, and enable strict up-to-date status checks. The ruleset must also require pull requests with at least one approval, dismiss stale approvals when new commits are pushed, and require approval of the most recent reviewable push. Classic branch protection alone does not satisfy the policy checker. A release PR cannot merge until the check validates the current base; merging a stale release intent is not a supported recovery path. Verify repository release immutability, release-tag protection, the other required PR checks, and the owned-domain installer and release-record redirects. The redirects follow public release assets and require no per-release website deployment.
 
@@ -34,7 +116,7 @@ Rerunning preparation preserves the open `release/prepare` PR and reports its li
 
 The merged release intent starts the "Release Tapid" workflow on `main`. Its actual file remains `crates-publication.yml` for crates.io identity compatibility. Ordinary changes without a release intent do not publish a release.
 
-The coordinator first checks the GitHub environment and branch policies and waits for successful main-push CI and CodeQL analysis on the exact source commit; command-help tests are owned by that CI. Missing setup blocks the run before tagging. Before the `stable-release` approval, read the candidate summary. It identifies the selected source commit and version, reviewed notes, the ten unsigned files and their digests, including all six archives and both generated installers, package compatibility results, and the exact dependency-ordered crate plan. Approval authorizes publication of this whole candidate, including crates.io. The reviewer must be independent of the actor who started the run.
+The coordinator first checks the GitHub environment and branch policies and waits for successful main-push CI and CodeQL analysis on the exact source commit; command-help tests are owned by that CI. Missing setup blocks the run before tagging. Before the `stable-release` approval, read the candidate summary. It identifies the selected source commit and version, reviewed notes, the ten unsigned files and their digests, including all six archives and both generated installers, package compatibility results, and the exact dependency-ordered crate plan. Approval authorizes publication of this whole candidate, including crates.io. The reviewer must be a human user and may be the maintainer who started the run.
 
 After approval, the workflow signs and creates the draft, downloads and verifies its exact eleven assets, executes all six target binaries on native runners, promotes the verified draft, checks public installation and upgrades on Linux, macOS, and Windows, then publishes missing crates and checks a clean Cargo installation. It carries the tag, source SHA, release ID, and asset identity between jobs. Operators do not copy them into separate dispatch forms.
 
@@ -42,7 +124,7 @@ The signed draft adds the detached signature to those ten unsigned files, produc
 
 ## Recover a failed run
 
-Start with the failed run's summary and preserve its evidence. Retry only after understanding the failing prerequisite. Use the coordinator's manual dispatch from `main` with its optional `release_tag` when a particular existing release must be recovered. The workflow resolves its commit and release ID itself. Each new recovery run enters the independent `stable-release` approval again, including a crates-only remainder; there is no unapproved registry-publication shortcut. A retry must select the same reviewed candidate and pass its identity checks; a workflow fix on newer `main` must still build and publish the original immutable source when recovering that release.
+Start with the failed run's summary and preserve its evidence. Retry only after understanding the failing prerequisite. Use the coordinator's manual dispatch from `main` with its optional `release_tag` when a particular existing release must be recovered. The workflow resolves its commit and release ID itself. Each new recovery run enters the `stable-release` approval again, including a crates-only remainder; there is no unapproved registry-publication shortcut. A retry must select the same reviewed candidate and pass its identity checks; a workflow fix on newer `main` must still build and publish the original immutable source when recovering that release.
 
 - Before approval, rerun preparation or fix the release PR if the candidate itself needs changes. A changed merged candidate requires a new reviewed release intent.
 - After approval but before publication, existing draft assets must match the candidate bytes exactly. A complete existing draft can be downloaded and verified by a new recovery run. An incomplete upload requires rerunning the failed upload job with its original retained candidate artifact; the workflow refuses to rebuild replacement archives. It checks existing bytes and uploads only missing expected assets. Never overwrite an asset, create a duplicate draft, or move a tag to make a retry pass.
@@ -74,7 +156,7 @@ only allowlisted data; API comments, error response bodies and authentication
 material are excluded.
 
 Before signing, the protected job reads GitHub's workflow review history and the
-attempt-specific job records. It requires one independent `stable-release`
+attempt-specific job records. It requires one `stable-release`
 approval, the main-only coordinator identity, and the currently executing
 protected job. GitHub's [review-history response](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run)
 does not identify an approval timestamp or run attempt. The first attempt can
@@ -84,7 +166,7 @@ the signing key.
 
 A retry within the same run must download that exact first-attempt receipt from
 this run and prove the same source, workflow SHA, notes, plan and unsigned asset
-fingerprint. The current history must still identify the same single independent
+fingerprint. The current history must still identify the same single
 reviewer and environment, and the current protected job must match the current
 attempt. The receipt records both the approving attempt and the retained artifact
 ID. Changed bytes, missing/expired receipts, additional ambiguous reviews or
