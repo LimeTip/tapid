@@ -21,7 +21,7 @@ failure, paginated result or malformed record fails the whole query.
 
 OSV data is unsigned. Only apply it to packages locked from
 `https://registry.npmjs.org`; the crate does not see origins. Only `query_npm` uses the
-network, and nothing writes files. [ADR 0013](../../docs/adr/0013-osv-public-advisory-source.md)
+network, and nothing writes files. [ADR 0014](../../docs/adr/0014-osv-public-advisory-source.md)
 records the decision.
 
 ```text

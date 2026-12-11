@@ -1,4 +1,4 @@
-# ADR 0013: OSV as an unauthenticated public advisory source for audit
+# ADR 0014: OSV as an unauthenticated public advisory source for audit
 
 Status: Accepted
 Date: 2026-12-11

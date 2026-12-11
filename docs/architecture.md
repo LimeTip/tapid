@@ -103,7 +103,7 @@ A shared type belongs in `tapid-core` only when it is a stable domain value with
   audit coverage.
 - `tapid-advisories`: offline matching of caller-supplied public OSV advisory
   snapshots against exact npm-registry versions. Results are unauthenticated and
-  labelled as such; origin applicability stays with the caller. See ADR 0013.
+  labelled as such; origin applicability stays with the caller. See ADR 0014.
 - `tapid-transparency`: append-only transparency records and verification foundations.
 - `tapid-test-support`: fixtures, fake registries, adversarial inputs, and shared test utilities. Production crates must not depend on it.
 

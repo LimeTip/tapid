@@ -1,4 +1,4 @@
-//! Offline OSV snapshot source (ADR 0013). Unsigned public data: results are
+//! OSV advisory source (ADR 0014). Unsigned public data: results are
 //! labelled unauthenticated and never stored as security state or replay floors.
 use tapid_advisories::OsvSnapshot;
 use tapid_lockfile::LockedGraphPath;

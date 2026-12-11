@@ -130,7 +130,7 @@ pub(crate) fn audit_value(
     (result, status)
 }
 
-/// Unsigned OSV snapshot results (ADR 0013). Never labelled verified evidence.
+/// Unsigned OSV snapshot results (ADR 0014). Never labelled verified evidence.
 fn osv_data(
     data: &mut serde_json::Value,
     report: &AuditReport,

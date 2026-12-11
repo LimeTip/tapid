@@ -541,7 +541,7 @@ package locked from the npm registry. It honours standard proxy environment
 variables, refuses redirects, and fails with exit 3 and
 `AUDIT_ADVISORY_UNAVAILABLE` or `AUDIT_ADVISORY_RESPONSE_INVALID` when the service
 cannot give a complete answer. Results use `provider: "osv_online"`.
-[ADR 0013](../../docs/adr/0013-osv-public-advisory-source.md) records the decision.
+[ADR 0014](../../docs/adr/0014-osv-public-advisory-source.md) records the decision.
 
 ### Explicit security provider inputs
 
