@@ -163,3 +163,14 @@ fn untrusted_summaries_are_sanitized_and_bounded() {
     assert!(!summary.chars().any(char::is_control));
     assert!(summary.len() <= 4096);
 }
+
+#[test]
+fn bounds_compare_by_semver_precedence_ignoring_build_metadata() {
+    let record = r#"{"id":"GHSA-bbbb","modified":"2024-01-01T00:00:00Z","summary":"s",
+      "affected":[{"package":{"name":"a","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[{"introduced":"1.0.0+vendor"},{"fixed":"2.0.0+vendor"}]}]}]}"#;
+    let (_dir, db) = snapshot(&[("b.json", record)]);
+    assert_eq!(db.check("a", "1.0.0").findings.len(), 1);
+    assert_eq!(db.check("a", "1.5.0+local").findings.len(), 1);
+    assert!(db.check("a", "2.0.0").findings.is_empty());
+    assert!(db.check("a", "0.9.0").findings.is_empty());
+}

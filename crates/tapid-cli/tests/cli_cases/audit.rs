@@ -701,3 +701,37 @@ fn osv_snapshot_checks_imported_npm_locks() {
         "GHSA-35jh-r3h4-6jhm"
     );
 }
+
+#[test]
+fn osv_snapshot_keeps_missing_peer_providers_incomplete() {
+    let project = tapid_test_support::TempProject::new("osv-peer").unwrap();
+    let manifest = br#"{"name":"audit","version":"1.0.0"}"#;
+    project.write("package.json", manifest).unwrap();
+    let peer = tapid_core::PeerContext::default()
+        .with("provider".parse().unwrap(), "1.0.0".parse().unwrap());
+    let platform = tapid_core::PlatformContext::new(None, None, None).unwrap();
+    let consumer = tapid_lockfile::LockedPackage::new_with_context_and_provenance(
+        NPM,
+        "consumer",
+        "1.0.0",
+        &format!("sha512-{}==", "A".repeat(86)),
+        &format!("sha256-{}", "a".repeat(64)),
+        (&peer, &platform),
+        tapid_lockfile::RegistryIntegrityProvenance::RegistryDeclared,
+    )
+    .unwrap();
+    let key = consumer.key();
+    let mut lock = Lockfile::new(&format!("sha256-{:x}", Sha256::digest(manifest))).unwrap();
+    lock.insert_package(consumer).unwrap();
+    lock.set_roots([key]).unwrap();
+    project
+        .write("tapid.lock", lock.to_json().unwrap().as_bytes())
+        .unwrap();
+    let db = osv_db(&[("a.json", OSV_LODASH)]);
+    let (code, value) = audit_json(
+        project.path(),
+        &["--advisory-db", db.path().to_str().unwrap()],
+    );
+    assert_eq!(code, Some(3), "{value}");
+    assert_eq!(value["data"]["graph_coverage"]["unresolved_peers"], 1);
+}

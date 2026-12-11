@@ -238,7 +238,7 @@ impl OsvSnapshot {
                             fixes.extend(range.events.iter().filter_map(|event| {
                                 let fixed = event.get("fixed")?;
                                 let version = semver::Version::parse(fixed).ok()?;
-                                (version > parsed).then(|| SecurityFix {
+                                (version.cmp_precedence(&parsed).is_gt()).then(|| SecurityFix {
                                     version: fixed.clone(),
                                 })
                             }));
@@ -305,13 +305,15 @@ fn evaluate(
         };
         ordered.push((bound, rank));
     }
-    ordered.sort();
+    // SemVer precedence ignores build metadata: `1.0.0+vendor` equals `1.0.0`.
+    ordered.sort_by(|(a, x), (b, y)| a.cmp_precedence(b).then(x.cmp(y)));
     let mut affected = false;
     for (bound, rank) in ordered {
+        let order = version.cmp_precedence(&bound);
         match rank {
-            0 if *version >= bound => affected = true,
-            1 if *version >= bound => affected = false,
-            2 if *version > bound => affected = false,
+            0 if order.is_ge() => affected = true,
+            1 if order.is_ge() => affected = false,
+            2 if order.is_gt() => affected = false,
             _ => {}
         }
     }

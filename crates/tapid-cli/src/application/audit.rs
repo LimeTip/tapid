@@ -135,8 +135,11 @@ fn inspect_sources(
                 |key| graph.paths_to_key(&roots, key),
             )
         });
-        let roots = reachable.roots_recorded || graph.nodes().is_empty();
-        let outcome = osv_outcome(outcome, osv.as_ref(), roots, threshold);
+        // A peer with zero or several recorded providers may name a package that
+        // was never checked, so it keeps the OSV result incomplete.
+        let graph_complete = (reachable.roots_recorded || graph.nodes().is_empty())
+            && reachable.unresolved_peers.is_empty();
+        let outcome = osv_outcome(outcome, osv.as_ref(), graph_complete, threshold);
         Ok(AuditReport {
             failures,
             not_checked,
@@ -225,14 +228,14 @@ fn inspect_sources(
 fn osv_outcome(
     outcome: tapid_policy::AuditOutcome,
     osv: Option<&OsvAudit>,
-    roots_recorded: bool,
+    graph_complete: bool,
     threshold: tapid_policy::AuditThreshold,
 ) -> tapid_policy::AuditOutcome {
     match osv {
         Some(osv) if outcome == tapid_policy::AuditOutcome::Incomplete => {
             tapid_policy::evaluate_audit(
                 osv.findings.iter().map(|f| &f.report),
-                roots_recorded && osv.complete(),
+                graph_complete && osv.complete(),
                 threshold,
             )
         }
