@@ -938,6 +938,7 @@ fn perform_install(
             &registry_config,
             registry_fixture,
             &project_dir,
+            frozen,
             |completed, total| report_replay_progress(Progress::Replay(completed, total)),
         )?;
         let mut lifecycle_snapshots = Vec::new();

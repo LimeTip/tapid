@@ -51,7 +51,7 @@ CLI frozen installation can hydrate missing trees using recorded artifact URLs a
 Locks containing a logical JSR source are a deliberate exception: all locked
 trees, including npm dependencies, must be locally verified before frozen
 hydration begins. Missing or corrupt content fails without artifact retrieval.
-See [ADR 0012](../../docs/adr/0012-local-only-jsr-replay.md).
+See [ADR 0014](../../docs/adr/0014-local-only-jsr-replay.md).
 
 Schema 9 adds ordered `derivedHooks` records with exact recipe keys, verified output tree digests, and store-local HMAC attestations. Source archive integrity and `treeDigest` retain their original meanings. Replay validates every recipe and output before selecting the final installed tree. Older schemas cannot contain derived-hook records. See [dependency lifecycle scripts](../../docs/dependency-lifecycle.md).
 

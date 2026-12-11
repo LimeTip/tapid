@@ -65,7 +65,7 @@ Offline and frozen replay of a graph containing JSR require **every selected
 locked tree** locally verified, including npm transitives. Missing or corrupt
 content fails before network acquisition or publication. Keep a warm store;
 ordinary online installation can reacquire pinned missing archives. npm-only
-frozen hydration retains its existing behavior. See [ADR 0012](adr/0012-local-only-jsr-replay.md).
+frozen hydration retains its existing behavior. See [ADR 0014](adr/0014-local-only-jsr-replay.md).
 
 Deterministic tests cover metadata identity/origin/integrity rejection, generated
 archive identity/revision rejection, explicit dependency routing, lock round-trip,

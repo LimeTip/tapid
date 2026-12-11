@@ -595,6 +595,7 @@ pub(crate) struct PreparedLockedInstall {
     pub snapshots: Vec<tapid_store::VerifiedTreeSnapshot>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_locked_install(
     lock: &Lockfile,
     manifest: &PackageManifest,
@@ -602,9 +603,11 @@ pub(crate) fn prepare_locked_install(
     registry_config: &crate::registry::RegistryConfig,
     registry_fixture: Option<&Path>,
     project: &Path,
+    frozen: bool,
     report_progress: impl FnMut(usize, usize),
 ) -> LockedInstallOutput {
-    let local_only = preflight_jsr_replay(lock, store)?;
+    // Only frozen replay is local-only; ordinary online installs reacquire pinned archives.
+    let local_only = frozen && preflight_jsr_replay(lock, store)?;
     store.cleanup_stale_replay_snapshots().map_err(|error| {
         OperationalError::from(error).context("cannot recover stale replay snapshots")
     })?;
@@ -770,6 +773,56 @@ mod ci_tests {
     use super::*;
 
     #[test]
+    fn only_frozen_prepared_replay_requires_local_jsr_trees() {
+        let project = tapid_test_support::TempProject::new("jsr-online-prepare").unwrap();
+        let manifest = PackageManifest::parse(
+            r#"{"name":"app","version":"1.0.0","dependencies":{"@std/path":"jsr:1.0.0"}}"#,
+        )
+        .unwrap();
+        let store = Store::new(project.path().join("store"));
+        let digest = format!("sha256-{}", "0".repeat(64));
+        let mut lock = Lockfile::new(&digest).unwrap();
+        let mut package = LockedPackage::new_with_provenance(
+            JSR,
+            "@std/path",
+            "1.0.0",
+            &integrity(b"archive").to_string(),
+            &digest,
+            RegistryIntegrityProvenance::RegistryDeclared,
+        )
+        .unwrap();
+        package
+            .set_artifact_url("https://npm.jsr.io/~/11/@jsr/std__path/1.0.0.tgz")
+            .unwrap();
+        let key = package.key();
+        lock.insert_package(package).unwrap();
+        lock.set_roots([key]).unwrap();
+        // A missing fixture makes reacquisition fail without network access.
+        let fixture = project.path().join("missing-fixture.json");
+        let prepare = |frozen| {
+            prepare_locked_install(
+                &lock,
+                &manifest,
+                &store,
+                &crate::registry::RegistryConfig::default(),
+                Some(&fixture),
+                project.path(),
+                frozen,
+                |_, _| {},
+            )
+            .err()
+            .expect("missing tree cannot be prepared")
+            .to_string()
+        };
+        assert!(prepare(true).contains("JSR locked replay requires every selected tree"));
+        let online = prepare(false);
+        assert!(
+            !online.contains("JSR locked replay requires every selected tree"),
+            "ordinary online replay must reacquire pinned archives: {online}"
+        );
+    }
+
+    #[test]
     fn cached_locked_trees_retain_snapshots_without_transaction_copies() {
         for commit in [false, true] {
             let project = tapid_test_support::TempProject::new("ci-cached-snapshot").unwrap();
@@ -813,6 +866,7 @@ mod ci_tests {
                 &crate::registry::RegistryConfig::default(),
                 None,
                 store.root(),
+                false,
                 |_, _| {},
             )
             .unwrap();
@@ -871,6 +925,7 @@ mod ci_tests {
                     &crate::registry::RegistryConfig::default(),
                     None,
                     store.root(),
+                    false,
                     |_, _| {}
                 )
                 .is_err()
