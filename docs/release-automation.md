@@ -42,7 +42,7 @@ The signed draft adds the detached signature to those ten unsigned files, produc
 
 ## Recover a failed run
 
-Start with the failed run's summary and preserve its evidence. Retry only after understanding the failing prerequisite. Use the coordinator's manual dispatch from `main` with its optional `release_tag` when a particular existing release must be recovered. The workflow resolves its commit and release ID itself. Each new recovery run enters the independent `stable-release` approval again, including a crates-only remainder; there is no unapproved registry-publication shortcut. A retry must select the same reviewed candidate and pass its identity checks; a workflow fix on newer `main` must still build and publish the original immutable source when recovering that release.
+Start with the failed run's summary and preserve its evidence. Retry only after understanding the failing prerequisite. Use the coordinator's manual dispatch from `main` with its optional `release_tag` when a particular existing release must be recovered. The workflow resolves its commit and release ID itself. Each new recovery run enters the `stable-release` approval again, including a crates-only remainder; there is no unapproved registry-publication shortcut. A retry must select the same reviewed candidate and pass its identity checks; a workflow fix on newer `main` must still build and publish the original immutable source when recovering that release.
 
 - Before approval, rerun preparation or fix the release PR if the candidate itself needs changes. A changed merged candidate requires a new reviewed release intent.
 - After approval but before publication, existing draft assets must match the candidate bytes exactly. A complete existing draft can be downloaded and verified by a new recovery run. An incomplete upload requires rerunning the failed upload job with its original retained candidate artifact; the workflow refuses to rebuild replacement archives. It checks existing bytes and uploads only missing expected assets. Never overwrite an asset, create a duplicate draft, or move a tag to make a retry pass.
@@ -74,7 +74,7 @@ only allowlisted data; API comments, error response bodies and authentication
 material are excluded.
 
 Before signing, the protected job reads GitHub's workflow review history and the
-attempt-specific job records. It requires one independent `stable-release`
+attempt-specific job records. It requires one `stable-release`
 approval, the main-only coordinator identity, and the currently executing
 protected job. GitHub's [review-history response](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run)
 does not identify an approval timestamp or run attempt. The first attempt can
@@ -84,7 +84,7 @@ the signing key.
 
 A retry within the same run must download that exact first-attempt receipt from
 this run and prove the same source, workflow SHA, notes, plan and unsigned asset
-fingerprint. The current history must still identify the same single independent
+fingerprint. The current history must still identify the same single
 reviewer and environment, and the current protected job must match the current
 attempt. The receipt records both the approving attempt and the retained artifact
 ID. Changed bytes, missing/expired receipts, additional ambiguous reviews or

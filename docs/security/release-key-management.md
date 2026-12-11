@@ -10,7 +10,7 @@ The existing Ed25519 private PEM is stored in the `stable-release` environment a
 
 The environment variable `TAPID_RELEASE_SIGNING_KEY_ID` identifies the trusted key in `crates/tapid-signatures/data/release-keyring.json`. Before signing, the tool derives the private key's public key and requires an exact match with that keyring entry. An invalid format, unknown key ID, wrong algorithm, or mismatched key stops the operation before any sidecar is written.
 
-Before the first release-record publication, dispatch `release-signing-check.yml` from `main` and obtain the independent `stable-release` environment approval. This read-only workflow validates the stored key against the embedded public identity without signing metadata, uploading artifacts, or creating a release. Only a successful protected run establishes that the currently stored secret is usable; historical setup documentation does not prove its current value.
+Before the first release-record publication, dispatch `release-signing-check.yml` from `main` and obtain the `stable-release` environment approval. This read-only workflow validates the stored key against the embedded public identity without signing metadata, uploading artifacts, or creating a release. Only a successful protected run establishes that the currently stored secret is usable; historical setup documentation does not prove its current value.
 
 The same environment protects candidate signing in the automatic release coordinator, which runs from `main`. Keep its deployment policy main-only and its reviewer requirement. Under [ADR 0012](../adr/0012-maintainer-self-approved-releases.md) the reviewer may be the maintainer who started the run. Before approval, the reviewer sees the exact source commit, notes, archive and installer digests, package compatibility evidence, and crate plan. Approval authorizes signing and subsequent GitHub and crates.io publication of that candidate. Changes to those approved bytes or versions invalidate the authorization.
 
@@ -23,7 +23,7 @@ Key rotation, revocation, rollback protection, recovery, and operational ownersh
 Release-record sidecars use the non-expiring immutable schema from [ADR 0006](../adr/0006-immutable-release-signatures.md). They authenticate exact record bytes, not the freshness of latest-release discovery. The existing local rollback floor remains required. A key recovery or rotation must account for permanently verifiable historical signatures; removing a trusted key can make those releases unverifiable. Legacy signed channel manifests retain their expiration checks.
 
 Candidate signing also requires authoritative authorization evidence before the
-signing step starts. The receipt binds the independent environment review to the
+signing step starts. The receipt binds the environment review to the
 workflow run, protected job, and unsigned candidate fingerprint. Same-run retry
 reuse requires the immutable first-attempt receipt and unchanged candidate; a new
 manual dispatch requires a new approval. Missing or ambiguous evidence stops
