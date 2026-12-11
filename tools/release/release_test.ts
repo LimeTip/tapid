@@ -319,9 +319,9 @@ test("PR published-binary smoke is exact-head, read-only and separate from relea
   assert(job, "missing unprivileged PR published-binary job");
   assertMatch(ci, /\n  pull_request:\n/);
   assert(!ci.includes("pull_request_target:"));
-  assert(job.includes("if: github.event_name == 'pull_request'"));
+  assert(job.includes("if: github.event_name == 'pull_request' && needs.changes.outputs.consumer == 'true'"));
   assert(job.includes("contents: read"));
-  assert(job.includes("os: [ubuntu-latest, macos-latest, windows-latest]"));
+  assert(job.includes("os: ${{ fromJSON(needs.changes.outputs.consumer_os) }}"));
   assert(job.includes("ref: ${{ github.event.pull_request.head.sha }}"));
   assert(job.includes("persist-credentials: false"));
   assert(job.includes("EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}"));
@@ -689,7 +689,7 @@ test("CI verifies the declared Rust 1.88 minimum on the locked production worksp
   assert(job.includes("cargo check --workspace --all-targets --all-features --locked"));
   assert(!job.includes("continue-on-error: true"));
   const stable = workflow.slice(workflow.indexOf("  test:"), workflow.indexOf("  windows-installer-contract:"));
-  assert(stable.includes("os: [ubuntu-latest, macos-latest, windows-latest]"));
+  assert(stable.includes("os: ${{ fromJSON(needs.changes.outputs.native_os) }}"));
   assert(stable.includes("cargo test --workspace --all-features --locked -- --show-output"));
 });
 
