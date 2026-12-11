@@ -96,9 +96,15 @@ fn store() -> Value {
 }
 
 fn network() -> Value {
+    // Match the names as set: Windows looks variables up case-insensitively, so probing each
+    // spelling with var_os would report one variable under every spelling.
+    let set = std::env::vars_os()
+        .filter(|(_, value)| !value.is_empty())
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect::<Vec<_>>();
     let proxy_variables = PROXY_VARIABLES
         .iter()
-        .filter(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+        .filter(|name| set.iter().any(|set_name| set_name == *name))
         .collect::<Vec<_>>();
     json!({
         "proxy_variables": proxy_variables,
