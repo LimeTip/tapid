@@ -77,7 +77,7 @@ export async function collectAuthorization(context: RunContext, input: UnsignedC
 
 const stages = ['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke', 'publish'] as const;
 const platformJobs = [
-  ...['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15-intel', 'macos-14', 'windows-latest', 'windows-11-vs2026-arm'].map(runner => `verify / Install and execute (${runner})`),
+  ...['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15-intel', 'macos-15', 'windows-latest', 'windows-11-vs2026-arm'].map(runner => `verify / Install and execute (${runner})`),
   'smoke / Unix installer (ubuntu-latest)', 'smoke / Unix installer (macos-latest)', 'smoke / Windows installer',
 ];
 type JobRecord = { id: number; run_id: number; run_attempt?: number; head_sha: string; name: string; conclusion: string | null };
