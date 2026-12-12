@@ -25,6 +25,7 @@ fn command(project: &TempProject, home: &TempHome, args: &[&str]) -> Command {
         .env("XDG_CACHE_HOME", home.path())
         .env("LOCALAPPDATA", home.path())
         .env_remove("TAPID_NPM_TOKEN")
+        .env_remove("TAPID_EXIT_CODES")
         .env_remove("TAPID_TEST_LOCKFILE_RENAME_FAILURE")
         .current_dir(project.path())
         .args(args);
@@ -669,6 +670,11 @@ fn json_init_unavailable_targets_leave_files_unchanged() {
 fn json_init_reports_manifest_write_failure() {
     use std::os::unix::fs::PermissionsExt;
     let project = TempProject::new("json-init-readonly").unwrap();
+    if !tapid_test_support::read_only_directories_refuse_writes(project.path()).unwrap() {
+        // Root and CAP_DAC_OVERRIDE bypass permission bits, so this fixture cannot fail here.
+        eprintln!("skipped: permission bits are not enforced for this process");
+        return;
+    }
     let permissions = fs::metadata(project.path()).unwrap().permissions();
     fs::set_permissions(project.path(), fs::Permissions::from_mode(0o555)).unwrap();
     let home = TempHome::new("json-init-readonly").unwrap();
@@ -1483,4 +1489,44 @@ fn terminal_candidate_exclusions_are_structured_in_json() {
             );
         }
     }
+}
+
+/// ADR 0012: the class mode is opt-in, changes only the status, and rejects unknown values.
+#[test]
+fn exit_code_classes_are_opt_in_and_leave_the_envelope_unchanged() {
+    let project = TempProject::new("json-exit-classes").unwrap();
+    let home = TempHome::new("json-exit-classes").unwrap();
+    // A missing lock is an input problem: retry after correction.
+    let default = command(&project, &home, &["--json", "lock", "verify"])
+        .output()
+        .unwrap();
+    let classes = command(&project, &home, &["--json", "lock", "verify"])
+        .env("TAPID_EXIT_CODES", "classes")
+        .output()
+        .unwrap();
+    assert_eq!(default.status.code(), Some(1));
+    assert_eq!(classes.status.code(), Some(3));
+    assert_eq!(default.stdout, classes.stdout);
+    let result: serde_json::Value = serde_json::from_slice(&classes.stdout).unwrap();
+    assert_eq!(result["retry"], "after_correction");
+
+    let explicit_default = command(&project, &home, &["--json", "lock", "verify"])
+        .env("TAPID_EXIT_CODES", "default")
+        .output()
+        .unwrap();
+    assert_eq!(explicit_default.status.code(), Some(1));
+
+    for args in [&["--json", "lock", "verify"][..], &["lock", "verify"][..]] {
+        let invalid = command(&project, &home, args)
+            .env("TAPID_EXIT_CODES", "clases")
+            .output()
+            .unwrap();
+        assert_eq!(invalid.status.code(), Some(2));
+    }
+
+    let success = command(&project, &home, &["--json", "--version"])
+        .env("TAPID_EXIT_CODES", "classes")
+        .output()
+        .unwrap();
+    assert_eq!(success.status.code(), Some(0));
 }

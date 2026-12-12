@@ -48,6 +48,11 @@ Schema 7 preserves alias names separately from actual package identities. `rootB
 
 CLI frozen installation can hydrate missing trees using recorded artifact URLs and registry-declared integrity provenance. It verifies archive integrity and the pinned tree digest without changing the graph or serialized lock. Offline requires existing verified trees. Locks lacking these archive fields can still replay warm content under the documented schema rules, but cannot hydrate cold content.
 
+Locks containing a logical JSR source are a deliberate exception: all locked
+trees, including npm dependencies, must be locally verified before frozen
+hydration begins. Missing or corrupt content fails without artifact retrieval.
+See [ADR 0014](../../docs/adr/0014-local-only-jsr-replay.md).
+
 Schema 9 adds ordered `derivedHooks` records with exact recipe keys, verified output tree digests, and store-local HMAC attestations. Source archive integrity and `treeDigest` retain their original meanings. Replay validates every recipe and output before selecting the final installed tree. Older schemas cannot contain derived-hook records. See [dependency lifecycle scripts](../../docs/dependency-lifecycle.md).
 
 `ImportedNpmLockfile` provides the separate schema 8 offline npm v3 import contract. It preserves validated npm placements, root and member-level links to declared workspace members, separate member registry entry points with local or hoisted placements, member manifest digests, and constraints. It records tree digests only after artifact verification, with each receipt bound to the imported tarball URL and integrity value. Ordinary `Lockfile` uses schema 7, or schema 9 with approved lifecycle outputs. Imported graph parsing uses existing semver/alias requirement validation without invoking resolution. `graph()` returns a shared `Arc<ImportedNpmGraph>` cached after validation; the cache is never serialized, and deserialized data is validated before caching. See [migration and rollback](../../docs/npm-lockfile-import.md) and [ADR 0008](../../docs/adr/0008-offline-npm-lock-import.md).
@@ -59,6 +64,50 @@ keeps them distinct from registry and workspace sources. The historical JSON
 `registry` field stores the complete source identity for copied entries, without
 `registryIntegrityDeclared`. Archive SHA-512 and tree digests remain mandatory.
 Older schemas reject copied entries. See [copied dependency behavior](../../docs/compatibility.md#copied-file-tarballs-and-pinned-git-dependencies).
+
+`Lockfile::graph()` revalidates the native model through the owning reader and
+indexes exact source-qualified nodes, named dependency edges and recorded roots.
+It retains same-name roots, aliases, workspace identities, and all recorded
+platform/peer contexts without host filtering. Rootless legacy inputs have no
+recorded roots; callers must disclose that missing coverage rather than infer
+registry identities. Imported npm graphs continue to use
+`ImportedNpmLockfile::graph()`, preserving placements and multi-platform
+constraints rather than coercing them into native keys.
+
+`LockedGraph::paths_to()` shares the cycle-safe explanation traversal used by
+`tapid why`, with limits of 50 paths, 128 levels and 10,000 visits and an explicit
+truncation flag. Native peer edges retain all same-origin contextual candidates
+for explanation; they do not prove an exact security-evidence subject. Consumers
+must establish applicability separately. Graph inspection does not load store
+content, recover transactions, resolve versions, or mutate the lock.
+
+`ImportedNpmGraph::paths_to()` uses the same bounded traversal over npm placement
+keys. Callers supply registry or workspace entry points; local workspace links,
+registry dependencies and recorded peer placements remain traversable, including
+optional and platform-specific branches without host selection. A workspace root
+uses its root-relative source path, not the physical link path. Registry entry
+point section kinds remain generic `dependency`; recorded package peer edges
+are labeled `peer`.
+
+Both graph types provide `paths_to_key()` for explaining one exact native key or
+imported placement. Other same-name occurrences do not consume its displayed
+path budget. Paths retain incoming alias names; imported identity, peer targets
+and platform alternatives remain in the original graph rather than being
+coerced into a native identity. Path truncation describes explanation display,
+not security-check coverage or proof of applicability.
+
+`LockedGraph::reachable()` projects native recorded roots without the explanation
+path budget. It retains each exact key and all incoming names, excludes orphan
+records, stops cycles, and includes all candidate peer branches without host
+filtering. Missing roots and peer names with zero or multiple candidates are
+explicit. A unique candidate is still a recorded explanation candidate, not proof
+of provider applicability. This inventory does not establish security coverage.
+
+`ImportedNpmGraph::reachable()` reuses the imported explanation edge projection
+without its display limits. It includes recorded root and workspace entry points,
+local workspace links, aliases and exact peer placements without host filtering.
+The owning reader already rejects unreachable selected entries. Its keys remain imported placements or
+workspace source paths; they are not native package keys.
 
 ## Persisted graph observations
 

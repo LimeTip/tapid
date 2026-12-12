@@ -16,6 +16,8 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `outdated` | Sorted direct dependency entries, with partial metadata outcomes |
 | `explain` | Exact package evidence under `data`; registry metadata or a local snapshot, with optional artifact byte verification |
 | `status` | Read-only local project preflight; blockers and pending recovery retain `data` and exit 1 |
+| `capabilities` | Read-only machine report: platform, store location, network trust, and containment prerequisites; always exit 0 |
+| `audit` | Read-only locked-graph security check; with `--advisory-db`, typed OSV findings labelled unauthenticated; without a source, exit 3 and never a clean assessment |
 | `why` | Dependency explanation paths under `data.paths`; a confirmed empty match returns `data.not_found: true` and exit 1, while a bounded empty search is partial and exits 0 |
 | `cache`, `cache info`, `cache clean`, `clean` | Package cache inspection, preview, or cleanup result |
 | `init` | Creates `package.json` with committed change state; handled failures return a typed error |
@@ -55,6 +57,43 @@ Successful `update` results include `data.graph_changes`, an array of changed pa
 `explain` successful `data` contains `package`, `version`, `registry`, `source`, `metadata_fetched_at`, `metadata_read_at`, `source_timestamp`, `source_timestamp_status`, `published_at`, `freshness`, `artifact`, `registry_integrity`, `byte_integrity`, `registry_signatures`, `provenance`, `publisher_identity`, `vulnerabilities`, `malware_analysis`, `human_review`, and `limitations`; shortened display values are listed in the envelope's `truncated_fields`. The nested fields are `registry_integrity.status/value`, `byte_integrity.status/actual/scope/checked_at`, `registry_signatures.status/count`, `provenance.status/reference/fetched`, `publisher_identity.status`, `vulnerabilities.status/reason`, `malware_analysis.status`, and `human_review.status`. Reported claims are not treated as verified evidence, and freshness is `unknown`. The serializer does not emit `data.not_found`: an operational error, including unavailable or invalid requested metadata, uses the standard `failure` envelope with `data: null`, a typed `errors` entry, and exit status 1. With `--artifact-file`, a byte mismatch is a failure result with populated evidence data and `INTEGRITY_MISMATCH`; a match remains `success`. `--registry-metadata` records a local snapshot source rather than contacting the registry.
 
 `why` data contains `package`, deterministic `paths`, `truncated`, `not_found`, and `graph_warnings`. Each path contains `steps` with package identity, incoming dependency name and kind, and source kind (`registry`, `workspace`, or `copied`). A confirmed missing match is an unchanged successful operation envelope with `data.not_found: true`, but the command exits 1 to preserve its CLI no-match contract. If traversal reaches a safety bound before finding a path, the envelope outcome is `partial`, `data.truncated` is true, `data.not_found` is false, and the command exits 0. Operational errors use the standard `failure` envelope and typed `errors` entry.
+
+## Exit-code classes
+
+Exit statuses default to 0 for success, 2 for invalid arguments, and 1 for other failures, with the command-specific cases described in this document. Set `TAPID_EXIT_CODES=classes` to receive a status derived from the envelope instead ([ADR 0015](adr/0015-opt-in-exit-code-classes.md)). The envelope itself is identical in both modes.
+
+| Status | Meaning in class mode |
+| --- | --- |
+| 0 | Success |
+| 1 | Failure without a more specific class, including `status` blockers |
+| 2 | `ARGUMENT_INVALID` or `JSON_UNSUPPORTED_COMMAND` |
+| 3 | `retry: after_correction` |
+| 4 | `retry: after_contention` |
+| 5 | `retry: recover_first` |
+| 6 | `retry: do_not_repeat` |
+| 8 | `outcome: success` with a negative answer, such as `why` confirming absence |
+
+Class mode affects only JSON results. Human output, `tapid run` (which forwards the child status), `tapid audit` (whose 0, 1, 2 and 3 statuses are already its contract), and cancellation (130) are unchanged. `TAPID_EXIT_CODES=default` selects the default mode explicitly. Any other value exits 2 before the command runs. Statuses 7 and 9 to 63 are reserved; treat an unknown status as an unclassified failure and read the envelope.
+
+## Machine capabilities
+
+`tapid --json capabilities` describes the machine, not a project. It reads no project files, writes nothing, contacts no network, and launches no process. `project` is null and the change state is `unchanged`. It exits 0 even when containment is unavailable, because the report itself succeeded.
+
+| Data field | Meaning |
+| --- | --- |
+| `tapid.version` | Executable package version |
+| `platform` | `os`, `arch`, `libc` (`glibc`, `musl`, or null), and `target` in the dependency preview's `os/arch/libc` form |
+| `process` | `effective_root` (null where unknown), `stdin_terminal`, `stdout_terminal` |
+| `store` | `status` of `resolved` or `unresolved`; bounded display `path`, `path_truncated`, `exists`, and `remediation` when unresolved. The directory is never created |
+| `network` | `proxy_variables`: names of set proxy variables, never their values; `registry_http_uses_proxy_variables`; `tls_trust` of `bundled_public_roots`; `custom_ca_certificates` of `unsupported` |
+| `containment` | `basis: "read_only_prerequisite_probe"`, `enforcement_established: false`, `backend`, `levels`, and `facts` |
+| `dependency_lifecycle_scripts` | `requires: "managed-tree"`, `default: "denied"`, plus the same `status`, `reason`, and `remediation` fields as a level |
+
+Each `containment.levels` entry has `level` (`restricted` or `managed-tree`), `status`, `reason`, and `remediation`. `prerequisites_present` means every prerequisite the probe can observe is present; `tapid run` repeats its checks before launch and can still refuse. `unavailable` means execution at that level refuses before spawn, with a stable `reason` code and one remediation sentence. `unchecked` means the platform has no read-only probe for that level; it is not a support claim. Linux has a detailed probe. macOS reports ManagedTree as `ASSURANCE_LEVEL_UNSUPPORTED` and leaves Restricted unchecked. Windows leaves both unchecked.
+
+Reason codes: `PLATFORM_UNSUPPORTED`, `ASSURANCE_LEVEL_UNSUPPORTED`, `LANDLOCK_UNAVAILABLE`, `LANDLOCK_ABI_TOO_OLD`, `SECCOMP_UNAVAILABLE`, `SET_ID_CREDENTIALS`, `NAMESPACE_TOOL_MISSING`, `USER_NAMESPACES_UNAVAILABLE`, `CGROUP_V2_UNAVAILABLE`, `CGROUP_DELEGATION_UNAVAILABLE`, `RESOURCE_LIMITS_UNSUPPORTED`, `REQUIRED_LIMITS_MISSING`, and `CONTAINMENT_UNAVAILABLE` for an unclassified refusal. New codes may be added within schema version 1; treat an unknown code as unavailable.
+
+`containment.facts` is an object of observed values, such as `landlock_abi`, `seccomp_filter`, `effective_root`, `cgroup_v2`, `cgroup_delegated`, and `max_user_namespaces`. Facts are diagnostic, platform-specific, and may be null when unreadable. Base decisions on `levels`, not facts.
 
 ## Package cache results
 
@@ -265,6 +304,80 @@ Operational codes are `INVALID_REQUEST`, `PROJECT_UNAVAILABLE`, `PROJECT_CHANGED
 
 Within schema version 1, existing field types, code meanings, transaction states, and exit semantics remain stable. Additive fields, new error or warning codes, and new command coverage are compatible. Consumers must ignore unknown fields and handle unknown codes conservatively. Removing or renaming fields or changing their meaning requires a new schema version. Schema versioning is independent of Tapid's package version.
 
+## Audit result files
+
+`tapid audit --result-file PATH` delivers the same schema-version-1 `audit`
+envelope as `audit --json`, including operational failures, and preserves human
+terminal output. These two options conflict. Use a fresh filename in an existing
+caller-controlled directory outside the canonical project root. The shared result
+writer exclusively creates the file, rejects existing destinations and final
+symlinks, uses mode `0600` on Unix, and inherits the directory ACL on Windows.
+It holds the same non-inheritable handle, writes one newline-terminated JSON object
+and synchronizes the file. This deliberately writes only the requested result
+outside the audited project; it does not authorize project or package-store writes.
+
+Successful graph inspection records `data.threshold`: `any` (default), `low`,
+`moderate`, `high` or `critical`, selected by `audit --threshold LEVEL`. This is
+an inclusive advisory severity floor; malware and unknown severity always meet
+it. Threshold selection never changes incomplete coverage into success. Audit
+exits 0 below threshold with complete coverage, 1 for complete coverage with
+qualifying findings, 2 for invalid invocation and 3 for incomplete coverage or
+operational failure. Live retrieval requires the explicit provider, trust, consent,
+replay-state and credential-mode inputs documented in the CLI README.
+
+With `--advisory-db`, `data.provider` is `osv_snapshot` and `data.authenticated`
+is `false`. `data.advisory_source` records the snapshot `digest`, `records`,
+`newest_modified` (Unix seconds) and `stale`; `data.checked_at` is the audit time
+and `data.live_requests` is 0. `data.coverage` adds `checked_packages`,
+`unsupported` (packages from other origins or sources, reason
+`origin_not_covered`) and `limitations` (advisories that could not be evaluated).
+Each `data.findings` entry has `key`, `source: "osv_snapshot"`, `subject.package`
+(`registry`, `name`, `version`), `subject.requestedNames`, the classified `report`
+(`id`, `revision`, `classification`, `state`, `summary`, `severity`, `fixes`),
+and dependency `paths`. Lists are bounded at 100 entries and recorded in
+`truncated_fields`. Invalid snapshots fail with `AUDIT_ADVISORY_DB_INVALID`.
+With `--advisory-online`, `data.provider` is `osv_online`,
+`data.advisory_source.kind` is `osv_api`, `data.live_requests` is null and the
+digest covers the fetched records. Service failures return
+`AUDIT_ADVISORY_UNAVAILABLE` or `AUDIT_ADVISORY_RESPONSE_INVALID` with exit 3.
+
+Read after Tapid exits, validate `schema_version` and `operation`, and reject empty,
+partial, missing or malformed records. Delivery errors exit 3 and are reported on
+stderr; failed writes attempt to truncate the destination. An invalid destination
+or argument-parsing failure cannot deliver a result. Other caller-authority
+processes and OS termination remain outside this channel's guarantees.
+
+Audit's native and imported graph inventories distinguish `recorded_subjects` from
+`reachable_subjects`. `graph_coverage.roots_recorded` identifies whether persisted
+entry points exist; `graph_coverage.unresolved_peers` counts reachable peer names
+with zero or multiple recorded candidates. These fields do not establish checked
+security coverage. Imported peers target exact validated placements and report
+zero unresolved candidates; audit remains `not_checked` with exit 3 without a provider.
+`graph_coverage.requestable_occurrences` counts incoming-name occurrences
+that can be represented as exact v2 advisory/reported-malware requests, while
+`excluded_occurrences` counts those lacking exact source, peer or platform
+applicability. Multiple aliases for one reachable identity count separately.
+These counts do not imply provider coverage, consent or completed checks.
+Imported workspace sources and platform alternatives that cannot be represented
+exactly are excluded rather than flattened to registry packages or host-filtered.
+
+The internal signed-provider application seam retains exact graph keys with v2
+`evidence` results and per-occurrence `failures` (stable code and precise local
+verification reason), plus `not_checked` counts. Evidence includes the signed
+request, issuer, source revision, report revision, classification, fix versions,
+check time, expiry and explicit status. Incomplete evidence takes exit 3 precedence
+over known findings; complete findings at the threshold exit 1 and complete results
+below it exit 0. Without explicit provider inputs the CLI remains unchecked and exits 3.
+JSON displays at most 100 evidence records, findings and failures each; scalar
+text uses the existing sanitization and 4096-byte bound. Display truncation sets
+`truncated_fields`, incomplete coverage and exit 3. Provider evidence does not
+establish whether transport was live (`live_requests: null` in that case).
+
+Native and imported evidence also includes bounded exact-instance dependency `paths` from the
+shared lock graph traversal and `paths_truncated`. Path display limitations never
+remove an occurrence from security collection; truncated path output makes the
+delivered JSON result partial.
+
 ## Run child output and receipts
 
 `tapid run SCRIPT --result-file PATH` writes a separate, newline-terminated JSON result while preserving child stdout, stderr, and exit codes. It suppresses the usual stderr receipt and conflicts with `--receipt-json`. Global `--json` still rejects `run` before launch to preserve the package-result stdout guarantee. Legacy `--receipt-json` appends a receipt to arbitrary child stderr and cannot be used as a trusted result channel.
@@ -280,13 +393,13 @@ The run envelope is separate from the package-operation envelope:
 | `schema_version` | Integer `1` |
 | `operation` | `run` |
 | `outcome` | `prelaunch_failure`, `execution_failure`, or `completed` |
-| `error` | null on completion, otherwise an object with stable `code` and nullable checked `completion` evidence |
+| `error` | null on completion, otherwise an object with stable `code`, nullable `reason` and `remediation`, and nullable checked `completion` evidence |
 | `policy_inputs` | Selected policy and its provenance once available, otherwise null |
 | `receipt` | Existing schema-version-1 checked enforcement and completion receipt, or null when no receipt was accepted |
 
 Supported graceful cancellation (currently the experimental Windows backend’s console Ctrl+C) can finish checked cleanup and publish a `Cancelled` result, with exit 130. A checked timeout publishes `TimedOut`, with exit 1. Forced termination, supervisor death, signals without a supported cancellation handler (including Unix SIGINT), or interruption during publication can prevent delivery entirely. A result is not promised for every interruption; absence of a complete record establishes neither cleanup nor successful execution. Publication uses the held file, not atomic rename.
 
-`completed` includes nonzero child exits and limit or cancellation terminations. Inspect `receipt.termination` and the CLI exit status. `execution_failure` means the runner returned an error without an accepted receipt. `error.completion`, when present, preserves the runner's checked cleanup evidence after process creation. Its absence does not establish whether a child started or whether descendants stopped. Policy selection alone never establishes enforcement. Before launch, codes are `PROJECT_UNAVAILABLE`, `WORKSPACE_INVALID`, `MANIFEST_INVALID`, `SCRIPT_MISSING`, `CONFIG_UNAVAILABLE`, `CONFIG_INVALID`, `PROFILE_MISSING`, `PERMISSIONS_INVALID`, `REGISTRY_CONFIGURATION_INVALID`, `ENVIRONMENT_INVALID`, and `PREPARATION_FAILED`. Runner failures reuse the receipt diagnostic categories, including `unsupported-containment`, `policy-violation`, `spawn`, and `internal`. Treat unknown codes conservatively.
+`completed` includes nonzero child exits and limit or cancellation terminations. Inspect `receipt.termination` and the CLI exit status. `execution_failure` means the runner returned an error without an accepted receipt. `error.completion`, when present, preserves the runner's checked cleanup evidence after process creation. Its absence does not establish whether a child started or whether descendants stopped. Policy selection alone never establishes enforcement. Before launch, codes are `PROJECT_UNAVAILABLE`, `WORKSPACE_INVALID`, `MANIFEST_INVALID`, `SCRIPT_MISSING`, `CONFIG_UNAVAILABLE`, `CONFIG_INVALID`, `PROFILE_MISSING`, `PERMISSIONS_INVALID`, `REGISTRY_CONFIGURATION_INVALID`, `ENVIRONMENT_INVALID`, and `PREPARATION_FAILED`. Runner failures reuse the receipt diagnostic categories, including `unsupported-containment`, `policy-violation`, `spawn`, and `internal`. Treat unknown codes conservatively. For `unsupported-containment`, `error.reason` is one of the [machine capabilities](#machine-capabilities) reason codes and `error.remediation` is one next step; both are null for every other code. `CONTAINMENT_UNAVAILABLE` marks a failure without a more specific classification. Every other reason comes from a check made before process creation, so no child was started. `CONTAINMENT_UNAVAILABLE` can also follow process creation, for example when supervision fails; as for other runner failures, use `error.completion` and do not assume the script did not run. A reason never relaxes the refusal, and no receipt was issued. Human stderr prints the same `reason:` and `next step:` lines.
 
 The nested receipt retains requested, declared, observed, and enforced dimension maps, per-dimension evidence and limitations, effective filesystem grants, configured limits, termination, and completion evidence. Unsupported containment remains a failure. The result channel adds no descendant ownership, detached-descendant cleanup, or resource enforcement guarantees beyond the checked backend evidence.
 
@@ -481,9 +594,9 @@ mode and invalid arguments exit 2. Stable operation error codes are
 
 ## Historical candidate exclusions
 
-Successful dependency operations that resolve registry metadata, including resolved
-dry runs, include nonempty `data.candidate_exclusions`. Ordinary human success
-output stays quiet. Replay and lock-only previews have no newly observed exclusions
+Successful dependency operations that resolve registry metadata, including structured
+dependency edits and resolved dry runs, include nonempty `data.candidate_exclusions`.
+Ordinary human success output stays quiet. Replay and lock-only previews have no newly observed exclusions
 and omit this field. Terminal missing-candidate, conflicting-requirement, and
 all-excluded metadata errors include `errors[].context.candidate_exclusions` for
 only the affected exact registry origin and package. Human errors summarize the
@@ -613,6 +726,73 @@ has `outcome: "failure"`, `data: null`, incomplete coverage, and a hook with
 `authorization: "exact_policy"`, `disposition: "blocked"`, and
 `reason: "authenticated_output_missing_or_mismatched"`. Earlier observations stay
 in the report, while `changes.state` describes preservation or rollback.
+
+## Structured dependency edits
+
+`tapid --json edit-dependencies --file edits.json` accepts one regular UTF-8 JSON
+file, limited to 1,048,576 bytes and 1–256 edits. Version 1 has exactly `version`
+and `edits` fields. Duplicate keys, unknown fields, unsupported versions,
+operations and sections, and malformed edit shapes fail before project recovery.
+Project and workspace selection use `--project-dir` and `--workspace`; they are
+not request fields. Existing store, fixture and integrity-compatibility options
+apply. This command does not accept offline, frozen or dry-run modes.
+
+```json
+{"version":1,"edits":[
+  {"op":"add","section":"dependencies","spec":"react@^19"},
+  {"op":"add","section":"devDependencies","spec":"typescript@^5"},
+  {"op":"remove","section":"dependencies","name":"old"},
+  {"op":"move","name":"tool","from":"dependencies","to":"devDependencies"}
+]}
+```
+
+Sections are `dependencies`, `devDependencies`, `optionalDependencies` and
+`peerDependencies`. Add inserts or updates only its section, using ordinary
+add's supported package-spec grammar. Remove requires an existing exact
+section/name declaration. Move preserves the exact requirement and alias key,
+requires an existing source and empty destination, and cannot use the same
+section twice. Edits describe a combined desired state, not an ordered script.
+Repeated normalized targets, overlapping move endpoints and add/remove
+relocations across sections are rejected. Independent additions of one name in
+different sections are allowed. One selected manifest is edited; the containing
+workspace graph is installed once. Unsupported copied member dependencies and
+workspace protocols retain their existing restrictions.
+
+For a decoded request, `data.edits` contains every edit in original order, with
+its request fields, zero-based `index`, and `disposition`. `committed` means the
+batch's desired declarations reached durable commit, including requests that
+retain an existing value. `not_committed` covers rejected and rolled-back
+batches; `unknown` means recovery is required. Global `changes.state` and `retry`
+remain authoritative, including a failure after commit. Validation errors carry
+`errors[].context.edit_indices` when the offending edit is known; conflicts
+identify both indices. A decoding failure has no accepted edit records.
+
+`data.graph` compares the actual before/after installation locks without another
+resolution. Its `changes` array contains `kind: "package"` and `kind: "workspace"`
+records with an exact lock `identity` and `action` (`added`, `removed`, or
+`changed`), plus `kind: "root"` records with `name`, `before` and `after` binding
+identities. Package identities preserve source, version, peer and platform
+contexts. Retained records with changed dependency targets or integrity evidence
+are `changed`; version/context changes remove and add distinct records.
+Unchanged records are omitted. Root records expose promotion of an existing
+transitive package even when no package record changes.
+
+At most 256 graph records are emitted, in deterministic package, workspace, then
+root order. `omitted` counts additional records and `complete` is false if any
+record is omitted or any graph scalar is truncated. If no lock comparison is
+available (including installation failure), `complete` is false, `changes` is
+empty and `omitted` is null, rather than claiming an empty graph delta. Existing
+4096-byte scalar sanitization and `truncated_fields` pointers apply to request
+and graph presentation. Every edit record is retained even when a scalar is
+shortened; displayed identities are not lossless mutation handles.
+
+Complete validation precedes write-capable recovery. Before durable commit,
+handled failure rolls back through the existing project/store transaction;
+unsettled rollback requires recovery. After commit, recovery finishes the new
+state and cleanup/reporting failure does not undo it. This is recoverability,
+not simultaneous visibility to unrelated readers or rollback of external script
+effects. Existing verified objects are preserved; newly published objects follow
+the existing journal's rollback/settlement behavior.
 
 ## Contention and lost responses
 
