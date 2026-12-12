@@ -145,6 +145,8 @@ export async function planPublication(metadata: CargoMetadata, isInRegistry: Reg
   const missing: Package[] = [];
   const drift: PublicationPlan["drift"] = [];
   const blockers: string[] = [];
+  // Private members never reach crates.io, so only crates.io candidates can need a first manual publish.
+  const cratesIoCandidates = new Set(metadata.packages.filter(publishableToCratesIo).map((pkg) => pkg.name));
   for (const pkg of candidates) {
     try {
       const response = await isInRegistry(pkg);
@@ -152,7 +154,7 @@ export async function planPublication(metadata: CargoMetadata, isInRegistry: Reg
       if (state.published) published.add(`${pkg.name}@${pkg.version}`);
       else {
         missing.push(pkg);
-        if (state.crateExists === false) {
+        if (state.crateExists === false && cratesIoCandidates.has(pkg.name)) {
           blockers.push(`${pkg.name}@${pkg.version}: crate does not exist on crates.io; Trusted Publishing cannot create crates. Before releasing, publish ${pkg.name} once manually (a 0.0.0 placeholder keeps the approved publication order) and add a Trusted Publisher for LimeTip/tapid, workflow crates-publication.yml, environment crates-io-release`);
         }
         if (state.latestVersion && state.latestVersion !== pkg.version) {

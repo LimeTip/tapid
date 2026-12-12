@@ -487,3 +487,20 @@ test("publication planning blocks a new crate that Trusted Publishing cannot cre
   assertMatch(result.blockers[0], /^tapid-new@0\.0\.1: crate does not exist on crates\.io; Trusted Publishing cannot create crates/);
   assertMatch(result.blockers[0], /publish tapid-new once manually .* add a Trusted Publisher for LimeTip\/tapid, workflow crates-publication\.yml, environment crates-io-release/);
 });
+
+test("publication planning ignores a missing private workspace member but still blocks a missing public crate", async () => {
+  const input: CargoMetadata = {
+    packages: [
+      { name: "tapid", version: "1.0.0", dependencies: [] },
+      { name: "tapid-private", version: "1.0.0", dependencies: [], publish: [] },
+    ],
+  };
+  const privateOnly = await planPublication(input, async () => ({ published: false, crateExists: false }));
+  assertEquals(privateOnly.blockers.length, 1);
+  assertMatch(privateOnly.blockers[0], /^tapid@1\.0\.0: crate does not exist/);
+  const publicExists = await planPublication(input, async (pkg) => pkg.name === "tapid"
+    ? { published: false, latestVersion: "0.9.0" }
+    : { published: false, crateExists: false });
+  assertEquals(publicExists.blockers, []);
+  assertEquals(publicExists.packages, [{ name: "tapid", version: "1.0.0" }]);
+});
