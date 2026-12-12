@@ -776,7 +776,7 @@ mod ci_tests {
     fn only_frozen_prepared_replay_requires_local_jsr_trees() {
         let project = tapid_test_support::TempProject::new("jsr-online-prepare").unwrap();
         let manifest = PackageManifest::parse(
-            r#"{"name":"app","version":"1.0.0","dependencies":{"@std/path":"jsr:1.0.0"}}"#,
+            r#"{"name":"app","version":"1.0.0","dependencies":{"jsr:@std/path":"1.0.0"}}"#,
         )
         .unwrap();
         let store = Store::new(project.path().join("store"));
@@ -815,9 +815,12 @@ mod ci_tests {
             .to_string()
         };
         assert!(prepare(true).contains("JSR locked replay requires every selected tree"));
+        // Online replay skips the local-only preflight and reaches pinned acquisition,
+        // which fails here only because the fixture is absent.
         let online = prepare(false);
         assert!(
-            !online.contains("JSR locked replay requires every selected tree"),
+            !online.contains("JSR locked replay requires every selected tree")
+                && online.contains("tree unavailable"),
             "ordinary online replay must reacquire pinned archives: {online}"
         );
     }

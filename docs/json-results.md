@@ -16,7 +16,7 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `outdated` | Sorted direct dependency entries, with partial metadata outcomes |
 | `explain` | Exact package evidence under `data`; registry metadata or a local snapshot, with optional artifact byte verification |
 | `status` | Read-only local project preflight; blockers and pending recovery retain `data` and exit 1 |
-| `audit` | Read-only persisted graph validation; provider unavailable and exit 3, never a clean assessment |
+| `audit` | Read-only locked-graph security check; with `--advisory-db`, typed OSV findings labelled unauthenticated; without a source, exit 3 and never a clean assessment |
 | `why` | Dependency explanation paths under `data.paths`; a confirmed empty match returns `data.not_found: true` and exit 1, while a bounded empty search is partial and exits 0 |
 | `cache`, `cache info`, `cache clean`, `clean` | Package cache inspection, preview, or cleanup result |
 | `init` | Creates `package.json` with committed change state; handled failures return a typed error |
@@ -286,6 +286,22 @@ exits 0 below threshold with complete coverage, 1 for complete coverage with
 qualifying findings, 2 for invalid invocation and 3 for incomplete coverage or
 operational failure. Live retrieval requires the explicit provider, trust, consent,
 replay-state and credential-mode inputs documented in the CLI README.
+
+With `--advisory-db`, `data.provider` is `osv_snapshot` and `data.authenticated`
+is `false`. `data.advisory_source` records the snapshot `digest`, `records`,
+`newest_modified` (Unix seconds) and `stale`; `data.checked_at` is the audit time
+and `data.live_requests` is 0. `data.coverage` adds `checked_packages`,
+`unsupported` (packages from other origins or sources, reason
+`origin_not_covered`) and `limitations` (advisories that could not be evaluated).
+Each `data.findings` entry has `key`, `source: "osv_snapshot"`, `subject.package`
+(`registry`, `name`, `version`), `subject.requestedNames`, the classified `report`
+(`id`, `revision`, `classification`, `state`, `summary`, `severity`, `fixes`),
+and dependency `paths`. Lists are bounded at 100 entries and recorded in
+`truncated_fields`. Invalid snapshots fail with `AUDIT_ADVISORY_DB_INVALID`.
+With `--advisory-online`, `data.provider` is `osv_online`,
+`data.advisory_source.kind` is `osv_api`, `data.live_requests` is null and the
+digest covers the fetched records. Service failures return
+`AUDIT_ADVISORY_UNAVAILABLE` or `AUDIT_ADVISORY_RESPONSE_INVALID` with exit 3.
 
 Read after Tapid exits, validate `schema_version` and `operation`, and reject empty,
 partial, missing or malformed records. Delivery errors exit 3 and are reported on
