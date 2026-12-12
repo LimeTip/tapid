@@ -58,6 +58,23 @@ Successful `update` results include `data.graph_changes`, an array of changed pa
 
 `why` data contains `package`, deterministic `paths`, `truncated`, `not_found`, and `graph_warnings`. Each path contains `steps` with package identity, incoming dependency name and kind, and source kind (`registry`, `workspace`, or `copied`). A confirmed missing match is an unchanged successful operation envelope with `data.not_found: true`, but the command exits 1 to preserve its CLI no-match contract. If traversal reaches a safety bound before finding a path, the envelope outcome is `partial`, `data.truncated` is true, `data.not_found` is false, and the command exits 0. Operational errors use the standard `failure` envelope and typed `errors` entry.
 
+## Exit-code classes
+
+Exit statuses default to 0 for success, 2 for invalid arguments, and 1 for other failures, with the command-specific cases described in this document. Set `TAPID_EXIT_CODES=classes` to receive a status derived from the envelope instead ([ADR 0015](adr/0015-opt-in-exit-code-classes.md)). The envelope itself is identical in both modes.
+
+| Status | Meaning in class mode |
+| --- | --- |
+| 0 | Success |
+| 1 | Failure without a more specific class, including `status` blockers |
+| 2 | `ARGUMENT_INVALID` or `JSON_UNSUPPORTED_COMMAND` |
+| 3 | `retry: after_correction` |
+| 4 | `retry: after_contention` |
+| 5 | `retry: recover_first` |
+| 6 | `retry: do_not_repeat` |
+| 8 | `outcome: success` with a negative answer, such as `why` confirming absence |
+
+Class mode affects only JSON results. Human output, `tapid run` (which forwards the child status), `tapid audit` (whose 0, 1, 2 and 3 statuses are already its contract), and cancellation (130) are unchanged. `TAPID_EXIT_CODES=default` selects the default mode explicitly. Any other value exits 2 before the command runs. Statuses 7 and 9 to 63 are reserved; treat an unknown status as an unclassified failure and read the envelope.
+
 ## Machine capabilities
 
 `tapid --json capabilities` describes the machine, not a project. It reads no project files, writes nothing, contacts no network, and launches no process. `project` is null and the change state is `unchanged`. It exits 0 even when containment is unavailable, because the report itself succeeded.
