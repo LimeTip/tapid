@@ -67,12 +67,29 @@ pub(crate) fn audit_value(
                     result["data"]["coverage"]["advisory"].clone();
                 result["data"]["freshness"] = json!("per_evidence");
             }
+            if let Some(osv) = &report.osv {
+                osv_data(&mut result["data"], report, osv, status);
+            }
             result["data"]["failures"] =
                 json!(report.failures.iter().take(100).collect::<Vec<_>>());
             result["data"]["not_checked"] = json!(report.not_checked);
             let mut truncated = Vec::new();
             if report.failures.len() > 100 {
                 truncated.push("/data/failures".to_owned());
+            }
+            if let Some(osv) = &report.osv {
+                if osv.findings.len() > 100 {
+                    truncated.push("/data/findings".to_owned());
+                }
+                if osv.findings.iter().any(|f| f.paths_truncated) {
+                    truncated.push("/data/findings/paths".to_owned());
+                }
+                if osv.unsupported.len() > 100 {
+                    truncated.push("/data/coverage/unsupported".to_owned());
+                }
+                if osv.limitations.len() > 100 {
+                    truncated.push("/data/coverage/limitations".to_owned());
+                }
             }
             if report.evidence.iter().any(|e| e.paths_truncated) {
                 truncated.push("/data/evidence/paths".to_owned());
@@ -111,4 +128,70 @@ pub(crate) fn audit_value(
         Err(code) => result["errors"] = json!([{ "code": code }]),
     }
     (result, status)
+}
+
+/// Unsigned OSV snapshot results (ADR 0014). Never labelled verified evidence.
+fn osv_data(
+    data: &mut serde_json::Value,
+    report: &AuditReport,
+    osv: &crate::application::audit::OsvAudit,
+    status: u8,
+) {
+    data["assessment"] = json!(match report.outcome {
+        tapid_policy::AuditOutcome::BelowThreshold if osv.findings.is_empty() =>
+            "no_known_findings",
+        tapid_policy::AuditOutcome::BelowThreshold => "below_threshold",
+        tapid_policy::AuditOutcome::Findings => "findings",
+        tapid_policy::AuditOutcome::Incomplete => "incomplete",
+    });
+    let source = if osv.online {
+        "osv_online"
+    } else {
+        "osv_snapshot"
+    };
+    data["provider"] = json!(source);
+    data["authenticated"] = json!(false);
+    // Online mode batches and fetches records; the exact count is not a contract.
+    data["live_requests"] = if osv.online { json!(null) } else { json!(0) };
+    data["checked_at"] = json!(osv.checked_at);
+    data["freshness"] = json!(if osv.stale {
+        "stale"
+    } else {
+        "within_snapshot"
+    });
+    data["advisory_source"] = json!({
+        "kind": if osv.online { "osv_api" } else { "osv" },
+        "digest": osv.digest,
+        "records": osv.records,
+        "newest_modified": osv.newest_modified,
+        "stale": osv.stale,
+    });
+    let complete = status != 3;
+    let checked = if complete { "checked" } else { "incomplete" };
+    data["coverage"] = json!({
+        "complete": complete,
+        "advisory": checked,
+        "reported_malware": checked,
+        "artifact": "not_checked",
+        "checked_packages": osv.checked,
+        "unsupported": osv.unsupported.iter().take(100).collect::<Vec<_>>(),
+        "limitations": osv.limitations.iter().take(100).collect::<Vec<_>>(),
+    });
+    data["findings"] = json!(
+        osv.findings
+            .iter()
+            .take(100)
+            .map(|f| json!({
+                "key": f.key,
+                "source": source,
+                "subject": {
+                    "package": { "registry": f.registry, "name": f.name, "version": f.version },
+                    "requestedNames": f.requested_names,
+                },
+                "report": f.report,
+                "paths": f.paths,
+                "paths_truncated": f.paths_truncated,
+            }))
+            .collect::<Vec<_>>()
+    );
 }

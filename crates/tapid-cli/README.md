@@ -33,7 +33,8 @@ Automation clients can use the compact [agent guide v1](../../docs/agent-guide.m
 tapid init [PATH]
 tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
-tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--json | --result-file <PATH>]
+tapid capabilities [--json]
+tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--advisory-db <DIR> [--max-advisory-age <DAYS>] | --advisory-online] [--json | --result-file <PATH>]
 tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--json]
 tapid manifest validate [PATH]
 tapid lock verify
@@ -440,7 +441,7 @@ Install derives executable shims from verified package `bin` metadata. Unix uses
 - Root-script execution is wired to fail-closed preflight. macOS 26 has an experimental Restricted backend using deprecated/private native Seatbelt APIs; Linux Restricted uses Landlock/seccomp and has targeted Ubuntu 24.04.5 x86_64 local-VM and hosted CI validation. Linux ManagedTree requires explicit cgroup delegation and private namespaces. macOS ManagedTree, Windows native containment, and the broader platform probe matrix remain unsupported or pending.
 - Full npm CLI/package-specifier compatibility is not implemented. Copied project-root file tarballs and HTTPS Git pins are supported; directory links, SSH Git, preparation hooks, nested/ancestor peer lookup, automatic peer placement, and complete optional-dependency semantics remain unsupported. Tapid supports the documented bounded npm-style workspace subset; see the [compatibility matrix](https://github.com/LimeTip/tapid/blob/main/docs/compatibility.md#compatibility-matrix). Range satisfaction is differential-tested against pinned node-semver 7.8.5 for the documented grammar in `crates/tapid-resolver/README.md`.
 - `add`, `remove`, `update`, `outdated`, and `prune` are implemented (see [Commands](#commands)); dependency script approval is available through exact checked-in lifecycle policies, while package publishing is outside this slice. Private-registry authentication is available as a development feature, not a production-support claim.
-- JSR installation remains fail-closed unless metadata provides both an HTTPS npm tarball URL and a valid SHA-512 SRI value. Live JSR integrity behavior is unsupported and unverified.
+- Public scoped JSR installation uses official compatibility metadata, mandatory SHA-512, and generated archive identity/revision validation. The bounded experimental flow has pinned live installation, Node export, and local-only replay evidence; see [JSR behavior and limits](../../docs/jsr.md).
 - CI runs workspace and nested integration tests on Ubuntu, macOS, and Windows. Dedicated consumer validation runs on Ubuntu and Windows. The published v0.0.8 installers were also exercised through public installation and binary-execution smoke tests on all three operating systems. A local run on one platform does not prove behavior on another.
 
 The macOS runner requires the binary's early private-launcher initializer. `sandbox-exec` launches that same executable under a parameter-bound profile. A fixed-size nonce/version READY/GO protocol, kqueue NOTE_EXEC, and CLOEXEC status EOF establish launch; target exit codes and stderr never do. Receipt `executable_resolution` reports exact Unix byte arrays for PATH and its ordered entries, `caller_path_inherited = false`, the distinct byte-verified private Node snapshot identity and validation timing, and cleanup observation. This reserves bare `node` and env-shebang resolution, not explicit paths to project executables.
@@ -461,6 +462,10 @@ Npm aliases are supported in manifest dependencies and package arguments such as
 Existing npm projects can use `tapid import-package-lock <path>` to preserve supported npm v3 selections without resolution. Import is offline; the first frozen install verifies pinned tarballs. See the [migration and rollback guide](../../docs/npm-lockfile-import.md). Tapid manages packages and lockfiles; Node.js, workerd, Wrangler, and deployment tools keep their existing roles.
 
 Windows contained runs with network access disabled require one administrator setup: `tapid sandbox install`. Later runs remain unattended as a standard user. Use `tapid sandbox status` to inspect the guard, or `tapid sandbox uninstall` from an administrator terminal when no executions or retained denial filters remain. The LocalSystem service is a persistent, exact-AppContainer-SID deny boundary; explicit network grants retain the existing standard-user broker. See [Windows execution scope](../../docs/windows-tapid-run-scope.md) for native acceptance status and limitations.
+
+## Inspect a machine before operating
+
+`tapid capabilities [--json]` reports what the current machine supports: platform and libc, whether Tapid runs as root, the default store location and whether it can be located, proxy variable names and TLS trust, and, for each assurance level, whether sandbox prerequisites are present or which one is missing. It reads no project, writes nothing, contacts no network, and launches no process. A present prerequisite is not enforcement evidence: `tapid run` checks again before launch. See [machine capabilities](../../docs/json-results.md#machine-capabilities) for the JSON fields and reason codes.
 
 ## Inspect a project before operating
 
@@ -513,6 +518,35 @@ and exit 0 otherwise. Incomplete or unchecked coverage always returns exit 3,
 including when every known finding is below the selected threshold. Invalid
 threshold values return exit 2. JSON and result-file reports record the selected
 level in `data.threshold`.
+
+### Offline OSV advisory snapshot
+
+`audit --advisory-db DIR` checks every reachable locked package from
+`https://registry.npmjs.org` against a directory of [OSV](https://ossf.github.io/osv-schema/)
+records, without network access or a home directory:
+
+```text
+curl -fsSLO https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip
+unzip -q all.zip -d /trusted/osv-npm
+tapid audit --advisory-db /trusted/osv-npm --max-advisory-age 2 --threshold high --json
+```
+
+The directory must be outside the project, and one malformed record fails the
+load. Results are labelled `provider: "osv_snapshot"` and `authenticated: false`:
+OSV data is unsigned and is never treated as verified evidence or stored as
+replay state. Packages from other registry origins or copied/Git sources are
+listed under `data.coverage.unsupported` and make the audit incomplete (exit 3),
+because a private package with a public name is a different package.
+`--max-advisory-age DAYS` marks the audit incomplete when the newest record is
+older than that. This option conflicts with `--provider-config`.
+
+`audit --advisory-online` instead queries the public OSV API at
+`https://api.osv.dev`, sending only the exact name and version of each reachable
+package locked from the npm registry. It honours standard proxy environment
+variables, refuses redirects, and fails with exit 3 and
+`AUDIT_ADVISORY_UNAVAILABLE` or `AUDIT_ADVISORY_RESPONSE_INVALID` when the service
+cannot give a complete answer. Results use `provider: "osv_online"`.
+[ADR 0014](../../docs/adr/0014-osv-public-advisory-source.md) records the decision.
 
 ### Explicit security provider inputs
 
