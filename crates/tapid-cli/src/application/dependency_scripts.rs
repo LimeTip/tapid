@@ -908,9 +908,11 @@ fn tool_search_paths(tools: &BTreeMap<String, PathBuf>) -> Result<Vec<PathBuf>, 
     Ok(paths)
 }
 fn containment_error(cause: tapid_runner::ExecutionError) -> OperationalError {
-    if cause.category() == tapid_runner::ExecutionErrorCategory::UnsupportedContainment {
+    if let Some(reason) = cause.containment_unavailable_reason() {
         error(format!(
-            "{cause}; required dependency containment is unavailable; configure a supported host or explicitly accept host access with --unsafe-no-dependency-sandbox for this invocation; this flag does not grant hook approval"
+            "{cause}; required dependency containment is unavailable (reason {}: {}); configure a supported host or explicitly accept host access with --unsafe-no-dependency-sandbox for this invocation; this flag does not grant hook approval",
+            reason.code(),
+            reason.remediation()
         ))
     } else {
         error(cause)

@@ -11,6 +11,7 @@ Use `tapid-test-support` for integration-test setup:
 - `fixture_name(label, ordinal)` produces deterministic, filesystem-safe names for snapshots and fixture entries.
 - `FakeRegistry` stores copied metadata and archive bytes in memory; it does not bind a socket, read credentials, or depend on a production crate.
 - `adversarial_inputs()` supplies traversal, absolute-path, NUL, Unicode, empty, and whitespace cases for boundary validation.
+- `read_only_directories_refuse_writes(directory)` reports whether permission bits are enforced for the current process. Root and `CAP_DAC_OVERRIDE` bypass them, which is common in CI and agent containers, so a test that injects an I/O failure through a read-only directory must prefer a failure seam, or check this and skip. The suite is expected to pass when run as root.
 
 Never construct test paths from `/tmp`, `/Users`, `C:\\`, the repository path, or a user-specific home. Never use the network or real credentials. Fixture writers reject absolute paths and parent-directory components.
 
@@ -20,7 +21,7 @@ directly, so a `noexec` temporary mount produces `PermissionDenied` even with th
 correct executable mode. For an isolated worker with a non-executable default
 temporary mount, configure `TMPDIR` before starting Node/Cargo to an absolute,
 private directory on the worker's executable workspace filesystem. For example,
-from the repository root:
+from the repository root, this runs a focused library check:
 
 ```sh
 mkdir -p target/test-tmp
@@ -28,11 +29,15 @@ chmod 700 target/test-tmp
 TMPDIR="$PWD/target/test-tmp" CARGO_TARGET_DIR=target node --experimental-strip-types scripts/dev.ts test -p tapid --lib --locked
 ```
 
-This selects fixture storage through the existing runtime API; do not replace
+Confirm execution permissions inside the worker itself; a successful host run
+does not establish worker mount policy. This selects fixture storage through the
+existing runtime API, not test behavior or containment policy. Do not replace
 direct executable launches with shell invocations or skip execution assertions.
 If execution is still denied, inspect the worker mount/security policy before
-attributing the failure to executable permissions. This configuration does not
-supply native containment prerequisites or establish native platform support.
+attributing the failure to executable permissions; changing `TMPDIR` cannot
+override a sandbox execution denial. This configuration does not supply native
+containment prerequisites or establish native platform support. The full local
+lane under [Before handoff](#before-handoff) remains required when applicable.
 
 Keep validation inside the isolated worker, without host credentials or an
 unsandboxed host fallback. Check both mount options and worker execution policy
@@ -57,6 +62,19 @@ node --experimental-strip-types scripts/dev.ts <cargo arguments>
 The wrapper selects `<git-common-dir>/target/dev` using Git's canonical common directory for every repository layout. For a conventional checkout this is `<primary-checkout>/.git/target/dev`. All worktrees of the same repository and the nested integration workspace reuse that directory. Distinct Git common directories have separate caches, including bare and custom layouts. Existing conventional-checkout artifacts in `<primary-checkout>/target/dev` are not reused at the new path, so its first build is cold. Cargo still checks source changes, toolchains, profiles, features, and compiler flags; incompatible artifacts are rebuilt. Concurrent Cargo builds sharing a target directory may wait for its build lock. Keep compiler flags consistent to maximize reuse.
 
 An explicit `CARGO_TARGET_DIR` takes precedence. Direct `cargo` commands use the root worktree's `target` directory for both workspaces through `.cargo/config.toml`, but do not share it across worktrees. Commands and documentation that need a binary should obtain the target path from `node --experimental-strip-types scripts/dev.ts metadata --no-deps --format-version 1 --locked` rather than assume `target/debug/tapid` after a wrapper build.
+
+Cargo defaults to one compilation job through `.cargo/config.toml`, so isolated
+validation commands also use bounded compilation concurrency without an extra
+environment setup step. Larger machines can override this with `CARGO_BUILD_JOBS`
+or `--jobs`. For memory-constrained isolated workers, keep `CARGO_BUILD_JOBS=1` in the worker
+environment for the entire validation command. Multiple concurrent compiler
+processes can increase peak memory use. If a compiler exits with
+`SIGKILL` without a Rust diagnostic, inspect worker memory limits and competing
+builds before treating it as a source failure; the signal alone does not establish
+the cause. Retry the unchanged validation lane with one build job, preserving all
+features, targets and checks. This limits compilation concurrency, not test
+coverage or libtest concurrency. If a single compiler still exceeds the worker's
+limit, provision more worker memory. An interrupted build is not passing evidence.
 
 Windows native no-network execution tests require the administrator-installed guard. Install it once with `tapid sandbox install` from an administrator terminal, then run tests as the ordinary user; missing setup fails closed. Explicit network grants use the standard-user broker independently. The Windows CI test job installs the guard before native tests and uninstalls it afterward. Its separate `guard_owned_namespace_removal` control runs with `--ignored` under administrator rights against unique metadata-only WFP GUIDs, testing rollback and idempotent removal without creating filters or touching the production namespace.
 
@@ -155,7 +173,22 @@ Install optional tools when working on their lanes. Their absence does not block
 
 The GitHub Actions workflow runs native tests and Clippy on Ubuntu, macOS, and Windows. Source-only formatting and the pinned JavaScript node-semver oracle run once, on the Ubuntu leg of the existing `Test` matrix: both steps use `if: matrix.os == 'ubuntu-latest'`, and neither the job nor these steps permits failure. Main-push and pull-request CI always include that Ubuntu owner; oracle or formatting failures fail the native test job and therefore block dependent packaging. No separate checkout or toolchain job is added. Separate Ubuntu jobs run nextest, generate an LCOV coverage artifact, and enforce dependency policy with `cargo deny check` and `cargo audit`. Packaging waits for both test and security jobs and validates metadata before `cargo package --workspace --locked`.
 
-Standalone nextest and normal Cargo/libtest coverage remain separate required lanes. Per-test process isolation in combined nextest coverage lost execution of a store traversal instantiation despite matching test identities and aggregate source coverage; normal Cargo coverage therefore remains authoritative. Both Ubuntu lanes explicitly install Node.js 22 and require CLI Node assertions (`TAPID_REQUIRE_NODE_ASSERTIONS=1`). Coverage retains the `lcov-coverage` artifact; no combined lane or comparison-only discovery build is retained.
+Pull requests run only the CI lanes their changed files need, because hosted runner concurrency is shared by every open pull request. The `Select CI lanes` job runs `tools/release/ci_selection.ts` on the merge commit's diff:
+
+| Changed files | Extra lanes |
+| --- | --- |
+| Shared crate sources, `Cargo.*`, `.cargo/`, `.github/`, `tests/`, `schemas/`, `docs/examples/`, `docs/releases/`, other scripts, any unlisted path | Everything |
+| `windows*` modules under `crates/` | Ubuntu Rust lanes and Windows |
+| `linux_restricted` | Ubuntu Rust lanes and Linux |
+| `macos_restricted` | macOS |
+| `scripts/*.ps1`, `tools/release/ci_binary.ts` | Windows |
+| `scripts/install.sh`, `scripts/uninstall.sh` | Linux and macOS |
+| `examples/news-site-consumer/` | Linux |
+| Markdown, other `docs/`, other `tools/`, `.agents/`, `.claude/` | None |
+
+The Ubuntu `Test` leg (formatting, the node-semver oracle, Clippy, tests and documentation checks), dependency security checks and release workflow contracts run on every pull request. The Ubuntu Rust lanes are the Rust 1.88 minimum, nextest, coverage and packaging; the Windows MSVC compile check runs with either Rust or Windows. A platform lane adds that platform's `Test` leg, native consumer validation and published-binary regression; Linux also adds the news-site fixture; Linux or Windows adds both ARM release targets; Windows adds the Windows installer contract. Draft pull requests run only the Ubuntu `Test` leg, the Rust 1.88 minimum, the MSVC check and the always-run jobs until `ready_for_review`. Main pushes, manual runs (`gh workflow run ci.yml --ref <branch>` or the Actions tab) and pull requests labelled `full-ci` when pushed run every lane. `CI gate` is the single required CI result: it fails when lane selection fails or any job fails or is cancelled, and accepts a job only when it succeeded or was not selected. A new push to a pull request cancels its superseded run; main runs are grouped per commit and never cancel each other, so release automation always finds exact-SHA main-push CI. The native consumer aggregate does not start for a cancelled run.
+
+Standalone nextest and normal Cargo/libtest coverage remain separate required lanes whenever the Ubuntu Rust lanes are selected, and on every main push. Per-test process isolation in combined nextest coverage lost execution of a store traversal instantiation despite matching test identities and aggregate source coverage; normal Cargo coverage therefore remains authoritative. Both Ubuntu lanes explicitly install Node.js 22 and require CLI Node assertions (`TAPID_REQUIRE_NODE_ASSERTIONS=1`). Coverage retains the `lcov-coverage` artifact; no combined lane or comparison-only discovery build is retained.
 
 Failed coverage runs also upload raw profiles and the merge input list as
 `failed-coverage-profiles` for one day. A profile merge failure still fails the job.
@@ -268,3 +301,51 @@ durable completion records are therefore deferred pending evidence of a required
 workflow needing that attribution, rather than adding cross-agent coordination
 for isolated worktrees. Native locking behavior remains subject to the existing
 Linux, macOS, and Windows CI matrix.
+
+## Live JSR integration
+
+The explicitly requested JSR acceptance lane is an exception to ordinary
+network-free tests. `jsr_live` is gated by `live-jsr`; default workspace and nested
+integration commands do not enable it. Explicit invocation fails on missing
+Node, CLI, network, versions, integrity, exports, or replay prerequisites.
+
+Build the CLI through the development wrapper and obtain its executable from the
+`compiler-artifact` record's `executable` field, rather than assuming a target
+path:
+
+```text
+node --experimental-strip-types scripts/dev.ts build -p tapid --locked --message-format=json
+```
+
+Set `TAPID_TEST_BINARY` to that absolute executable and `TAPID_TEST_NODE` to an
+absolute Node executable. Optionally set `TAPID_JSR_LIVE_RECEIPT` to a receipt
+output file. Then run:
+
+```text
+node --experimental-strip-types scripts/dev.ts test --manifest-path tests/integration/Cargo.toml --features live-jsr --test jsr_live --locked -- --nocapture
+```
+
+The Rust test uses isolated temporary projects/homes, public official metadata,
+independent Node SHA-512 calculations, and generated-manifest validation. It
+installs pinned `@std/path@1.1.6` and `@std/internal@1.0.14`, checks the real
+transitive binding and logical lock identities, executes Node exports, and
+compares selected artifact pins/tree digests with the acquired evidence. A local
+rejecting CONNECT proxy counts a cold-install control, then must observe zero
+requests during offline and frozen replay. Lock bytes must stay unchanged.
+No real credentials or user configuration are passed to the CLI. The test uses
+loopback for the proxy and public HTTPS for acquisition; an environment that
+blocks either cannot establish this lane. Native containment verification remains
+separate. See [JSR behavior and retained evidence](jsr.md).
+
+## Workers consumer
+
+The `workers-consumer` Ubuntu 24.04 lane pins Node 22.23.3 and npm 11.12.1 and runs
+`tests/workers*_test.ts` plus the shared graph tests. Set
+`TAPID_WORKERS_FIXTURE_BINARY` to a source-built CLI for the native pin probe;
+CI requires it. The full `scripts/check-workers-consumer.ts` harness requires
+`--binary`, `--npm-cli` and `--artifacts`; see the
+[fixture instructions](../examples/workers-consumer/README.md). It tests cold
+native installation, npm v3 migration, reconstructed frozen/offline replay,
+empty-store failure, strict npm comparison, type-check, dry-run bundle and
+loopback workerd response. The lane always retains evidence. No deployment or
+Cloudflare credentials are used.

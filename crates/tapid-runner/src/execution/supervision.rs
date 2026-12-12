@@ -197,10 +197,14 @@ pub(super) fn validate_supported_evidence(
     if !support.is_supported() {
         let platform = support.platform.as_deref().unwrap_or("unknown platform");
         let reason = support.reason.as_deref().unwrap_or("no reason reported");
-        return Err(ExecutionError::new(
+        let error = ExecutionError::new(
             ExecutionErrorCategory::UnsupportedContainment,
             format!("sandbox containment is unavailable on {platform}: {reason}"),
-        ));
+        );
+        return Err(match support.reason_code {
+            Some(code) => error.because(code),
+            None => error,
+        });
     }
     if support.requested != required {
         return Err(ExecutionError::new(

@@ -51,6 +51,10 @@ impl ArtifactFetcher<'_> {
                 "locked artifact has no pinned archive URL; regenerate tapid.lock with tapid update and review the resulting changes",
             ));
         }
+        #[cfg(test)]
+        crate::application::dependency_edit_evaluation::observe(|counts| {
+            counts.artifact_requests += 1
+        });
         let bytes = if let Some(bytes) = &record.copied_archive {
             std::borrow::Cow::Borrowed(bytes.as_slice())
         } else {
@@ -149,6 +153,29 @@ impl ArtifactFetcher<'_> {
                 id.name, id.version, id.registry
             ))
         })?;
+        if id.registry.as_str() == JSR && !record.fixture {
+            let root = crate::filesystem::tree::package_content_root(&temp)?;
+            let manifest = crate::filesystem::read::read_bounded_file(
+                &root.join("package.json"),
+                tapid_manifest::MAX_MANIFEST_BYTES,
+            )
+            .map_err(|_| {
+                OperationalError::new(
+                    ErrorKind::RegistryMetadata,
+                    "generated JSR archive manifest must be a regular file no larger than 32 MiB",
+                )
+            })?;
+            tapid_registry_client::validate_jsr_artifact_manifest(
+                id.name.as_str(),
+                &id.version.to_string(),
+                &record.artifact,
+                &manifest,
+            )
+            .map_err(|error| {
+                OperationalError::from_source(ErrorKind::RegistryMetadata, error)
+                    .context("JSR archive does not match selected artifact")
+            })?;
+        }
         let tree_digest: ArtifactDigest = canonical_tree_digest(&temp)
             .map_err(|e| OperationalError::from_source(ErrorKind::Archive, e))?
             .parse()
