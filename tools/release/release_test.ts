@@ -727,3 +727,16 @@ test("native Windows archive fixture refreshes release records before each insta
   assert(!fixture.includes('SHA256SUMS'));
   assert(fixture.includes('exactly one member named tapid.exe'));
 });
+
+test("Windows public smoke installs the network guard before the native containment contract", async () => {
+  const workflow = await text(".github/workflows/release-public-smoke.yml");
+  const windows = workflow.slice(workflow.indexOf("  windows:"), workflow.indexOf("  report:"));
+  const install = windows.indexOf("- name: Install the published release's Windows network guard");
+  const contract = windows.indexOf("- name: Check published native root-script containment contract");
+  assert(install >= 0, "missing guard installation step");
+  assert(install < contract, "guard must be installed before the containment contract");
+  const step = windows.slice(install, contract);
+  assert(step.includes("$binary = Join-Path $env:RUNNER_TEMP 'tapid/tapid.exe'"));
+  assert(step.includes("& $binary sandbox install\n"));
+  assert(step.includes("& $binary sandbox status\n"));
+});
