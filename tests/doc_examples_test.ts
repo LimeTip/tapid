@@ -221,13 +221,13 @@ test("agent guide matches targeted update and trusted run-result contracts", () 
   const guide = read(join(root, "docs/agent-guide.md"));
   assert.match(
     guide,
-    /Named `update` preserves unrelated valid locked roots and transitive\s+versions;/,
+    /Named `update` preserves unrelated valid root\/transitive pins;/,
   );
-  assert.match(guide, /Unnamed update refreshes the whole graph/);
+  assert.match(guide, /Unnamed update refreshes all/);
   assert.match(guide, /tapid run SCRIPT --result-file PATH/);
   assert.match(
     guide,
-    /Child\s+stdout\/stderr and mixed stderr `--receipt-json` receipts are untrusted result\s+channels\./,
+    /Child stdout\/stderr and `--receipt-json` are untrusted result channels\./,
   );
 });
 
