@@ -73,7 +73,7 @@ Exit statuses default to 0 for success, 2 for invalid arguments, and 1 for other
 | 6 | `retry: do_not_repeat` |
 | 8 | `outcome: success` with a negative answer, such as `why` confirming absence |
 
-Class mode affects only JSON results. Human output, `tapid run` (which forwards the child status), and cancellation (130) are unchanged. `TAPID_EXIT_CODES=default` selects the default mode explicitly. Any other value exits 2 before the command runs. Statuses 7 and 9 to 63 are reserved; treat an unknown status as an unclassified failure and read the envelope.
+Class mode affects only JSON results. Human output, `tapid run` (which forwards the child status), `tapid audit` (whose 0, 1, 2 and 3 statuses are already its contract), and cancellation (130) are unchanged. `TAPID_EXIT_CODES=default` selects the default mode explicitly. Any other value exits 2 before the command runs. Statuses 7 and 9 to 63 are reserved; treat an unknown status as an unclassified failure and read the envelope.
 
 ## Machine capabilities
 

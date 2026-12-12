@@ -54,6 +54,9 @@ Rules:
 
 - `tapid run` keeps forwarding the child status and is excluded; its trusted result
   file already carries typed `error.code` and `error.reason`.
+- `tapid audit` is excluded. Its statuses are already a documented security
+  contract (0 clean, 1 findings at the threshold, 2 invalid arguments, 3 incomplete
+  coverage), and remapping 3 would let incomplete coverage read as "correct and retry".
 - Code 130 for cancellation is unchanged.
 - The envelope stays authoritative. A code never carries information that the
   envelope lacks, and agents that read the envelope need no change.

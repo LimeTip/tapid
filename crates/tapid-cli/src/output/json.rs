@@ -312,8 +312,10 @@ fn exit_code_classes_selected() -> bool {
 /// Map an emitted envelope to its ADR 0015 class. Derived only from fields the envelope
 /// already carries; success and unclassified failures keep their status.
 fn exit_code_class(result: &Value, status: u8) -> u8 {
-    if status == 0 {
-        return 0;
+    // Audit's statuses are already a documented security contract: 1 means findings and
+    // 3 incomplete coverage. Remapping them would let class 3 read as "correct and retry".
+    if status == 0 || result["operation"] == "audit" {
+        return status;
     }
     let first_error = result["errors"][0]["code"].as_str();
     if matches!(
@@ -536,6 +538,20 @@ mod tests {
         );
         let not_found = json!({"outcome": "success", "retry": null, "errors": []});
         assert_eq!(super::exit_code_class(&not_found, 1), 8);
+    }
+
+    #[test]
+    fn exit_code_classes_leave_audit_statuses_unchanged() {
+        // Audit already documents 0 clean, 1 findings, 2 arguments and 3 incomplete coverage.
+        for (outcome, retry, status) in [
+            ("success", Value::Null, 1),
+            ("partial", Value::Null, 3),
+            ("failure", json!("after_correction"), 3),
+        ] {
+            let audit =
+                json!({"operation": "audit", "outcome": outcome, "retry": retry, "errors": []});
+            assert_eq!(super::exit_code_class(&audit, status), status);
+        }
     }
 
     #[test]
