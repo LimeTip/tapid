@@ -547,6 +547,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Create supplemental root-script fixture (not package evidence)
         run: node tests/fixtures/create_consumer_project.js
+      - name: Install the published release's Windows network guard
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          # Releases before 0.0.14 have no guard command and do not require it.
+          if ([version]$env:RELEASE_TAG.Substring(1) -lt [version]'0.0.14') { exit 0 }
+          $binary = Join-Path $env:RUNNER_TEMP 'tapid/tapid.exe'
+          # network = false containment requires the administrator-installed guard (tapid sandbox install).
+          & $binary sandbox install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $binary sandbox status
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check published native root-script containment contract
         shell: pwsh
         env:
