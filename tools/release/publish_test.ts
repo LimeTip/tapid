@@ -1,4 +1,4 @@
-import { deepStrictEqual as assertEquals, rejects as assertRejects, strictEqual, throws as assertThrows } from "node:assert/strict";
+import { deepStrictEqual as assertEquals, match as assertMatch, rejects as assertRejects, strictEqual, throws as assertThrows } from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -466,4 +466,24 @@ test('publication planning reports a development dependency bump when both versi
   ] }, async () => false);
   assertEquals(plan.blockers, []);
   assertEquals(plan.dependentBumps, [{ dependent: 'tapid', dependency: 'tapid-test-support', requiredVersion: '1.0.0' }]);
+});
+
+test("registry state reports a crate that does not exist so first publication is caught early", async () => {
+  const state = await registryState({ name: "tapid-new", version: "0.0.1" }, async () => new Response(null, { status: 404 }));
+  assertEquals(state, { published: false, crateExists: false });
+});
+
+test("publication planning blocks a new crate that Trusted Publishing cannot create", async () => {
+  const result = await planPublication({
+    packages: [
+      { name: "tapid-new", version: "0.0.1", dependencies: [] },
+      { name: "tapid-existing", version: "0.0.2", dependencies: [] },
+    ],
+  }, async (pkg) => pkg.name === "tapid-new"
+    ? { published: false, crateExists: false }
+    : { published: false, latestVersion: "0.0.1" });
+  assertEquals(result.packages, []);
+  assertEquals(result.blockers.length, 1);
+  assertMatch(result.blockers[0], /^tapid-new@0\.0\.1: crate does not exist on crates\.io; Trusted Publishing cannot create crates/);
+  assertMatch(result.blockers[0], /publish tapid-new once manually .* add a Trusted Publisher for LimeTip\/tapid, workflow crates-publication\.yml, environment crates-io-release/);
 });

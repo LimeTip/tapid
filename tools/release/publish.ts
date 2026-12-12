@@ -132,7 +132,7 @@ export type PublicationPlan = {
   verification: string[];
   recovery: string;
 };
-export type RegistryLookup = (pkg: Package) => Promise<boolean | { published: boolean; latestVersion?: string }>;
+export type RegistryLookup = (pkg: Package) => Promise<boolean | { published: boolean; latestVersion?: string; crateExists?: boolean }>;
 
 /** Computes a read-only plan from exact registry lookups. */
 export async function planPublication(metadata: CargoMetadata, isInRegistry: RegistryLookup): Promise<PublicationPlan> {
@@ -152,6 +152,9 @@ export async function planPublication(metadata: CargoMetadata, isInRegistry: Reg
       if (state.published) published.add(`${pkg.name}@${pkg.version}`);
       else {
         missing.push(pkg);
+        if (state.crateExists === false) {
+          blockers.push(`${pkg.name}@${pkg.version}: crate does not exist on crates.io; Trusted Publishing cannot create crates. Before releasing, publish ${pkg.name} once manually (a 0.0.0 placeholder keeps the approved publication order) and add a Trusted Publisher for LimeTip/tapid, workflow crates-publication.yml, environment crates-io-release`);
+        }
         if (state.latestVersion && state.latestVersion !== pkg.version) {
           drift.push({ name: pkg.name, localVersion: pkg.version, publicVersion: state.latestVersion });
           const comparison = compareStableVersions(pkg.version, state.latestVersion);
@@ -368,10 +371,10 @@ export async function registryState(
   pkg: Package,
   fetchFn: typeof fetch = fetch,
   sleepFn: (milliseconds: number) => Promise<void> = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
-): Promise<{ published: boolean; latestVersion?: string }> {
+): Promise<{ published: boolean; latestVersion?: string; crateExists?: boolean }> {
   const url = `https://crates.io/api/v1/crates/${encodeURIComponent(pkg.name)}`;
   const response = await fetchCratesIo(url, pkg, false, fetchFn, sleepFn);
-  if (response.status === 404) return { published: false };
+  if (response.status === 404) return { published: false, crateExists: false };
   const body = await response.json() as {
     crate?: { max_version?: unknown };
     versions?: unknown;
