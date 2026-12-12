@@ -766,3 +766,55 @@ fn managed_filter_denies_clone3_and_reconnectable_unix_socketpairs() {
         assert_eq!(libc::WEXITSTATUS(status), 0);
     }
 }
+
+#[test]
+fn cgroup_probe_exempts_only_the_hierarchy_root_from_cgroup_kill() {
+    use managed::{CgroupInterfaces, CgroupProbe, cgroup_delegation};
+    let interfaces = |hierarchy_root, kill| CgroupInterfaces {
+        writable: true,
+        subtree_control: "cpu memory pids".into(),
+        hierarchy_root,
+        kill,
+    };
+    // The kernel exposes cgroup.kill on every group except the hierarchy root;
+    // the managed child is created below the parent and opens its own interface.
+    assert!(matches!(
+        cgroup_delegation(&interfaces(true, false)),
+        CgroupProbe::Delegated
+    ));
+    assert!(matches!(
+        cgroup_delegation(&interfaces(false, false)),
+        CgroupProbe::NotDelegated
+    ));
+    assert!(matches!(
+        cgroup_delegation(&interfaces(false, true)),
+        CgroupProbe::Delegated
+    ));
+    let mut missing_pids = interfaces(false, true);
+    missing_pids.subtree_control = "memory".into();
+    assert!(matches!(
+        cgroup_delegation(&missing_pids),
+        CgroupProbe::NotDelegated
+    ));
+    let mut read_only = interfaces(true, false);
+    read_only.writable = false;
+    assert!(matches!(
+        cgroup_delegation(&read_only),
+        CgroupProbe::NotDelegated
+    ));
+}
+
+#[test]
+fn host_probe_reports_kernel_seccomp_support_not_filter_construction() {
+    // Construction succeeds on every supported architecture; the host fact must
+    // reflect the kernel's answer, which is what installing the filter needs.
+    assert!(seccomp_filter(false, false).is_ok());
+    let kernel = kernel_seccomp_filter_available();
+    let report = host_containment();
+    let fact = report
+        .facts()
+        .iter()
+        .find(|(name, _)| *name == "seccomp_filter")
+        .map(|(_, value)| value.clone());
+    assert_eq!(fact, Some(crate::host::HostFactValue::Bool(kernel)));
+}

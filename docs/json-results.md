@@ -16,6 +16,7 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `outdated` | Sorted direct dependency entries, with partial metadata outcomes |
 | `explain` | Exact package evidence under `data`; registry metadata or a local snapshot, with optional artifact byte verification |
 | `status` | Read-only local project preflight; blockers and pending recovery retain `data` and exit 1 |
+| `capabilities` | Read-only machine report: platform, store location, network trust, and containment prerequisites; always exit 0 |
 | `audit` | Read-only locked-graph security check; with `--advisory-db`, typed OSV findings labelled unauthenticated; without a source, exit 3 and never a clean assessment |
 | `why` | Dependency explanation paths under `data.paths`; a confirmed empty match returns `data.not_found: true` and exit 1, while a bounded empty search is partial and exits 0 |
 | `cache`, `cache info`, `cache clean`, `clean` | Package cache inspection, preview, or cleanup result |
@@ -56,6 +57,26 @@ Successful `update` results include `data.graph_changes`, an array of changed pa
 `explain` successful `data` contains `package`, `version`, `registry`, `source`, `metadata_fetched_at`, `metadata_read_at`, `source_timestamp`, `source_timestamp_status`, `published_at`, `freshness`, `artifact`, `registry_integrity`, `byte_integrity`, `registry_signatures`, `provenance`, `publisher_identity`, `vulnerabilities`, `malware_analysis`, `human_review`, and `limitations`; shortened display values are listed in the envelope's `truncated_fields`. The nested fields are `registry_integrity.status/value`, `byte_integrity.status/actual/scope/checked_at`, `registry_signatures.status/count`, `provenance.status/reference/fetched`, `publisher_identity.status`, `vulnerabilities.status/reason`, `malware_analysis.status`, and `human_review.status`. Reported claims are not treated as verified evidence, and freshness is `unknown`. The serializer does not emit `data.not_found`: an operational error, including unavailable or invalid requested metadata, uses the standard `failure` envelope with `data: null`, a typed `errors` entry, and exit status 1. With `--artifact-file`, a byte mismatch is a failure result with populated evidence data and `INTEGRITY_MISMATCH`; a match remains `success`. `--registry-metadata` records a local snapshot source rather than contacting the registry.
 
 `why` data contains `package`, deterministic `paths`, `truncated`, `not_found`, and `graph_warnings`. Each path contains `steps` with package identity, incoming dependency name and kind, and source kind (`registry`, `workspace`, or `copied`). A confirmed missing match is an unchanged successful operation envelope with `data.not_found: true`, but the command exits 1 to preserve its CLI no-match contract. If traversal reaches a safety bound before finding a path, the envelope outcome is `partial`, `data.truncated` is true, `data.not_found` is false, and the command exits 0. Operational errors use the standard `failure` envelope and typed `errors` entry.
+
+## Machine capabilities
+
+`tapid --json capabilities` describes the machine, not a project. It reads no project files, writes nothing, contacts no network, and launches no process. `project` is null and the change state is `unchanged`. It exits 0 even when containment is unavailable, because the report itself succeeded.
+
+| Data field | Meaning |
+| --- | --- |
+| `tapid.version` | Executable package version |
+| `platform` | `os`, `arch`, `libc` (`glibc`, `musl`, or null), and `target` in the dependency preview's `os/arch/libc` form |
+| `process` | `effective_root` (null where unknown), `stdin_terminal`, `stdout_terminal` |
+| `store` | `status` of `resolved` or `unresolved`; bounded display `path`, `path_truncated`, `exists`, and `remediation` when unresolved. The directory is never created |
+| `network` | `proxy_variables`: names of set proxy variables, never their values; `registry_http_uses_proxy_variables`; `tls_trust` of `bundled_public_roots`; `custom_ca_certificates` of `unsupported` |
+| `containment` | `basis: "read_only_prerequisite_probe"`, `enforcement_established: false`, `backend`, `levels`, and `facts` |
+| `dependency_lifecycle_scripts` | `requires: "managed-tree"`, `default: "denied"`, plus the same `status`, `reason`, and `remediation` fields as a level |
+
+Each `containment.levels` entry has `level` (`restricted` or `managed-tree`), `status`, `reason`, and `remediation`. `prerequisites_present` means every prerequisite the probe can observe is present; `tapid run` repeats its checks before launch and can still refuse. `unavailable` means execution at that level refuses before spawn, with a stable `reason` code and one remediation sentence. `unchecked` means the platform has no read-only probe for that level; it is not a support claim. Linux has a detailed probe. macOS reports ManagedTree as `ASSURANCE_LEVEL_UNSUPPORTED` and leaves Restricted unchecked. Windows leaves both unchecked.
+
+Reason codes: `PLATFORM_UNSUPPORTED`, `ASSURANCE_LEVEL_UNSUPPORTED`, `LANDLOCK_UNAVAILABLE`, `LANDLOCK_ABI_TOO_OLD`, `SECCOMP_UNAVAILABLE`, `SET_ID_CREDENTIALS`, `NAMESPACE_TOOL_MISSING`, `USER_NAMESPACES_UNAVAILABLE`, `CGROUP_V2_UNAVAILABLE`, `CGROUP_DELEGATION_UNAVAILABLE`, `RESOURCE_LIMITS_UNSUPPORTED`, `REQUIRED_LIMITS_MISSING`, and `CONTAINMENT_UNAVAILABLE` for an unclassified refusal. New codes may be added within schema version 1; treat an unknown code as unavailable.
+
+`containment.facts` is an object of observed values, such as `landlock_abi`, `seccomp_filter`, `effective_root`, `cgroup_v2`, `cgroup_delegated`, and `max_user_namespaces`. Facts are diagnostic, platform-specific, and may be null when unreadable. Base decisions on `levels`, not facts.
 
 ## Package cache results
 
