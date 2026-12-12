@@ -1480,6 +1480,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tapid-advisories",
  "tapid-archive",
  "tapid-attestations",
  "tapid-core",
@@ -1499,6 +1500,19 @@ dependencies = [
  "time",
  "toml",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "tapid-advisories"
+version = "0.0.1"
+dependencies = [
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tapid-protocol",
+ "tapid-test-support",
 ]
 
 [[package]]
