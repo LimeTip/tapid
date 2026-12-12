@@ -1203,7 +1203,8 @@ pub(super) fn containment_support(request: &ExecutionRequest) -> ContainmentSupp
     }
     let requested = EnforcementDimensions::requested_by(request.policy());
     let identity = backend_identity();
-    let unsupported = |reason: &str| {
+    use crate::host::ContainmentUnavailableReason as Reason;
+    let unsupported = |code: Reason, reason: &str| {
         ContainmentSupport::unsupported(
             identity.clone(),
             "linux",
@@ -1212,12 +1213,28 @@ pub(super) fn containment_support(request: &ExecutionRequest) -> ContainmentSupp
             EnforcementDimensions::none(),
             EnforcementDimensions::none(),
         )
+        .because(code)
     };
     if request.policy().assurance() != AssuranceLevel::Restricted {
-        return unsupported("Linux ManagedTree containment is unavailable");
+        return unsupported(
+            Reason::AssuranceLevelUnsupported,
+            "Linux ManagedTree containment is unavailable",
+        );
     }
-    if landlock_abi().is_none_or(|abi| abi < 3) {
-        return unsupported("Landlock ABI 3 or newer is unavailable");
+    match landlock_abi() {
+        None => {
+            return unsupported(
+                Reason::LandlockUnavailable,
+                "Landlock ABI 3 or newer is unavailable",
+            );
+        }
+        Some(abi) if abi < 3 => {
+            return unsupported(
+                Reason::LandlockAbiTooOld,
+                "Landlock ABI 3 or newer is unavailable",
+            );
+        }
+        Some(_) => {}
     }
     let limits = request.policy().limits();
     if limits.timeout_seconds().is_some()
@@ -1225,10 +1242,16 @@ pub(super) fn containment_support(request: &ExecutionRequest) -> ContainmentSupp
         || limits.max_processes().is_some()
         || limits.max_memory_bytes().is_some()
     {
-        return unsupported("Linux Restricted does not enforce configured resource limits");
+        return unsupported(
+            Reason::ResourceLimitsUnsupported,
+            "Linux Restricted does not enforce configured resource limits",
+        );
     }
     if seccomp_filter(request.policy().network(), request.policy().subprocess()).is_err() {
-        return unsupported("required seccomp architecture or filter is unavailable");
+        return unsupported(
+            Reason::SeccompUnavailable,
+            "required seccomp architecture or filter is unavailable",
+        );
     }
     let evidence = evidence_for_dimensions(
         &requested,
