@@ -1448,6 +1448,8 @@ impl ExecutionError {
     ///
     /// Failures without a more specific classification report
     /// [`crate::ContainmentUnavailableReason::Unclassified`]; other categories report `None`.
+    /// Classified reasons come only from checks made before process creation. An unclassified
+    /// failure may follow process creation, so it does not establish that no child ran.
     pub fn containment_unavailable_reason(
         &self,
     ) -> Option<crate::host::ContainmentUnavailableReason> {
