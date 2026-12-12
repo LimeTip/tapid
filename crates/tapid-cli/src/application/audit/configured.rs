@@ -19,7 +19,7 @@ struct TrustDocument {
     keyring: tapid_signatures::EmbeddedKeyRing,
 }
 
-fn external_path(project: &Path, path: &Path) -> Result<(), &'static str> {
+pub(super) fn external_path(project: &Path, path: &Path) -> Result<(), &'static str> {
     let project = project
         .canonicalize()
         .map_err(|_| "AUDIT_PROJECT_UNREADABLE")?;

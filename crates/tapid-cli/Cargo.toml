@@ -17,6 +17,7 @@ path = "src/main.rs"
 tapid-attestations = { version = "0.0.5", path = "../tapid-attestations" }
 tapid-security-provider = { version = "0.0.1", path = "../tapid-security-provider" }
 tapid-policy = { version = "0.0.4", path = "../tapid-policy" }
+tapid-advisories = { version = "0.0.1", path = "../tapid-advisories" }
 clap = { version = "4", features = ["derive"] }
 tapid-lockfile = { version = "0.0.13", path = "../tapid-lockfile" }
 tapid-manifest = { version = "0.0.10", path = "../tapid-manifest" }

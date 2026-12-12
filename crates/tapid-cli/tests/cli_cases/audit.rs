@@ -468,3 +468,288 @@ fn audit_configured_empty_consent_never_contacts_provider_and_rejects_project_in
         manifest
     );
 }
+
+const OSV_LODASH: &str = r#"{"id":"GHSA-35jh-r3h4-6jhm","modified":"2026-10-17T02:55:38Z","summary":"Command Injection in lodash",
+"affected":[{"package":{"name":"lodash","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"4.17.21"}]}]}],
+"database_specific":{"severity":"HIGH"}}"#;
+const OSV_MALWARE: &str = r#"{"id":"MAL-2025-1","modified":"2025-02-03T18:56:55Z","summary":"Malicious code in evil (npm)",
+"affected":[{"package":{"name":"evil","ecosystem":"npm"},"versions":["1.0.0"]}]}"#;
+
+/// A native lock whose roots are the given `(registry, name, version)` packages.
+fn osv_project(
+    label: &str,
+    packages: &[(&str, &str, &str)],
+) -> (tapid_test_support::TempProject, Vec<u8>) {
+    let project = tapid_test_support::TempProject::new(label).unwrap();
+    let manifest = br#"{"name":"audit","version":"1.0.0"}"#;
+    project.write("package.json", manifest).unwrap();
+    let mut lock = Lockfile::new(&format!("sha256-{:x}", Sha256::digest(manifest))).unwrap();
+    let locked = packages
+        .iter()
+        .map(|(registry, name, version)| {
+            tapid_lockfile::LockedPackage::new_with_provenance(
+                registry,
+                name,
+                version,
+                &format!("sha512-{}==", "A".repeat(86)),
+                &format!("sha256-{}", "a".repeat(64)),
+                tapid_lockfile::RegistryIntegrityProvenance::RegistryDeclared,
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let roots = locked.iter().map(|p| p.key()).collect::<Vec<_>>();
+    lock.insert_packages(locked).unwrap();
+    lock.set_roots(roots).unwrap();
+    let bytes = lock.to_json().unwrap().into_bytes();
+    project.write("tapid.lock", &bytes).unwrap();
+    (project, bytes)
+}
+
+fn osv_db(records: &[(&str, &str)]) -> tapid_test_support::TempProject {
+    let db = tapid_test_support::TempProject::new("osv-db").unwrap();
+    for (name, body) in records {
+        db.write(name, body.as_bytes()).unwrap();
+    }
+    db
+}
+
+fn audit_json(project: &Path, args: &[&str]) -> (Option<i32>, serde_json::Value) {
+    let mut all = vec!["audit", "--json"];
+    all.extend_from_slice(args);
+    let output = run(project, &all);
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (
+        output.status.code(),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+const NPM: &str = "https://registry.npmjs.org";
+
+#[test]
+fn osv_snapshot_findings_fail_audit_with_typed_unauthenticated_reports() {
+    let (project, lock) = osv_project("osv-findings", &[(NPM, "lodash", "4.17.20")]);
+    let db = osv_db(&[("GHSA-35jh-r3h4-6jhm.json", OSV_LODASH)]);
+    let db_path = db.path().to_str().unwrap();
+    let (code, value) = audit_json(project.path(), &["--advisory-db", db_path]);
+    assert_eq!(code, Some(1), "{value}");
+    let data = &value["data"];
+    assert_eq!(data["assessment"], "findings");
+    assert_eq!(data["provider"], "osv_snapshot");
+    assert_eq!(data["authenticated"], false);
+    assert_eq!(data["live_requests"], 0);
+    assert_eq!(data["coverage"]["complete"], true);
+    assert_eq!(data["coverage"]["artifact"], "not_checked");
+    assert!(
+        data["advisory_source"]["digest"]
+            .as_str()
+            .unwrap()
+            .starts_with("sha256-")
+    );
+    let finding = &data["findings"][0];
+    assert_eq!(finding["source"], "osv_snapshot");
+    assert_eq!(finding["subject"]["package"]["name"], "lodash");
+    assert_eq!(finding["subject"]["package"]["version"], "4.17.20");
+    assert_eq!(finding["report"]["id"], "GHSA-35jh-r3h4-6jhm");
+    assert_eq!(finding["report"]["classification"], "advisory");
+    assert_eq!(finding["report"]["severity"], "high");
+    assert_eq!(finding["report"]["fixes"][0]["version"], "4.17.21");
+    // Read-only: no project state is created or changed.
+    assert_eq!(fs::read(project.path().join("tapid.lock")).unwrap(), lock);
+    assert!(!project.path().join("node_modules").exists());
+
+    let (code, value) = audit_json(
+        project.path(),
+        &["--advisory-db", db_path, "--threshold", "critical"],
+    );
+    assert_eq!(code, Some(0), "{value}");
+    assert_eq!(value["data"]["assessment"], "below_threshold");
+
+    let human = run(project.path(), &["audit", "--advisory-db", db_path]);
+    assert_eq!(human.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("GHSA-35jh-r3h4-6jhm"), "{text}");
+    assert!(text.contains("unauthenticated"), "{text}");
+}
+
+#[test]
+fn osv_snapshot_clean_graph_passes_and_malware_always_fails() {
+    let db = osv_db(&[("a.json", OSV_LODASH), ("b.json", OSV_MALWARE)]);
+    let db_path = db.path().to_str().unwrap();
+    let (clean, _) = osv_project("osv-clean", &[(NPM, "lodash", "4.17.21")]);
+    let (code, value) = audit_json(clean.path(), &["--advisory-db", db_path]);
+    assert_eq!(code, Some(0), "{value}");
+    assert_eq!(value["data"]["assessment"], "no_known_findings");
+    assert_eq!(value["data"]["coverage"]["checked_packages"], 1);
+
+    let (bad, _) = osv_project("osv-malware", &[(NPM, "evil", "1.0.0")]);
+    let (code, value) = audit_json(
+        bad.path(),
+        &["--advisory-db", db_path, "--threshold", "critical"],
+    );
+    assert_eq!(code, Some(1), "{value}");
+    assert_eq!(
+        value["data"]["findings"][0]["report"]["classification"],
+        "reported_malware"
+    );
+}
+
+#[test]
+fn osv_snapshot_never_covers_other_origins() {
+    // A private package sharing a public name is not matched, and is not clean.
+    let db = osv_db(&[("a.json", OSV_LODASH)]);
+    let (project, _) = osv_project(
+        "osv-private",
+        &[("https://registry.example", "lodash", "4.17.20")],
+    );
+    let (code, value) = audit_json(
+        project.path(),
+        &["--advisory-db", db.path().to_str().unwrap()],
+    );
+    assert_eq!(code, Some(3), "{value}");
+    assert_eq!(value["data"]["assessment"], "incomplete");
+    assert_eq!(value["data"]["findings"], serde_json::json!([]));
+    assert_eq!(
+        value["data"]["coverage"]["unsupported"][0]["reason"],
+        "origin_not_covered"
+    );
+}
+
+#[test]
+fn osv_snapshot_inputs_must_be_external_valid_and_fresh() {
+    let (project, _) = osv_project("osv-inputs", &[(NPM, "lodash", "4.17.21")]);
+    project
+        .write("advisories/a.json", OSV_LODASH.as_bytes())
+        .unwrap();
+    let inside = project.path().join("advisories");
+    let (code, value) = audit_json(project.path(), &["--advisory-db", inside.to_str().unwrap()]);
+    assert_eq!(code, Some(3));
+    assert_eq!(
+        value["errors"][0]["code"],
+        "AUDIT_PROVIDER_INPUT_IN_PROJECT"
+    );
+
+    let broken = osv_db(&[("bad.json", "{")]);
+    let (code, value) = audit_json(
+        project.path(),
+        &["--advisory-db", broken.path().to_str().unwrap()],
+    );
+    assert_eq!(code, Some(3));
+    assert_eq!(value["errors"][0]["code"], "AUDIT_ADVISORY_DB_INVALID");
+
+    let old = osv_db(&[("b.json", OSV_MALWARE)]);
+    let (code, value) = audit_json(
+        project.path(),
+        &[
+            "--advisory-db",
+            old.path().to_str().unwrap(),
+            "--max-advisory-age",
+            "1",
+        ],
+    );
+    assert_eq!(code, Some(3), "{value}");
+    assert_eq!(value["data"]["freshness"], "stale");
+
+    let conflict = run(
+        project.path(),
+        &[
+            "audit",
+            "--advisory-db",
+            old.path().to_str().unwrap(),
+            "--provider-config",
+            "x",
+        ],
+    );
+    assert_eq!(conflict.status.code(), Some(2));
+}
+
+#[test]
+fn osv_snapshot_checks_imported_npm_locks() {
+    let project = tapid_test_support::TempProject::new("osv-imported").unwrap();
+    let manifest = r#"{"name":"audit","version":"1.0.0","dependencies":{"lodash":"4.17.20"}}"#;
+    project.write("package.json", manifest.as_bytes()).unwrap();
+    let npm = serde_json::json!({"lockfileVersion":3,"packages":{
+        "":serde_json::from_str::<serde_json::Value>(manifest).unwrap(),
+        "node_modules/lodash":{
+            "version":"4.17.20", "resolved":"https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz",
+            "integrity":format!("sha512-{}==", "A".repeat(86))
+        }
+    }});
+    let imported = tapid_lockfile::ImportedNpmLockfile::import(
+        &npm.to_string(),
+        manifest,
+        &format!("sha256-{:x}", Sha256::digest(manifest.as_bytes())),
+    )
+    .unwrap()
+    .to_json()
+    .unwrap();
+    project.write("tapid.lock", imported.as_bytes()).unwrap();
+    let db = osv_db(&[("a.json", OSV_LODASH)]);
+    let (code, value) = audit_json(
+        project.path(),
+        &["--advisory-db", db.path().to_str().unwrap()],
+    );
+    assert_eq!(code, Some(1), "{value}");
+    assert_eq!(value["data"]["lock_format"], "imported_npm");
+    assert_eq!(
+        value["data"]["findings"][0]["report"]["id"],
+        "GHSA-35jh-r3h4-6jhm"
+    );
+}
+
+#[test]
+fn osv_snapshot_keeps_missing_peer_providers_incomplete() {
+    let project = tapid_test_support::TempProject::new("osv-peer").unwrap();
+    let manifest = br#"{"name":"audit","version":"1.0.0"}"#;
+    project.write("package.json", manifest).unwrap();
+    let peer = tapid_core::PeerContext::default()
+        .with("provider".parse().unwrap(), "1.0.0".parse().unwrap());
+    let platform = tapid_core::PlatformContext::new(None, None, None).unwrap();
+    let consumer = tapid_lockfile::LockedPackage::new_with_context_and_provenance(
+        NPM,
+        "consumer",
+        "1.0.0",
+        &format!("sha512-{}==", "A".repeat(86)),
+        &format!("sha256-{}", "a".repeat(64)),
+        (&peer, &platform),
+        tapid_lockfile::RegistryIntegrityProvenance::RegistryDeclared,
+    )
+    .unwrap();
+    let key = consumer.key();
+    let mut lock = Lockfile::new(&format!("sha256-{:x}", Sha256::digest(manifest))).unwrap();
+    lock.insert_package(consumer).unwrap();
+    lock.set_roots([key]).unwrap();
+    project
+        .write("tapid.lock", lock.to_json().unwrap().as_bytes())
+        .unwrap();
+    let db = osv_db(&[("a.json", OSV_LODASH)]);
+    let (code, value) = audit_json(
+        project.path(),
+        &["--advisory-db", db.path().to_str().unwrap()],
+    );
+    assert_eq!(code, Some(3), "{value}");
+    assert_eq!(value["data"]["graph_coverage"]["unresolved_peers"], 1);
+}
+
+#[test]
+fn osv_online_is_explicit_and_exclusive() {
+    let (project, _) = osv_project("osv-online-flags", &[(NPM, "lodash", "4.17.21")]);
+    let db = osv_db(&[("a.json", OSV_LODASH)]);
+    let conflict = run(
+        project.path(),
+        &[
+            "audit",
+            "--advisory-online",
+            "--advisory-db",
+            db.path().to_str().unwrap(),
+        ],
+    );
+    assert_eq!(conflict.status.code(), Some(2));
+    let help = run(project.path(), &["audit", "--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--advisory-online"));
+}
