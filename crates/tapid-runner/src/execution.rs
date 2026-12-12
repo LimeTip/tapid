@@ -879,6 +879,7 @@ pub struct ContainmentSupport {
     backend: BackendIdentity,
     platform: Option<String>,
     reason: Option<String>,
+    reason_code: Option<crate::host::ContainmentUnavailableReason>,
     requested: EnforcementDimensions,
     declared: EnforcementDimensions,
     observed: EnforcementDimensions,
@@ -901,6 +902,7 @@ impl ContainmentSupport {
             backend,
             platform: Some(std::env::consts::OS.to_owned()),
             reason: None,
+            reason_code: None,
             requested,
             declared,
             observed,
@@ -922,6 +924,7 @@ impl ContainmentSupport {
             backend,
             platform: Some(platform.into()),
             reason: Some(reason.into()),
+            reason_code: Some(crate::host::ContainmentUnavailableReason::Unclassified),
             requested,
             declared,
             observed,
@@ -973,6 +976,21 @@ impl ContainmentSupport {
 
     pub fn unsupported_reason(&self) -> Option<&str> {
         self.reason.as_deref()
+    }
+
+    /// Stable classification of [`Self::unsupported_reason`]; `None` when supported.
+    pub fn unsupported_reason_code(&self) -> Option<crate::host::ContainmentUnavailableReason> {
+        self.reason_code
+    }
+
+    /// Classify an unsupported report. Supported reports keep no reason.
+    // Windows refusals are policy combinations, not host prerequisites, so they stay unclassified.
+    #[cfg_attr(windows, allow(dead_code))]
+    fn because(mut self, reason: crate::host::ContainmentUnavailableReason) -> Self {
+        if self.availability == SupportAvailability::Unsupported {
+            self.reason_code = Some(reason);
+        }
+        self
     }
 }
 
@@ -1405,6 +1423,7 @@ pub struct ExecutionError {
     category: ExecutionErrorCategory,
     message: String,
     completion: Option<CompletionEvidence>,
+    containment_reason: Option<crate::host::ContainmentUnavailableReason>,
 }
 
 impl ExecutionError {
@@ -1413,7 +1432,31 @@ impl ExecutionError {
             category,
             message: message.into(),
             completion: None,
+            containment_reason: None,
         }
+    }
+
+    /// Classify an unsupported-containment failure. Other categories keep no reason.
+    fn because(mut self, reason: crate::host::ContainmentUnavailableReason) -> Self {
+        if self.category == ExecutionErrorCategory::UnsupportedContainment {
+            self.containment_reason = Some(reason);
+        }
+        self
+    }
+
+    /// Why containment is unavailable, for `UnsupportedContainment` failures.
+    ///
+    /// Failures without a more specific classification report
+    /// [`crate::ContainmentUnavailableReason::Unclassified`]; other categories report `None`.
+    /// Classified reasons come only from checks made before process creation. An unclassified
+    /// failure may follow process creation, so it does not establish that no child ran.
+    pub fn containment_unavailable_reason(
+        &self,
+    ) -> Option<crate::host::ContainmentUnavailableReason> {
+        (self.category == ExecutionErrorCategory::UnsupportedContainment).then(|| {
+            self.containment_reason
+                .unwrap_or(crate::host::ContainmentUnavailableReason::Unclassified)
+        })
     }
 
     fn with_completion(mut self, completion: CompletionEvidence) -> Self {
@@ -1822,6 +1865,7 @@ mod platform_backend {
             EnforcementDimensions::none(),
             EnforcementDimensions::none(),
         )
+        .because(crate::host::ContainmentUnavailableReason::PlatformUnsupported)
     }
 }
 

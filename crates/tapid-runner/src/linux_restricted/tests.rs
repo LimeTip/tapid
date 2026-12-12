@@ -818,3 +818,54 @@ fn host_probe_reports_kernel_seccomp_support_not_filter_construction() {
         .map(|(_, value)| value.clone());
     assert_eq!(fact, Some(crate::host::HostFactValue::Bool(kernel)));
 }
+
+#[test]
+fn restricted_support_classifies_configured_limits() {
+    let root = root();
+    let policy = SandboxPolicy::new_with_assurance(
+        SandboxMode::Required,
+        AssuranceLevel::Restricted,
+        FilesystemPolicy::new(vec![".".into()], vec![]).unwrap(),
+        false,
+        vec![],
+        true,
+        ExecutionLimits::new(Some(1), None, None, None).unwrap(),
+    )
+    .unwrap();
+    let support = containment_support(&request(&root, "true", policy));
+    assert!(!support.is_supported());
+    let expected = match landlock_abi() {
+        None => crate::ContainmentUnavailableReason::LandlockUnavailable,
+        Some(abi) if abi < 3 => crate::ContainmentUnavailableReason::LandlockAbiTooOld,
+        Some(_) => crate::ContainmentUnavailableReason::ResourceLimitsUnsupported,
+    };
+    assert_eq!(support.unsupported_reason_code(), Some(expected));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn managed_tree_support_classifies_missing_required_limits() {
+    let root = root();
+    let policy = SandboxPolicy::new_with_assurance(
+        SandboxMode::Required,
+        AssuranceLevel::ManagedTree,
+        FilesystemPolicy::new(vec![".".into()], vec![]).unwrap(),
+        false,
+        vec![],
+        true,
+        ExecutionLimits::default(),
+    )
+    .unwrap();
+    let support = containment_support(&request(&root, "true", policy));
+    assert!(!support.is_supported());
+    let code = support.unsupported_reason_code().unwrap();
+    // Earlier host prerequisites may fail first; an unclassified refusal is never acceptable.
+    assert_ne!(code, crate::ContainmentUnavailableReason::Unclassified);
+    if landlock_abi().is_some_and(|abi| abi >= 3) && locate_unshare().is_ok() {
+        assert_eq!(
+            code,
+            crate::ContainmentUnavailableReason::RequiredLimitsMissing
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

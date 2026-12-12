@@ -154,7 +154,8 @@ pub(super) fn containment_support(request: &ExecutionRequest) -> ContainmentSupp
         );
     }
     if request.policy().assurance() != AssuranceLevel::Restricted {
-        return unsupported("native macOS ManagedTree containment is unsupported");
+        return unsupported("native macOS ManagedTree containment is unsupported")
+            .because(crate::host::ContainmentUnavailableReason::AssuranceLevelUnsupported);
     }
     let limits = request.policy().limits();
     if limits.timeout_seconds().is_some()
@@ -164,7 +165,8 @@ pub(super) fn containment_support(request: &ExecutionRequest) -> ContainmentSupp
     {
         return unsupported(
             "native macOS Restricted cannot enforce configured timeout, output, process-count, or memory limits",
-        );
+        )
+        .because(crate::host::ContainmentUnavailableReason::ResourceLimitsUnsupported);
     }
     if let Err(reason) = support_probes() {
         return unsupported(reason);
