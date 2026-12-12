@@ -88,7 +88,7 @@ test('complete ledger binds signed assets, authorization, plan, platforms and re
   // Use the canonical release asset order, independent of host collation.
   signed.assets.sort((a, b) => expectedAssets(unsigned.tag).indexOf(a.name) - expectedAssets(unsigned.tag).indexOf(b.name));
   const needs = Object.fromEntries(['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke', 'publish'].map(stage => [stage, { result: 'success' }]));
-  const names = [ ...['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15-intel', 'macos-14', 'windows-latest', 'windows-11-vs2026-arm'].map(runner => `verify / Install and execute (${runner})`), 'smoke / Unix installer (ubuntu-latest)', 'smoke / Unix installer (macos-latest)', 'smoke / Windows installer' ];
+  const names = [ ...['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15-intel', 'macos-15', 'windows-latest', 'windows-11-vs2026-arm'].map(runner => `verify / Install and execute (${runner})`), 'smoke / Unix installer (ubuntu-latest)', 'smoke / Unix installer (macos-latest)', 'smoke / Windows installer' ];
   const jobs = names.map((name, i) => ({ ...job, id: i + 1, name, conclusion: 'success' }));
   const files = {
     preparation_pr: 115,
