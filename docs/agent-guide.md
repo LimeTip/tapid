@@ -1,6 +1,6 @@
 # Tapid agent guide v1
 
-Fixture-tested: CLI source version 0.0.13, JSON schema 1.
+Fixture-tested: CLI source version 0.0.14, JSON schema 1.
 `tapid --json --version` identifies the binary, not capabilities. Check
 [JSON contracts](json-results.md).
 
