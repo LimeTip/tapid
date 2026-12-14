@@ -223,7 +223,10 @@ test("agent guide matches targeted update and trusted run-result contracts", () 
     guide,
     /Named `update` preserves unrelated valid root\/transitive pins;/,
   );
-  assert.match(guide, /Unnamed update refreshes all/);
+  assert.match(
+    guide,
+    /Unnamed update refreshes all root and\s+transitive pins across the full graph\./,
+  );
   assert.match(guide, /tapid run SCRIPT --result-file PATH/);
   assert.match(
     guide,
