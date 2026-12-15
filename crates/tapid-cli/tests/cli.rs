@@ -6711,7 +6711,7 @@ fn dependency_lifecycle_sandbox_only_override_skips_hooks_with_a_dependency_cycl
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    for hook in ["preinstall", "install", "postinstall", "prepare"] {
+    for hook in ["preinstall", "install", "postinstall"] {
         assert!(
             stderr.contains(&format!(
                 "skipped dependency lifecycle hook {hook} for native-demo@1.0.0"
@@ -6719,6 +6719,10 @@ fn dependency_lifecycle_sandbox_only_override_skips_hooks_with_a_dependency_cycl
             "{stderr}"
         );
     }
+    assert!(
+        !stderr.contains("dependency lifecycle hook prepare"),
+        "{stderr}"
+    );
     assert!(
         !project
             .path()
@@ -6910,7 +6914,7 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
             String::from_utf8_lossy(&output.stderr)
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
-        for hook in ["preinstall", "install", "postinstall", "prepare"] {
+        for hook in ["preinstall", "install", "postinstall"] {
             assert!(
                 stderr.contains(&format!(
                     "skipped dependency lifecycle hook {hook} for native-demo@1.0.0"
@@ -6918,6 +6922,10 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
                 "{stderr}"
             );
         }
+        assert!(
+            !stderr.contains("dependency lifecycle hook prepare"),
+            "{stderr}"
+        );
         assert!(
             !project
                 .path()
@@ -6952,7 +6960,7 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        3
     );
     assert_eq!(
         result["lifecycle"]["packages"][0]["hooks"][0]["authorization"],
@@ -6965,9 +6973,9 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
     let details = result["warning_details"]
         .as_array()
         .expect("structured warning occurrences");
-    assert_eq!(details.len(), 8);
+    assert_eq!(details.len(), 6);
     for package in ["native-demo", "second-demo"] {
-        for hook in ["preinstall", "install", "postinstall", "prepare"] {
+        for hook in ["preinstall", "install", "postinstall"] {
             assert!(
                 details
                     .iter()
