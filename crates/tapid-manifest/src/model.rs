@@ -26,6 +26,8 @@ impl DependencyKind {
 pub struct PackageManifest {
     pub(crate) name: PackageName,
     pub(crate) version: PackageVersion,
+    /// False when a private manifest omitted `version`; `version` is then a placeholder.
+    pub(crate) version_declared: bool,
     pub(crate) private: bool,
     pub(crate) description: Option<String>,
     pub(crate) license: Option<String>,
@@ -70,6 +72,7 @@ impl PackageManifest {
             version: version
                 .parse()
                 .map_err(ManifestError::InvalidPackageVersion)?,
+            version_declared: true,
             private,
             description: None,
             license: None,
@@ -266,7 +269,7 @@ impl PackageManifest {
     pub fn to_json(&self) -> String {
         let document = ManifestDocument {
             name: self.name.to_string(),
-            version: self.version.to_string(),
+            version: self.version_declared.then(|| self.version.to_string()),
             private: self.private,
             description: self.description.as_deref(),
             license: self.license.as_deref(),
@@ -301,7 +304,8 @@ impl PackageManifest {
 #[derive(Serialize)]
 struct ManifestDocument<'a> {
     name: String,
-    version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
     private: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<&'a str>,

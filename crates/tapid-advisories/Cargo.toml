@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tapid-protocol = { version = "0.0.6", path = "../tapid-protocol" }
+tapid-registry-client = { version = "0.0.8", path = "../tapid-registry-client" }
 
 [dev-dependencies]
 tapid-test-support = { version = "0.0.3", path = "../tapid-test-support" }

@@ -11,7 +11,7 @@ rust-version.workspace = true
 
 [dependencies]
 tapid-archive = { version = "0.0.6", path = "../tapid-archive" }
-tapid-core = { version = "0.0.7", path = "../tapid-core" }
+tapid-core = { version = "0.0.8", path = "../tapid-core" }
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"

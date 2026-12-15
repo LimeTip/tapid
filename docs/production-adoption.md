@@ -40,6 +40,45 @@ Rollback means redeploying the previously approved application artifact with its
 
 For the implementation scope and precise limitations, see [compatibility.md](compatibility.md) and [platform-validation.md](platform-validation.md). Planned work is not evidence: the relevant tracked implementation/acceptance items include [#150](https://github.com/LimeTip/tapid/issues/150), [#151](https://github.com/LimeTip/tapid/issues/151), [#152](https://github.com/LimeTip/tapid/issues/152), [#153](https://github.com/LimeTip/tapid/issues/153), [#154](https://github.com/LimeTip/tapid/issues/154), [#155](https://github.com/LimeTip/tapid/issues/155), [#156](https://github.com/LimeTip/tapid/issues/156), [#157](https://github.com/LimeTip/tapid/issues/157), and [#164](https://github.com/LimeTip/tapid/issues/164). These links track implementation; this document defines the adoption decision and evidence standard.
 
+## Gate status
+
+Status of each gate as of the evidence below. “Open” means no production claim is permitted. This table records what automation can establish; it promotes nothing.
+
+| Gate | Status | Evidence or blocker | Who can close it |
+|---|---|---|---|
+| Stable immutable release (#3, #115, #123, #124) | Open | v0.0.x development releases only. Release automation exists ([release-automation.md](release-automation.md)); no stable tag has an evidence record | Maintainer: cut and approve a stable release |
+| Synthetic fixture and npm baseline | Automated | News-site fixture runs in CI on Ubuntu 24.04 / Node 22 | CI |
+| Real-project parity, Linux x64 | Automated, partial | Nightly real-project lane, below. Two of four projects install and pass with Tapid; the others stop on tracked gaps | CI; gaps need Rust fixes |
+| Real-project evaluation of independently maintained applications (#307) | Open | The harness uses pinned, purpose-built fixtures with ordinary dependencies. It is not the five external pilot projects #307 asks for, and it records no maintainer, user or manual-step data | Maintainer: choose pilot projects and consent; participants |
+| npm lockfile migration (#151) | Partial | `import-package-lock` plus frozen and offline replay pass for Express, React/TypeScript and a conflicting-version workspace. A lock containing a package whose own manifest has nested `overrides` (rollup, through Vite) fails to install ([#344](https://github.com/LimeTip/tapid/issues/344)) | Rust fix |
+| Workspaces (#154, #230) | Partial | Import, install, replay and graph identity pass. Native resolution and `add`/`update` fail when members need different versions of one dependency (#230) | Rust fix |
+| Native resolution parity | Informational | Fresh resolution can select different patch versions than npm on the same day (Express: 84 reachable packages against npm's 81, no source or integrity mismatches). Compare graphs, never assume equality | Operator review per release |
+| Dependency lifecycle scripts (#155) | Suppressed | Both package managers run without scripts in the lane, so packages that rely on install scripts are outside this evidence | Maintainer decision on opt-in support |
+| Platform breadth | Open | Real-project lane covers Linux x64 only. macOS, Windows, arm64 and a second independent environment are not covered | CI matrix expansion, Maintainer review of cost |
+| Operational canary and rollback on a real service | Open | The lane proves the file-level rollback: Tapid leaves `package-lock.json` byte-identical and `npm ci` restores a working tree. A canary on a deployed service needs an operator | Operator |
+| Security review, owner and support route | Open | Not automatable | Maintainer |
+| Performance benchmarks (#308) | Open | Step durations are retained in each run but are not benchmarks: single run, debug build, shared runner | Dedicated benchmark work |
+
+### Real-project evaluation lane
+
+`tests/real-projects/evaluate.ts` copies each fixture, installs it with npm to form a baseline, then with Tapid in two modes:
+
+- **import:** `tapid import-package-lock`, `tapid lock verify`, `tapid install --frozen`, then frozen and offline replay with an unchanged `tapid.lock`. The installed graph must match npm's (identity, version, source, integrity, dependency and peer edges). The project's own build, test and start checks run against the Tapid tree. Maintenance then runs `tapid add`, `tapid remove` and `tapid update`, and a rollback step checks that `package-lock.json` is unchanged and that `npm ci` restores a passing project.
+- **native:** `tapid install` from `package.json` alone, replay, and an informational graph comparison with a fresh npm resolution, plus the same build, test and start checks.
+
+Both package managers run with lifecycle scripts disabled. App checks run through the shell with project-local binaries on `PATH`, not through `tapid run`, so containment is not part of this evidence. A step that fails for a documented reason is reported as `known-gap` with its issue and does not fail the lane; any other failure does.
+
+`.github/workflows/real-projects.yml` runs it nightly, on demand, and on pull requests that change the harness or fixtures. Other pull requests do not run it. It publishes `report.md`, `results.json` and the graph reports as the `real-project-evaluation` artifact and in the job summary.
+
+| Project | Covers | import | native |
+|---|---|---|---|
+| `express-service` | Express 4 with common middleware, 81 packages | Pass, identical graph | Pass, graph drift reported |
+| `react-ts-app` | React 18, TypeScript, react-router with peers | Pass, identical graph | Pass, identical graph |
+| `workspace-conflicts` | npm workspace with three semver majors across root and members | Install, replay, identical name@version set and app checks pass. `add` and `update` fail ([#230](https://github.com/LimeTip/tapid/issues/230)) | Install fails ([#230](https://github.com/LimeTip/tapid/issues/230)) |
+| `vite-react-ts` | Vite, plugin-react, optional platform binaries | Install fails on rollup's nested `overrides` ([#344](https://github.com/LimeTip/tapid/issues/344)) | Install fails: unresolved peer `@babel/core` through a transitive dependency (no tracking issue yet) |
+
+Run locally with `node --experimental-strip-types tests/real-projects/evaluate.ts --tapid <binary>`; it needs the public npm registry. Observations from the first run (Tapid 0.0.14, Linux x64, Node 22.23.5, npm 10.9.9): `tapid add` followed by `tapid remove` restores `package.json` semantically but rewrites key order, and the shared graph comparator rejects workspace link entries, so workspace parity compares installed `name@version` sets instead.
+
 ## What `tapid run` does and does not establish
 
 `tapid run <SCRIPT> -- <ARGS...>` is an optional convenience: Tapid reads a project script and invokes it through the platform shell (`/bin/sh` on Unix-like systems or `cmd.exe` on Windows), with project-local tools on `PATH` and arguments forwarded after `--`. Node executes Node.js programs that the script invokes; Tapid itself is not a JavaScript runtime. This convenience is not needed for Tapid package install, lockfile generation, or replay; users can use their ordinary runtime/tooling and deployment workflow.
@@ -52,7 +91,7 @@ Every item below is required for the exact release/commit and each claimed suppo
 
 1. **Identity and release integrity:** tag, source commit, workflow/check IDs, artifact name and SHA-256, version output, and installer/upgrade read-back agree. Record integrity limitations and provenance honestly.
 2. **Feature contract:** list each claimed feature and excluded feature; link to compatibility rows and acceptance cases. Unsupported inputs fail clearly before state mutation.
-3. **Representative compatibility:** pass the committed synthetic fixture and its npm baseline, including clean install, frozen and offline replay where claimed, build/test/start, readiness marker, deterministic package identity/version/source/integrity comparison, and documented diffs. The fixture is necessary evidence, never sufficient on its own.
+3. **Representative compatibility:** pass the committed synthetic fixture and its npm baseline, including clean install, frozen and offline replay where claimed, build/test/start, readiness marker, deterministic package identity/version/source/integrity comparison, and documented diffs. The fixture is necessary evidence, never sufficient on its own. The [real-project lane](#real-project-evaluation-lane) adds further pinned projects; it supplements the fixture and does not replace the pilot evaluation in #307.
 4. **Platform breadth:** for every claimed OS/architecture/runtime tuple, run the full acceptance flow on a clean hosted runner and a second independent clean environment; record exact images, tool versions, binary digest, command logs and results. Repeatability across workers is required; one developer machine or one fixture execution does not qualify.
 5. **Operational recovery:** complete the canary and rollback drill below; preserve logs and compare outputs. Verify the prior npm deployment can be restored without overwriting source or either lockfile.
 6. **Security and support:** review threat/compatibility changes, outstanding advisories and release limitations; record owner, response window, escalation/contact route, and explicit go/no-go decision. Any unverified feature stays pending and outside the production claim.

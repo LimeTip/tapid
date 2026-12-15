@@ -1468,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "tapid"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -1512,6 +1512,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tapid-protocol",
+ "tapid-registry-client",
  "tapid-test-support",
 ]
 
@@ -1539,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-core"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "base64 0.22.1",
  "semver",
@@ -1583,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-policy"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -1600,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-publish"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "sha2 0.10.9",
  "tapid-core",
@@ -1609,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-registry-client"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "httpdate",
  "reqwest",
@@ -1624,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-release-client"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -1637,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-resolver"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "proptest",
  "semver",
@@ -1674,6 +1675,7 @@ dependencies = [
  "tapid-attestations",
  "tapid-core",
  "tapid-protocol",
+ "tapid-registry-client",
  "tapid-signatures",
  "tapid-test-support",
  "windows-sys 0.52.0",
@@ -1681,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-signatures"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",

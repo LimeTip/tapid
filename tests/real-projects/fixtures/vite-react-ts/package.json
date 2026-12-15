@@ -1,0 +1,23 @@
+{
+  "name": "vite-react-ts-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vite, React and TypeScript application whose bundler ships platform-specific optional binaries.",
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test \"test/*.test.js\"",
+    "start": "node test/serve.js"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.18",
+    "@types/react-dom": "18.3.5",
+    "@vitejs/plugin-react": "4.3.4",
+    "typescript": "5.7.2",
+    "vite": "5.4.11"
+  }
+}

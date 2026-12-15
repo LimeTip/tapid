@@ -10,6 +10,7 @@ mod dependency_edits;
 pub(crate) use dependency_edits::dependency_edits;
 mod explain;
 mod lock_graph;
+mod messages;
 pub(crate) use lock_graph::lock_graph;
 mod outdated;
 mod preview;
@@ -271,7 +272,19 @@ fn status_text(value: &mut Value, pointer: &str, truncated: &mut Vec<String>) {
     }
 }
 
-fn emit(result: Value, status: u8) -> ExitCode {
+/// Give every error entry a fixed `message` for its stable code (additive in schema 1).
+pub(super) fn add_error_messages(result: &mut Value) {
+    if let Some(errors) = result["errors"].as_array_mut() {
+        for error in errors {
+            if let Some(code) = error["code"].as_str() {
+                error["message"] = json!(messages::for_code(code));
+            }
+        }
+    }
+}
+
+fn emit(mut result: Value, status: u8) -> ExitCode {
+    add_error_messages(&mut result);
     // One newline-terminated object. A broken output channel is an I/O failure.
     let mut stdout = std::io::stdout().lock();
     if serde_json::to_writer(&mut stdout, &result).is_err() || stdout.write_all(b"\n").is_err() {
