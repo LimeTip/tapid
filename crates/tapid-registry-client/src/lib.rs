@@ -8,6 +8,7 @@ mod jsr;
 mod models;
 mod npm;
 mod response;
+mod tls;
 mod transport;
 
 pub use artifact::download_artifact;
@@ -19,6 +20,7 @@ pub use models::{
     RegistryKind, RegistryPackageId, RegistrySnapshot,
 };
 pub use npm::{NpmPackageEvidence, NpmRegistry};
+pub use tls::{CA_BUNDLE_VARIABLES, extra_root_certificates, with_extra_roots};
 pub use transport::{HttpResponse, HttpTransport, HttpsTransport};
 
 mod git;

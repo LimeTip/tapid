@@ -6,6 +6,7 @@ use super::{
     FilesystemAccess, FilesystemBindings, FilesystemGrantKind, OwnedExecutionAttempt,
     PreparationError, ResolvedSandboxPolicy, RuntimeFilesystemAdditions, Termination,
     ValidatedPreflight, evidence_for_dimensions,
+    materialize::materialize_missing_write_directories,
 };
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -1051,6 +1052,9 @@ impl ExecutionBackend for PlatformBackend {
         _request: &ExecutionRequest,
         policy: &ResolvedSandboxPolicy,
     ) -> Result<FilesystemBindings, ExecutionError> {
+        // Create absent write directories beneath the canonical project root
+        // (no symlink traversal) so the native object can be held and bound.
+        materialize_missing_write_directories(policy)?;
         FilesystemBindings::native_objects(policy)
     }
 

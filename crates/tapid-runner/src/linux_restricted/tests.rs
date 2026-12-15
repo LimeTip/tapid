@@ -869,3 +869,43 @@ fn managed_tree_support_classifies_missing_required_limits() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn missing_write_directory_is_created_inside_the_project_before_binding() {
+    let root = root();
+    let req = request(
+        &root,
+        "printf built > dist/nested/out",
+        restricted(&root, vec!["dist/nested".into()], false),
+    );
+    let outcome = execute(&req).unwrap();
+    assert_eq!(outcome.termination(), &Termination::Exited(0));
+    assert_eq!(fs::read(root.join("dist/nested/out")).unwrap(), b"built");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn missing_write_directory_below_a_symlink_is_rejected_without_creating_outside() {
+    use std::os::unix::fs::symlink;
+    let root = root();
+    let outside = root.with_extension("outside-target");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, root.join("link")).unwrap();
+    let req = request(
+        &root,
+        "true",
+        restricted(&root, vec!["link/dist".into()], false),
+    );
+    let error = execute(&req).expect_err("symlink escape must fail closed");
+    assert_eq!(error.category(), ExecutionErrorCategory::PolicyViolation);
+    assert!(!outside.join("dist").exists());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn missing_write_directory_with_parent_traversal_is_rejected_by_policy() {
+    let error = FilesystemPolicy::new(vec![".".into()], vec!["../escaped".into()])
+        .expect_err("parent traversal must be rejected before any directory is created");
+    assert_eq!(error.category(), crate::ConfigErrorCategory::InvalidPath);
+}

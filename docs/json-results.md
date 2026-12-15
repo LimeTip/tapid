@@ -46,9 +46,16 @@ Every object contains these fields:
 | `changes.paths` | Sorted, deduplicated lossless native path records for affected outputs |
 | `truncated_fields` | Sorted, deduplicated JSON pointers to display or metadata scalars shortened by the byte limit |
 | `warnings` | Sorted, deduplicated warning codes |
-| `errors` | Error objects with a stable `code`; operational errors also have `phase` of `operation` or `recovery`, and bounded typed `context` when available |
+| `errors` | Error objects with a stable `code` and a fixed `message`; operational errors also have `phase` of `operation` or `recovery`, and bounded typed `context` when available |
 | `retry` | null or typed retry advice |
 | `data` | Command-specific object, or null on failure |
+
+`errors[].message` is a fixed English summary chosen by `code`. It is identical for every
+occurrence of a code and never contains project, registry, or package text; variable detail
+stays in the typed `context`. Branch on `code`, not on `message`, because wording can change
+within schema version 1. A code without a specific summary carries a generic one. Free-form
+error text is deliberately absent from JSON, since registry-controlled text could otherwise
+reach an agent as an instruction.
 
 Help results contain `data.text`, the selected command's help text with no ANSI formatting. For example, `tapid --json help run` returns run help without launching a child. Both short and long help forms preserve their usual content. Version results contain `data.name` of `tapid` and `data.version`, the executable's package version. These informational results use `outcome: "success"`, empty errors and warnings, null project and retry, and unchanged state with no affected files. They do not read project files. Help text is presentation content, not a stable command-discovery schema; its wording and layout may change within schema version 1.
 
@@ -85,7 +92,7 @@ Class mode affects only JSON results. Human output, `tapid run` (which forwards 
 | `platform` | `os`, `arch`, `libc` (`glibc`, `musl`, or null), and `target` in the dependency preview's `os/arch/libc` form |
 | `process` | `effective_root` (null where unknown), `stdin_terminal`, `stdout_terminal` |
 | `store` | `status` of `resolved` or `unresolved`; bounded display `path`, `path_truncated`, `exists`, and `remediation` when unresolved. The directory is never created |
-| `network` | `proxy_variables`: names of set proxy variables, never their values; `registry_http_uses_proxy_variables`; `tls_trust` of `bundled_public_roots`; `custom_ca_certificates` of `unsupported` |
+| `network` | `proxy_variables`: names of set proxy variables, never their values; `registry_http_uses_proxy_variables`; `tls_trust` of `bundled_public_roots` or `bundled_public_roots_plus_ca_bundle`; `custom_ca_certificates` of `supported`; `ca_bundle_variables` (names read, in precedence order); `ca_bundle_variable_in_use` (name only, or null); `tls_verification_can_be_disabled` of `false` |
 | `containment` | `basis: "read_only_prerequisite_probe"`, `enforcement_established: false`, `backend`, `levels`, and `facts` |
 | `dependency_lifecycle_scripts` | `requires: "managed-tree"`, `default: "denied"`, plus the same `status`, `reason`, and `remediation` fields as a level |
 
@@ -368,6 +375,10 @@ request, issuer, source revision, report revision, classification, fix versions,
 check time, expiry and explicit status. Incomplete evidence takes exit 3 precedence
 over known findings; complete findings at the threshold exit 1 and complete results
 below it exit 0. Without explicit provider inputs the CLI remains unchecked and exits 3.
+In OSV mode, `data.not_checked` counts only packages the advisory source does not
+cover (`data.coverage.unsupported`). A nonzero count always means exit 3. Zero does not
+by itself mean complete coverage: a stale snapshot or recorded limitation also exits 3.
+Check `data.coverage.complete` and the exit status.
 JSON displays at most 100 evidence records, findings and failures each; scalar
 text uses the existing sanitization and 4096-byte bound. Display truncation sets
 `truncated_fields`, incomplete coverage and exit 3. Provider evidence does not
