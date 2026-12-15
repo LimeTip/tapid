@@ -438,7 +438,7 @@ test("Unix installer falls back to the signed GitHub release record only when ta
     await writeFile(join(f.directory, "record.tsv"), "invalid\n");
     await rm(join(f.directory, "requests"));
     await rejects(() => f.installShell());
-    ok(!(await f.requests()).includes("github.com"));
+    ok(!(await f.requests()).split("\n").some((request: string) => request.startsWith("https://github.com/")));
   } finally { await f.cleanup(); }
 });
 

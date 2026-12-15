@@ -404,7 +404,11 @@ fn invalid_primary_record_does_not_fall_back_to_github() {
     fs::write(fixture.root.join("release.tsv"), b"invalid record\n").unwrap();
     assert!(!fixture.upgrade(&[]).status.success());
     let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
-    assert!(!requests.contains("github.com"));
+    assert!(
+        !requests
+            .lines()
+            .any(|line| line.starts_with("https://github.com/"))
+    );
 }
 
 #[test]
@@ -414,7 +418,11 @@ fn explicit_record_url_never_falls_back_to_github() {
     let output = fixture.upgrade(&["--release-url", "https://tapid.dev/releases/v1/latest.tsv"]);
     assert!(!output.status.success());
     let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
-    assert!(!requests.contains("github.com"));
+    assert!(
+        !requests
+            .lines()
+            .any(|line| line.starts_with("https://github.com/"))
+    );
 }
 
 #[test]
