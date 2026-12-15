@@ -45,8 +45,7 @@ pub(super) fn fetch(spec: &GitDependency) -> Result<FetchedPack, String> {
                 .header(reqwest::header::ACCEPT, expected)
                 .send()
                 .map_err(|error| {
-                    let chain = crate::tls::error_chain(&error);
-                    if crate::tls::is_certificate_failure(&chain) {
+                    if crate::tls::is_certificate_failure(&crate::tls::cause_chain(&error)) {
                         format!(
                             "Git HTTPS TLS certificate failure. {}",
                             crate::tls::CERTIFICATE_HINT

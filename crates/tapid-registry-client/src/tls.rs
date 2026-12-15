@@ -55,14 +55,24 @@ pub(crate) fn extra_root_certificates_from(
 
 /// Collects a reqwest error and its causes into one line.
 pub(crate) fn error_chain(error: &reqwest::Error) -> String {
-    let mut message = error.to_string();
+    let causes = cause_chain(error);
+    if causes.is_empty() {
+        error.to_string()
+    } else {
+        format!("{error}: {causes}")
+    }
+}
+
+/// The underlying causes only. The top-level text embeds the request URL, which must not be
+/// searched when classifying a failure.
+pub(crate) fn cause_chain(error: &reqwest::Error) -> String {
+    let mut causes = Vec::new();
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
+        causes.push(cause.to_string());
         source = cause.source();
     }
-    message
+    causes.join(": ")
 }
 
 /// Whether an error chain describes a certificate-trust failure rather than a network one.

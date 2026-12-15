@@ -80,7 +80,7 @@ pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Vec<u8>, T
 fn classify_send_error(error: &reqwest::Error) -> AttemptOutcome {
     let class = request_error_class(error);
     let chain = crate::tls::error_chain(error);
-    if crate::tls::is_certificate_failure(&chain) {
+    if crate::tls::is_certificate_failure(&crate::tls::cause_chain(error)) {
         return AttemptOutcome::Fatal(TransportError::Http(format!(
             "TLS certificate failure: {chain}. {}",
             crate::tls::CERTIFICATE_HINT
@@ -562,6 +562,19 @@ mod tests {
             .build()
             .unwrap();
         transport
+    }
+
+    #[test]
+    fn request_url_containing_certificate_is_not_a_tls_failure() {
+        let client = reqwest::blocking::Client::new();
+        let error = client
+            .get("https://127.0.0.1:1/certificate")
+            .send()
+            .unwrap_err();
+        assert!(matches!(
+            classify_send_error(&error),
+            AttemptOutcome::Retry(..)
+        ));
     }
 
     #[test]
