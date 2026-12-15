@@ -46,9 +46,16 @@ Every object contains these fields:
 | `changes.paths` | Sorted, deduplicated lossless native path records for affected outputs |
 | `truncated_fields` | Sorted, deduplicated JSON pointers to display or metadata scalars shortened by the byte limit |
 | `warnings` | Sorted, deduplicated warning codes |
-| `errors` | Error objects with a stable `code`; operational errors also have `phase` of `operation` or `recovery`, and bounded typed `context` when available |
+| `errors` | Error objects with a stable `code` and a fixed `message`; operational errors also have `phase` of `operation` or `recovery`, and bounded typed `context` when available |
 | `retry` | null or typed retry advice |
 | `data` | Command-specific object, or null on failure |
+
+`errors[].message` is a fixed English summary chosen by `code`. It is identical for every
+occurrence of a code and never contains project, registry, or package text; variable detail
+stays in the typed `context`. Branch on `code`, not on `message`, because wording can change
+within schema version 1. A code without a specific summary carries a generic one. Free-form
+error text is deliberately absent from JSON, since registry-controlled text could otherwise
+reach an agent as an instruction.
 
 Help results contain `data.text`, the selected command's help text with no ANSI formatting. For example, `tapid --json help run` returns run help without launching a child. Both short and long help forms preserve their usual content. Version results contain `data.name` of `tapid` and `data.version`, the executable's package version. These informational results use `outcome: "success"`, empty errors and warnings, null project and retry, and unchanged state with no affected files. They do not read project files. Help text is presentation content, not a stable command-discovery schema; its wording and layout may change within schema version 1.
 
@@ -368,6 +375,9 @@ request, issuer, source revision, report revision, classification, fix versions,
 check time, expiry and explicit status. Incomplete evidence takes exit 3 precedence
 over known findings; complete findings at the threshold exit 1 and complete results
 below it exit 0. Without explicit provider inputs the CLI remains unchecked and exits 3.
+In OSV mode, `data.not_checked` counts only packages the advisory source does not
+cover (`data.coverage.unsupported`). It is 0 exactly when coverage is complete, so
+`not_checked > 0` and exit 0 never occur together; unchecked coverage exits 3.
 JSON displays at most 100 evidence records, findings and failures each; scalar
 text uses the existing sanitization and 4096-byte bound. Display truncation sets
 `truncated_fields`, incomplete coverage and exit 3. Provider evidence does not

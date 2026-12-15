@@ -753,3 +753,67 @@ fn osv_online_is_explicit_and_exclusive() {
     let help = run(project.path(), &["audit", "--help"]);
     assert!(String::from_utf8_lossy(&help.stdout).contains("--advisory-online"));
 }
+
+#[test]
+fn incomplete_coverage_never_exits_zero_in_any_output_mode() {
+    let db = osv_db(&[("a.json", OSV_LODASH)]);
+    let db_path = db.path().to_str().unwrap();
+    // One npm package is checked; the other origin has no advisory source.
+    let (project, _) = osv_project(
+        "osv-incomplete",
+        &[
+            (NPM, "lodash", "4.17.21"),
+            ("https://registry.example", "private", "1.0.0"),
+        ],
+    );
+    let human = run(project.path(), &["audit", "--advisory-db", db_path]);
+    assert_eq!(human.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&human.stdout).contains("Coverage complete: false"));
+    let (code, value) = audit_json(project.path(), &["--advisory-db", db_path]);
+    assert_eq!(code, Some(3), "{value}");
+    assert_eq!(value["outcome"], "partial");
+    assert_eq!(value["data"]["coverage"]["complete"], false);
+    // Only the package without an advisory source is unchecked.
+    assert_eq!(value["data"]["not_checked"], 1);
+    // Class mode must not remap audit statuses (ADR 0015).
+    let classes = run_with_env(
+        project.path(),
+        &["audit", "--json", "--advisory-db", db_path],
+        "TAPID_EXIT_CODES",
+        "classes",
+    );
+    assert_eq!(classes.status.code(), Some(3));
+    // No advisory source at all is also incomplete, never a clean pass.
+    let none = run(project.path(), &["audit"]);
+    assert_eq!(none.status.code(), Some(3));
+    // Operational audit failures carry a fixed message for the typed code.
+    let empty = tapid_test_support::TempProject::new("audit-no-lock").unwrap();
+    empty
+        .write("package.json", br#"{"name":"audit","version":"1.0.0"}"#)
+        .unwrap();
+    let (code, value) = audit_json(empty.path(), &[]);
+    assert_eq!(code, Some(3));
+    assert_eq!(value["errors"][0]["code"], "AUDIT_LOCK_UNREADABLE");
+    assert!(
+        value["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was audited")
+    );
+}
+
+#[test]
+fn osv_clean_audit_reports_no_unchecked_occurrences() {
+    let db = osv_db(&[("a.json", OSV_LODASH)]);
+    let db_path = db.path().to_str().unwrap();
+    let (project, _) = osv_project("osv-clean-counts", &[(NPM, "lodash", "4.17.21")]);
+    let (code, value) = audit_json(project.path(), &["--advisory-db", db_path]);
+    assert_eq!(code, Some(0), "{value}");
+    assert_eq!(value["data"]["coverage"]["complete"], true);
+    assert_eq!(value["data"]["not_checked"], 0);
+    let human = run(project.path(), &["audit", "--advisory-db", db_path]);
+    assert_eq!(human.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("Unchecked occurrences: 0"), "{text}");
+    assert!(!text.contains("(not checked)"), "{text}");
+}
