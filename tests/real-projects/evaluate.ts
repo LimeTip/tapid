@@ -61,13 +61,13 @@ export const knownGaps: Record<string, Record<string, string>> = {
 const sha = (path: string) =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
 
-function sh(
-  command: string,
+function exec(
+  argv: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs = 600_000,
 ): { ok: boolean; output: string } {
-  const result = spawnSync("sh", ["-c", command], {
+  const result = spawnSync(argv[0], argv.slice(1), {
     cwd,
     env,
     encoding: "utf8",
@@ -116,14 +116,23 @@ class Run {
 }
 
 function must(
-  command: string,
+  argv: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs?: number,
 ): string {
-  const { ok, output } = sh(command, cwd, env, timeoutMs);
-  if (!ok) throw new Error(`${command}\n${output}`);
+  const { ok, output } = exec(argv, cwd, env, timeoutMs);
+  if (!ok) throw new Error(`${argv.join(" ")}\n${output}`);
   return output;
+}
+
+// A package.json script is shell text by definition; it comes from the committed fixture.
+function mustScript(
+  script: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): string {
+  return must(["sh", "-c", script], cwd, env);
 }
 
 function copyProject(name: string, destination: string, withNpmLock: boolean) {
@@ -143,7 +152,7 @@ function runScript(
   env: NodeJS.ProcessEnv,
 ): string {
   const bin = join(root, "node_modules", ".bin");
-  return must(scriptCommand(root, script), root, {
+  return mustScript(scriptCommand(root, script), root, {
     ...env,
     PATH: `${bin}${delimiter}${env.PATH}`,
   });
@@ -285,15 +294,15 @@ export async function evaluate(
     CI: "1",
     NO_COLOR: "1",
   };
-  const T = JSON.stringify(tapid);
+  const T = tapid;
 
   // npm baseline. Scripts are disabled on both sides so the comparison covers the same work.
   copyProject(project, npmRoot, mode === "import");
   const npmOk = run.step("npm baseline install", () => {
     const command =
       mode === "import"
-        ? "npm ci --ignore-scripts --no-audit --no-fund"
-        : "npm install --ignore-scripts --no-audit --no-fund --lockfile-version=3";
+        ? ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+        : ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", "--lockfile-version=3"];
     must(command, npmRoot, env);
   });
   if (npmOk) {
@@ -309,24 +318,24 @@ export async function evaluate(
   let installed: boolean;
   if (mode === "import") {
     const imported = run.step("tapid import-package-lock", () => {
-      must(`${T} import-package-lock ./package-lock.json`, root, env);
-      must(`${T} lock verify`, root, env);
+      must([T, "import-package-lock", "./package-lock.json"], root, env);
+      must([T, "lock", "verify"], root, env);
     });
     installed =
       imported &&
       run.step("tapid install --frozen", () => {
-        must(`${T} install --frozen`, root, env);
+        must([T, "install", "--frozen"], root, env);
       });
   } else {
     installed = run.step("tapid install (native resolution)", () => {
-      must(`${T} install`, root, env);
+      must([T, "install"], root, env);
     });
   }
   if (installed) {
     run.step("replay: frozen, then offline frozen, lock unchanged", () => {
       const lock = sha(join(root, "tapid.lock"));
-      must(`${T} install --frozen`, root, env);
-      must(`${T} install --offline --frozen`, root, env);
+      must([T, "install", "--frozen"], root, env);
+      must([T, "install", "--offline", "--frozen"], root, env);
       if (sha(join(root, "tapid.lock")) !== lock)
         throw new Error("tapid.lock changed during replay");
     });
@@ -369,11 +378,11 @@ export async function evaluate(
       const original = readFileSync(manifestPath, "utf8");
       let reordered = false;
       run.step("maintenance: tapid add then remove is-number", () => {
-        must(`${T} add is-number@7.0.0 --project-dir .`, root, env);
+        must([T, "add", "is-number@7.0.0", "--project-dir", "."], root, env);
         const added = JSON.parse(readFileSync(manifestPath, "utf8"));
         if (added.dependencies?.["is-number"] === undefined)
           throw new Error("is-number missing from package.json after add");
-        must(`${T} remove is-number --project-dir .`, root, env);
+        must([T, "remove", "is-number", "--project-dir", "."], root, env);
         const removed = JSON.parse(readFileSync(manifestPath, "utf8"));
         const canonical = (value: unknown): string =>
           JSON.stringify(value, (_k, v) =>
@@ -384,11 +393,11 @@ export async function evaluate(
         if (canonical(removed) !== canonical(JSON.parse(original)))
           throw new Error("package.json differs from original after remove");
         reordered = JSON.stringify(removed) !== JSON.stringify(JSON.parse(original));
-        must(`${T} install --frozen`, root, env);
+        must([T, "install", "--frozen"], root, env);
         return reordered ? "package.json restored semantically; Tapid rewrote key order" : "package.json restored exactly";
       });
       run.step("maintenance: tapid update keeps the app working", () => {
-        must(`${T} update`, root, env);
+        must([T, "update"], root, env);
         runScript(root, "test", env);
       });
       run.step("rollback: npm lock untouched, npm ci restores app", () => {
@@ -400,7 +409,7 @@ export async function evaluate(
         const keep = join(work, `${project}-${mode}-tapid-tree`);
         cpSync(join(root, "node_modules"), keep, { recursive: true, verbatimSymlinks: true });
         rmSync(join(root, "node_modules"), { recursive: true, force: true });
-        must("npm ci --ignore-scripts --no-audit --no-fund", root, env);
+        must(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], root, env);
         runScript(root, "build", env);
         runScript(root, "test", env);
       });
@@ -431,7 +440,7 @@ export function markdown(results: ProjectResult[], meta: Json): string {
     lines.push("", `## ${r.project} (${r.mode})`, "", "| Step | Result | Seconds | Detail |", "|---|---|---|---|");
     for (const s of r.steps)
       lines.push(
-        `| ${s.name} | ${s.status}${s.issue ? ` (${s.issue})` : ""} | ${(s.ms / 1000).toFixed(1)} | ${(s.detail ?? "").split("\n")[0].replace(/\|/g, "\\|").slice(0, 160)} |`,
+        `| ${s.name} | ${s.status}${s.issue ? ` (${s.issue})` : ""} | ${(s.ms / 1000).toFixed(1)} | ${(s.detail ?? "").split("\n")[0].replace(/[\\|]/g, (c) => `\\${c}`).slice(0, 160)} |`,
       );
   }
   return lines.join("\n") + "\n";
@@ -455,7 +464,7 @@ async function main(): Promise<number> {
   const projects = values.project?.length ? values.project : all;
   const modes = values.modes!.split(",") as ("import" | "native")[];
   const work = mkdtempSync(join(tmpdir(), "tapid-real-projects-"));
-  const out = resolve(values.out ?? join(tmpdir(), "tapid-real-projects-results"));
+  const out = resolve(values.out ?? mkdtempSync(join(tmpdir(), "tapid-real-projects-results-")));
   mkdirSync(out, { recursive: true });
   const results: (ProjectResult & { graphText?: string })[] = [];
   for (const project of projects)
@@ -464,10 +473,10 @@ async function main(): Promise<number> {
       results.push(await evaluate(project, mode, tapid, work, process.env));
     }
   const meta = {
-    tapidVersion: must(`${JSON.stringify(tapid)} --version`, work, process.env),
+    tapidVersion: must([tapid, "--version"], work, process.env),
     tapidSha256: sha(tapid),
     node: process.version,
-    npm: must("npm --version", work, process.env),
+    npm: must(["npm", "--version"], work, process.env),
     os: `${platform()} ${release()} ${arch()}`,
   };
   writeFileSync(
