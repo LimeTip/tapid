@@ -126,13 +126,21 @@ function must(
   return output;
 }
 
-// A package.json script is shell text by definition; it comes from the committed fixture.
+// Fixture scripts use only `&&`, plain words and double quotes, so they run without a shell.
+export function parseScript(script: string): string[][] {
+  return script.split("&&").map((part) => {
+    const words = [...part.trim().matchAll(/"([^"]*)"|(\S+)/g)];
+    return words.map((match) => match[1] ?? match[2]);
+  });
+}
+
 function mustScript(
   script: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): string {
-  return must(["sh", "-c", script], cwd, env);
+  const outputs = parseScript(script).map((argv) => must(argv, cwd, env));
+  return outputs.join("\n");
 }
 
 function copyProject(name: string, destination: string, withNpmLock: boolean) {
@@ -173,7 +181,8 @@ async function startAndProbe(
   const command = manifest.scripts.start as string;
   const port = String(30000 + Math.floor(Math.random() * 20000));
   const bin = join(root, "node_modules", ".bin");
-  const child = spawn("sh", ["-c", `exec ${command}`], {
+  const [program, ...args] = parseScript(command)[0];
+  const child = spawn(program, args, {
     cwd: root,
     env: { ...env, PORT: port, PATH: `${bin}${delimiter}${env.PATH}` },
     stdio: ["ignore", "pipe", "pipe"],

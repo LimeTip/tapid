@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { fixturesDir, knownGaps, markdown } from "./evaluate.ts";
+import { fixturesDir, knownGaps, markdown, parseScript } from "./evaluate.ts";
 
 const projects = readdirSync(fixturesDir, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
@@ -58,4 +58,14 @@ test("the report lists counts and every step with its result", () => {
   );
   assert.match(text, /\| p \| import \| 1 \| 0 \| 1 \| 0 \|/);
   assert.match(text, /\| b \| known-gap \(#230\) \| 0\.0 \| x \\\| y \|/);
+});
+
+test("every fixture script parses into plain commands without shell syntax", () => {
+  assert.deepEqual(parseScript('tsc --noEmit && vite build'), [['tsc', '--noEmit'], ['vite', 'build']]);
+  assert.deepEqual(parseScript('node --test "test/*.test.js"'), [['node', '--test', 'test/*.test.js']]);
+  for (const project of projects) {
+    const scripts = read(project, "package.json").scripts;
+    for (const [name, script] of Object.entries<string>(scripts))
+      assert.doesNotMatch(script, /[|;<>$`]|\|\|/, `${project} ${name}`);
+  }
 });
