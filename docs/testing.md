@@ -184,7 +184,9 @@ Pull requests run only the CI lanes their changed files need, because hosted run
 | `scripts/*.ps1`, `tools/release/ci_binary.ts` | Windows |
 | `scripts/install.sh`, `scripts/uninstall.sh` | Linux and macOS |
 | `examples/news-site-consumer/` | Linux |
-| Markdown, other `docs/`, other `tools/`, `.agents/`, `.claude/` | None |
+| Markdown, other `docs/`, other `tools/`, `.agents/`, `.claude/`, `tests/real-projects/`, `.github/workflows/real-projects.yml` | None |
+
+`tests/real-projects/` is the networked real-project evaluation described in [production-adoption.md](production-adoption.md#real-project-evaluation-lane). Its own workflow runs nightly, on demand, and on pull requests that change it, so it adds no cost to other pull requests.
 
 The Ubuntu `Test` leg (formatting, the node-semver oracle, Clippy, tests and documentation checks), dependency security checks and release workflow contracts run on every pull request. The Ubuntu Rust lanes are the Rust 1.88 minimum, nextest, coverage and packaging; the Windows MSVC compile check runs with either Rust or Windows. A platform lane adds that platform's `Test` leg, native consumer validation and published-binary regression; Linux also adds the news-site fixture; Linux or Windows adds both ARM release targets; Windows adds the Windows installer contract. Draft pull requests run only the Ubuntu `Test` leg, the Rust 1.88 minimum, the MSVC check and the always-run jobs until `ready_for_review`. Main pushes, manual runs (`gh workflow run ci.yml --ref <branch>` or the Actions tab) and pull requests labelled `full-ci` when pushed run every lane. `CI gate` is the single required CI result: it fails when lane selection fails or any job fails or is cancelled, and accepts a job only when it succeeded or was not selected. A new push to a pull request cancels its superseded run; main runs are grouped per commit and never cancel each other, so release automation always finds exact-SHA main-push CI. The native consumer aggregate does not start for a cancelled run.
 
