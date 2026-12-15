@@ -127,6 +127,7 @@ pub(crate) fn audit_value(
         }
         Err(code) => result["errors"] = json!([{ "code": code }]),
     }
+    super::add_error_messages(&mut result);
     (result, status)
 }
 

@@ -125,6 +125,12 @@ fn json_manifest_failure_identifies_field_without_echoing_contents() {
     let (output, result) = invoke(&project, &["install", "--json", "--store-dir", "store"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(result["errors"][0]["code"], "MANIFEST_INVALID");
+    // The message is fixed per code and never echoes manifest contents.
+    assert_eq!(
+        result["errors"][0]["message"],
+        "package.json is missing or invalid."
+    );
+    assert!(!result.to_string().contains("fixture-secret"));
     let context = &result["errors"][0]["context"];
     assert_eq!(
         context["declaration"]["pointer"],

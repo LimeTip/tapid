@@ -106,11 +106,18 @@ fn network() -> Value {
         .iter()
         .filter(|name| set.iter().any(|set_name| set_name == *name))
         .collect::<Vec<_>>();
+    // First non-empty variable wins, matching the transport. Only the name is reported.
+    let ca_bundle_variable = tapid_registry_client::CA_BUNDLE_VARIABLES
+        .iter()
+        .find(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
     json!({
         "proxy_variables": proxy_variables,
         "registry_http_uses_proxy_variables": true,
-        "tls_trust": "bundled_public_roots",
-        "custom_ca_certificates": "unsupported",
+        "tls_trust": if ca_bundle_variable.is_some() { "bundled_public_roots_plus_ca_bundle" } else { "bundled_public_roots" },
+        "custom_ca_certificates": "supported",
+        "ca_bundle_variables": tapid_registry_client::CA_BUNDLE_VARIABLES,
+        "ca_bundle_variable_in_use": ca_bundle_variable,
+        "tls_verification_can_be_disabled": false,
     })
 }
 
@@ -231,9 +238,22 @@ fn render(data: &Value) -> String {
         })
         .filter(|names| !names.is_empty())
         .unwrap_or_else(|| "none set".to_owned());
-    output.push_str(&format!(
-        "Network: proxy variables {proxies}; TLS trusts bundled public roots only, custom CA certificates are unsupported\n"
-    ));
+    let variables = data["network"]["ca_bundle_variables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let trust = match data["network"]["ca_bundle_variable_in_use"].as_str() {
+        Some(name) => format!(
+            "TLS trusts bundled public roots plus the CA bundle from {name}; verification cannot be disabled"
+        ),
+        None => format!(
+            "TLS trusts bundled public roots; to add a private CA, set one of {variables} to a PEM file (verification cannot be disabled)"
+        ),
+    };
+    output.push_str(&format!("Network: proxy variables {proxies}; {trust}\n"));
     for level in data["containment"]["levels"]
         .as_array()
         .into_iter()
