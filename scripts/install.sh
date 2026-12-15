@@ -645,7 +645,12 @@ else
     curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize "$MAX_RECORD_BYTES" "$1" -o "$tmp_dir/release.tsv" 2>/dev/null &&
       curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize "$MAX_RECORD_BYTES" "$1.sig" -o "$tmp_dir/release.tsv.sig" 2>/dev/null
   }
-  if ! fetch_record "$record_url"; then
+  fetch_status=0
+  fetch_record "$record_url" || fetch_status=$?
+  # Oversized (63) or partial (18) responses were received, so they are
+  # rejected rather than replaced by another source.
+  case "$fetch_status" in 18|63) fail "release record or signature response was oversized or incomplete" ;; esac
+  if [ "$fetch_status" -ne 0 ]; then
     # Only an unreachable source falls back. Received metadata is verified
     # below and never replaced by another source after a verification failure.
     [ -n "$record_fallback_url" ] || fail "could not download release record or signature"

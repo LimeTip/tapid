@@ -431,7 +431,8 @@ try {
         } catch {
             # Only an unreachable source falls back. The signature is verified
             # below exactly as for the primary source.
-            if (-not $recordFallbackUrl) { throw }
+            # Validation failures from received data (Fail) are not outages.
+            if (-not $recordFallbackUrl -or $_.Exception.Message -like 'tapid installer:*') { throw }
             Remove-Item -LiteralPath $recordPath, $signaturePath -Force -ErrorAction SilentlyContinue
             Write-Warning 'tapid.dev was unreachable; using the signed release record from the GitHub release assets (github.com/LimeTip/tapid).'
             Save-BoundedHttpsFile $recordFallbackUrl $recordPath $MAX_RECORD_BYTES

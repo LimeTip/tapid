@@ -260,9 +260,6 @@ fn download_record_release<F: Fetcher>(
             "release record URL must be HTTPS without credentials, query, or fragment".into(),
         );
     }
-    let now = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .map_err(|error| format!("cannot determine current time: {error}"))?;
     // Only an unavailable fetch moves to the next candidate. Received but
     // invalid metadata fails below without consulting another source.
     let mut last_unavailable = String::new();
@@ -299,6 +296,11 @@ fn download_record_release<F: Fetcher>(
             });
         }
     };
+    // Sample after the downloads so a record signed while a request waited is
+    // not later than the verification time.
+    let now = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|error| format!("cannot determine current time: {error}"))?;
     super::release_record::verify_signature(&body, &sidecar, keyring, &now)
         .map_err(|error| error.to_string())?;
     let record = super::release_record::parse(&body, target).map_err(|error| error.to_string())?;

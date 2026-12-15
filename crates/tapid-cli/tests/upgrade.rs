@@ -377,8 +377,10 @@ fn unreachable_primary_uses_signed_github_release_record() {
 fn fallback_record_still_requires_a_valid_signature() {
     let fixture = Fixture::new();
     fs::write(fixture.root.join("primary-down"), b"").unwrap();
-    let mut record = fs::read(fixture.root.join("release.tsv")).unwrap();
-    record.extend_from_slice(b"tampered\n");
+    // A well-formed record the retained sidecar does not bind.
+    let record = fs::read_to_string(fixture.root.join("release.tsv"))
+        .unwrap()
+        .replace("0.0.11", "0.0.12");
     fs::write(fixture.root.join("github.tsv"), record).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tapid"));
     let output = command
@@ -395,6 +397,7 @@ fn fallback_record_still_requires_a_valid_signature() {
         .output()
         .unwrap();
     assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("does not bind the record"));
     assert!(!String::from_utf8_lossy(&output.stdout).contains("Upgraded"));
 }
 

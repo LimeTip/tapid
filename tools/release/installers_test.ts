@@ -64,7 +64,7 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\\n' "$url" >> "$INSTALLER_FIXTURE/requests"
 case "$url" in
-  https://tapid.dev/*) if [ -n "\${FIXTURE_PRIMARY_DOWN:-}" ]; then exit 22; fi ;;
+  https://tapid.dev/*) if [ -n "\${FIXTURE_PRIMARY_DOWN:-}" ]; then exit "\${FIXTURE_PRIMARY_DOWN}"; fi ;;
 esac
 case "$url" in
   *.tsv.sig) cp "$INSTALLER_FIXTURE/release.tsv.sig" "$out" ;;
@@ -424,7 +424,7 @@ test("Unix installer binds explicit versions and supports a record endpoint over
 test("Unix installer falls back to the signed GitHub release record only when tapid.dev is unreachable", { skip: platform === "win32" }, async () => {
   const f = await fixture();
   try {
-    const down = { FIXTURE_PRIMARY_DOWN: "1" };
+    const down = { FIXTURE_PRIMARY_DOWN: "22" };
     const result = await f.installShell([], down);
     ok(/tapid\.dev was unreachable/.test(result.stderr));
     ok((await f.requests()).startsWith("https://tapid.dev/releases/v1/latest.tsv\nhttps://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv\n"));
@@ -434,6 +434,12 @@ test("Unix installer falls back to the signed GitHub release record only when ta
     await rejects(() => f.installShell([], { ...down, FIXTURE_SIGNATURE_STATUS: "1" }), /signature verification failed/);
     // An explicit record URL is never widened to GitHub.
     await rejects(() => f.installShell([], { ...down, TAPID_RELEASE_RECORD_URL: "https://tapid.dev/releases/v1/latest.tsv" }), /could not download release record/);
+    // Oversized (63) or partial (18) responses were received and never fall back.
+    await rm(join(f.directory, "requests"));
+    for (const status of ["63", "18"]) {
+      await rejects(() => f.installShell([], { FIXTURE_PRIMARY_DOWN: status }), /oversized or incomplete/);
+    }
+    ok(!(await f.requests()).split("\n").some((request: string) => request.startsWith("https://github.com/")));
     // Received but invalid metadata does not trigger the fallback.
     await writeFile(join(f.directory, "record.tsv"), "invalid\n");
     await rm(join(f.directory, "requests"));
