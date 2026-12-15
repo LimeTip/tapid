@@ -41,7 +41,7 @@ tapid --json ci --offline --registry-fixture registry.json --store-dir "$PWD/sto
 
 Add/remove edit declarations and install. Review changed pins.
 Named `update` preserves unrelated valid root/transitive pins; requirements, peers
-and unreachable removal can change the graph. Unnamed update refreshes all.
+and unreachable removal can change the graph. Unnamed update refreshes every graph pin.
 Manifest/ranges stay unchanged absent save policy or `--latest` (out-of-range
 versions, caret save by default).
 Outdated is read-only; partial metadata cannot prove freshness. Why reads local
