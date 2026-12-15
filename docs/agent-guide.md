@@ -64,7 +64,6 @@ Do not retry success.
 - `MANIFEST_INVALID`, `LOCKFILE_INVALID`, `LOCKFILE_MISSING`, and
   `LOCK_MANIFEST_MISMATCH`: correct project inputs.
 - `REGISTRY_AUTH_MISSING`: supply the configured credential; preserve policy.
-- `REGISTRY_TRANSPORT_FAILED` with "TLS certificate failure": the network intercepts HTTPS with its own CA. Set `TAPID_CA_BUNDLE`, `SSL_CERT_FILE`, or `NODE_EXTRA_CA_CERTS` (first non-empty wins) to a PEM file with that CA; it is added to the bundled public roots. Verification cannot be disabled. Proxy variables are honored; `tapid capabilities` lists both.
 - `PEER_DEPENDENCY_UNSATISFIED`: fix declarations/providers.
 - Offline `STORE_CONTENT_UNAVAILABLE`: populate verified cache.
 - `JSON_UNSUPPORTED_COMMAND` requires the documented command interface.
