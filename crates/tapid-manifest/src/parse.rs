@@ -13,8 +13,16 @@ impl PackageManifest {
         let value: Value = serde_json::from_str(input).map_err(ManifestError::InvalidJson)?;
         let object = value.as_object().ok_or(ManifestError::RootMustBeObject)?;
         let name = required_string(object, "name")?;
-        let version = required_string(object, "version")?;
-        let mut manifest = Self::new(name, version, optional_bool(object, "private")?)?;
+        let private = optional_bool(object, "private")?;
+        // npm, yarn and pnpm accept a private manifest (typically a workspace
+        // root) with no version. Use a placeholder in memory and omit it again
+        // on serialization. Public manifests still require a version.
+        let declared_version = match object.get("version") {
+            None if private => None,
+            _ => Some(required_string(object, "version")?),
+        };
+        let mut manifest = Self::new(name, declared_version.unwrap_or("0.0.0"), private)?;
+        manifest.version_declared = declared_version.is_some();
         manifest.description = optional_string(object, "description")?;
         manifest.license = optional_string(object, "license")?;
         if let Some(value) = object.get("dependencies") {

@@ -4990,10 +4990,14 @@ fn run_requires_checked_in_configuration_before_execution() {
     );
 
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "error: required run configuration is missing: tapid.toml\n"
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("error: required run configuration is missing: tapid.toml\n"),
+        "{stderr}"
     );
+    assert!(stderr.contains("[run.scripts.dev]"), "{stderr}");
+    assert!(stderr.contains("write = [\"dist\"]"), "{stderr}");
+    assert!(stderr.contains("--allow-write"), "{stderr}");
     assert!(output.stdout.is_empty());
     cleanup(dir);
 }
@@ -5055,6 +5059,88 @@ fn run_executes_root_or_explicitly_selected_workspace_member_script() {
     cleanup(dir);
 }
 
+#[cfg(unix)]
+fn write_receipt_fixture(dir: &Path, script: &str) {
+    fs::write(
+        dir.join("package.json"),
+        format!(
+            r#"{{"name":"demo","version":"1.0.0","scripts":{{"probe":{}}}}}"#,
+            serde_json::to_string(script).unwrap()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tapid.toml"),
+        "[run.defaults]\nassurance = \"restricted\"\nread = [\".\"]\nsubprocess = true\n\n[run.scripts.probe]\nwrite = [\"dist\"]\n",
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+fn run_or_skip_unsupported(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let output = run(dir, args);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("sandbox execution failed (unsupported-containment)") {
+        eprintln!("skipping: requested Restricted backend is unavailable: {stderr}");
+        return None;
+    }
+    Some(output)
+}
+
+#[cfg(unix)]
+#[test]
+fn run_is_quiet_on_success_and_prints_the_receipt_on_failure_or_verbose() {
+    let dir = temp_dir("run-quiet-receipt");
+    write_receipt_fixture(&dir, "exit 0");
+    let Some(quiet) = run_or_skip_unsupported(&dir, &["run", "probe"]) else {
+        cleanup(dir);
+        return;
+    };
+    assert!(
+        quiet.status.success(),
+        "{}",
+        String::from_utf8_lossy(&quiet.stderr)
+    );
+    assert!(
+        quiet.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&quiet.stderr)
+    );
+
+    let verbose = run(&dir, &["run", "probe", "--verbose"]);
+    assert!(verbose.status.success());
+    assert!(String::from_utf8_lossy(&verbose.stderr).contains("sandbox receipt:"));
+
+    let json = run(&dir, &["run", "probe", "--receipt-json"]);
+    assert!(json.status.success());
+    assert!(String::from_utf8_lossy(&json.stderr).contains("\"schema_version\""));
+
+    write_receipt_fixture(&dir, "exit 3");
+    let failed = run(&dir, &["run", "probe"]);
+    assert_eq!(failed.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("sandbox receipt:"));
+    cleanup(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_creates_a_missing_write_directory_inside_the_project() {
+    let dir = temp_dir("run-missing-write-dir");
+    write_receipt_fixture(&dir, "printf built > dist/out");
+    assert!(!dir.join("dist").exists());
+    let Some(output) = run_or_skip_unsupported(&dir, &["run", "probe"]) else {
+        cleanup(dir);
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(dir.join("dist/out")).unwrap(), b"built");
+    cleanup(dir);
+}
+
 #[test]
 fn run_accepts_process_memory_stats_opt_in_and_aliases() {
     let dir = temp_dir("run-process-memory-stats-arg");
@@ -5080,9 +5166,9 @@ fn run_accepts_process_memory_stats_opt_in_and_aliases() {
             ],
         );
         assert_eq!(output.status.code(), Some(1), "flag {flag}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            "error: required run configuration is missing: tapid.toml\n",
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .starts_with("error: required run configuration is missing: tapid.toml\n"),
             "flag {flag} was not parsed as a Tapid option"
         );
         assert!(output.stdout.is_empty());
@@ -5176,6 +5262,7 @@ fn run_memory_stats_opt_in_uses_private_procfs_or_fails_closed() {
         "run",
         "probe",
         "--allow-process-memory-stats",
+        "--verbose",
         "--node-runtime",
         fake_node.to_str().unwrap(),
     ];
@@ -6711,7 +6798,7 @@ fn dependency_lifecycle_sandbox_only_override_skips_hooks_with_a_dependency_cycl
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    for hook in ["preinstall", "install", "postinstall", "prepare"] {
+    for hook in ["preinstall", "install", "postinstall"] {
         assert!(
             stderr.contains(&format!(
                 "skipped dependency lifecycle hook {hook} for native-demo@1.0.0"
@@ -6719,6 +6806,10 @@ fn dependency_lifecycle_sandbox_only_override_skips_hooks_with_a_dependency_cycl
             "{stderr}"
         );
     }
+    assert!(
+        !stderr.contains("dependency lifecycle hook prepare"),
+        "{stderr}"
+    );
     assert!(
         !project
             .path()
@@ -6910,7 +7001,7 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
             String::from_utf8_lossy(&output.stderr)
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
-        for hook in ["preinstall", "install", "postinstall", "prepare"] {
+        for hook in ["preinstall", "install", "postinstall"] {
             assert!(
                 stderr.contains(&format!(
                     "skipped dependency lifecycle hook {hook} for native-demo@1.0.0"
@@ -6918,6 +7009,10 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
                 "{stderr}"
             );
         }
+        assert!(
+            !stderr.contains("dependency lifecycle hook prepare"),
+            "{stderr}"
+        );
         assert!(
             !project
                 .path()
@@ -6952,7 +7047,7 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        3
     );
     assert_eq!(
         result["lifecycle"]["packages"][0]["hooks"][0]["authorization"],
@@ -6965,9 +7060,9 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
     let details = result["warning_details"]
         .as_array()
         .expect("structured warning occurrences");
-    assert_eq!(details.len(), 8);
+    assert_eq!(details.len(), 6);
     for package in ["native-demo", "second-demo"] {
-        for hook in ["preinstall", "install", "postinstall", "prepare"] {
+        for hook in ["preinstall", "install", "postinstall"] {
             assert!(
                 details
                     .iter()
@@ -9398,4 +9493,55 @@ fn jsr_later_dependency_failures_preserve_project_and_verified_store() {
             );
         }
     }
+}
+
+#[test]
+fn private_workspace_root_without_version_installs_and_replays_frozen() {
+    let dir = temp_dir("workspace-root-without-version");
+    let root_manifest = r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#;
+    fs::write(dir.join("package.json"), root_manifest).unwrap();
+    let member_dir = dir.join("packages/ui");
+    fs::create_dir_all(&member_dir).unwrap();
+    fs::write(
+        member_dir.join("package.json"),
+        r#"{"name":"@example/ui","version":"1.0.0","dependencies":{"jsr:@s/foo":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let fixture = dir.join("registry.json");
+    fs::write(
+        &fixture,
+        include_bytes!("fixtures/cross-registry-alias.json"),
+    )
+    .unwrap();
+    let store = dir.join("store");
+    let args = |extra: &'static [&'static str]| {
+        let mut args = vec!["install"];
+        args.extend_from_slice(extra);
+        args.extend([
+            "--registry-fixture",
+            fixture.to_str().unwrap(),
+            "--store-dir",
+            store.to_str().unwrap(),
+        ]);
+        args
+    };
+    let installed = run(&dir, &args(&[]));
+    assert!(
+        installed.status.success(),
+        "install of versionless private workspace root failed: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(dir.join("node_modules/@s/foo/package.json").is_file());
+    assert_eq!(
+        fs::read_to_string(dir.join("package.json")).unwrap(),
+        root_manifest,
+        "install must not inject a version into the root manifest"
+    );
+    let frozen = run(&dir, &args(&["--frozen"]));
+    assert!(
+        frozen.status.success(),
+        "frozen replay failed: {}",
+        String::from_utf8_lossy(&frozen.stderr)
+    );
+    cleanup(dir);
 }

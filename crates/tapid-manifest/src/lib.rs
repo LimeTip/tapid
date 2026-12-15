@@ -430,6 +430,22 @@ mod tests {
     }
 
     #[test]
+    fn accepts_private_manifest_without_version_and_keeps_it_absent_when_serialized() {
+        let manifest =
+            PackageManifest::parse(r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#)
+                .unwrap();
+        assert_eq!(manifest.version().to_string(), "0.0.0");
+        assert!(!manifest.to_json().contains("\"version\""));
+    }
+
+    #[test]
+    fn requires_version_for_non_private_manifests() {
+        assert!(PackageManifest::parse(r#"{"name":"app"}"#).is_err());
+        assert!(PackageManifest::parse(r#"{"name":"app","private":false}"#).is_err());
+        assert!(PackageManifest::parse(r#"{"name":"app","private":true,"version":1}"#).is_err());
+    }
+
+    #[test]
     fn rejects_malformed_and_invalid_documents() {
         assert!(PackageManifest::parse("not json").is_err());
         assert!(PackageManifest::parse(r#"{"version":"1.0.0"}"#).is_err());
