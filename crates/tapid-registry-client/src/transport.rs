@@ -77,6 +77,23 @@ pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Vec<u8>, T
     Ok(body)
 }
 
+fn classify_send_error(error: &reqwest::Error) -> AttemptOutcome {
+    let class = request_error_class(error);
+    let chain = crate::tls::error_chain(error);
+    if crate::tls::is_certificate_failure(&chain) {
+        return AttemptOutcome::Fatal(TransportError::Http(format!(
+            "TLS certificate failure: {chain}. {}",
+            crate::tls::CERTIFICATE_HINT
+        )));
+    }
+    let message = format!("{class} failure: {chain}");
+    if !error.is_redirect() && (error.is_timeout() || error.is_connect() || error.is_request()) {
+        AttemptOutcome::Retry(message, None)
+    } else {
+        AttemptOutcome::Fatal(TransportError::Http(message))
+    }
+}
+
 enum AttemptOutcome {
     Complete(HttpResponse),
     Retry(String, Option<Duration>),
@@ -268,12 +285,14 @@ impl HttpsTransport {
             })
             .collect::<Result<Vec<_>, TransportError>>()?;
         let policy = exact_origin_redirect_policy(allowed_origins.clone());
-        let client = reqwest::blocking::Client::builder()
-            .user_agent("tapid/0.0.2")
-            .timeout(timeout)
-            .redirect(policy)
-            .build()
-            .map_err(|error| TransportError::Http(error.to_string()))?;
+        let client = crate::tls::with_extra_roots(
+            reqwest::blocking::Client::builder()
+                .user_agent("tapid/0.0.2")
+                .timeout(timeout)
+                .redirect(policy),
+        )?
+        .build()
+        .map_err(|error| TransportError::Http(error.to_string()))?;
         Ok(Self {
             client,
             allowed_origins,
@@ -372,19 +391,7 @@ impl HttpsTransport {
                 }
                 let response = match request.send() {
                     Ok(response) => response,
-                    Err(error)
-                        if !error.is_redirect()
-                            && (error.is_timeout() || error.is_connect() || error.is_request()) =>
-                    {
-                        let class = request_error_class(&error);
-                        return AttemptOutcome::Retry(format!("{class} failure: {error}"), None);
-                    }
-                    Err(error) => {
-                        let class = request_error_class(&error);
-                        return AttemptOutcome::Fatal(TransportError::Http(format!(
-                            "{class} failure: {error}"
-                        )));
-                    }
+                    Err(error) => return classify_send_error(&error),
                 };
                 let status = response.status().as_u16();
                 if should_retry_status(status) {
@@ -555,6 +562,32 @@ mod tests {
             .build()
             .unwrap();
         transport
+    }
+
+    #[test]
+    fn untrusted_certificate_fails_fast_with_tls_cause_and_fix() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let server = serve_one_tls_response(
+            listener,
+            local_tls_server_config(),
+            "200 OK",
+            String::new(),
+            Vec::new(),
+        );
+        // No extra root: the local CA is unknown, so verification must fail closed.
+        let transport =
+            HttpsTransport::new([origin.as_str()], Duration::from_secs(2), 4096).unwrap();
+
+        let error = transport
+            .get(&format!("{origin}/package"))
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("TLS certificate failure"), "{error}");
+        assert!(error.contains("TAPID_CA_BUNDLE"), "{error}");
+        assert!(!error.contains("after 3 attempts"), "{error}");
+        drop(server);
     }
 
     #[test]
