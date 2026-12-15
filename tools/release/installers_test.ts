@@ -64,6 +64,9 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\\n' "$url" >> "$INSTALLER_FIXTURE/requests"
 case "$url" in
+  https://tapid.dev/*) if [ -n "\${FIXTURE_PRIMARY_DOWN:-}" ]; then exit 22; fi ;;
+esac
+case "$url" in
   *.tsv.sig) cp "$INSTALLER_FIXTURE/release.tsv.sig" "$out" ;;
   *.tsv) cp "$INSTALLER_FIXTURE/record.tsv" "$out" ;;
   *) cp "$INSTALLER_FIXTURE/$(basename "$url")" "$out" ;;
@@ -415,6 +418,27 @@ test("Unix installer binds explicit versions and supports a record endpoint over
     await rejects(() => f.installShell(["--version", "18446744073709551616.2.3"]), /version must be a stable release/);
     await writeFile(join(f.directory, "record.tsv"), f.record().replace("1.2.3\n", "18446744073709551615.2.3\n").replace(`\t${archive}\t`, `\ttapid-18446744073709551615.2.3-${target}.tar.gz\t`));
     await f.installShell(["--version", "18446744073709551615.2.3"]);
+  } finally { await f.cleanup(); }
+});
+
+test("Unix installer falls back to the signed GitHub release record only when tapid.dev is unreachable", { skip: platform === "win32" }, async () => {
+  const f = await fixture();
+  try {
+    const down = { FIXTURE_PRIMARY_DOWN: "1" };
+    const result = await f.installShell([], down);
+    ok(/tapid\.dev was unreachable/.test(result.stderr));
+    ok((await f.requests()).startsWith("https://tapid.dev/releases/v1/latest.tsv\nhttps://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv\n"));
+    await f.installShell(["--version", "1.2.3"], down);
+    ok((await f.requests()).includes("https://github.com/LimeTip/tapid/releases/download/v1.2.3/tapid-release-v1.tsv\n"));
+    // The fallback record faces the same native signature check.
+    await rejects(() => f.installShell([], { ...down, FIXTURE_SIGNATURE_STATUS: "1" }), /signature verification failed/);
+    // An explicit record URL is never widened to GitHub.
+    await rejects(() => f.installShell([], { ...down, TAPID_RELEASE_RECORD_URL: "https://tapid.dev/releases/v1/latest.tsv" }), /could not download release record/);
+    // Received but invalid metadata does not trigger the fallback.
+    await writeFile(join(f.directory, "record.tsv"), "invalid\n");
+    await rm(join(f.directory, "requests"));
+    await rejects(() => f.installShell());
+    ok(!(await f.requests()).includes("github.com"));
   } finally { await f.cleanup(); }
 });
 

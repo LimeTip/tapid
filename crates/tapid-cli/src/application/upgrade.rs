@@ -67,6 +67,7 @@ pub(crate) fn run(
         signature_verified,
         verification_known,
         recovered,
+        used_fallback,
     } = if endpoints.is_empty() {
         let keyring = match keyring_path {
             Some(path) => KeyRing::from_embedded_json(&fs::read(&path).map_err(|error| {
@@ -79,15 +80,16 @@ pub(crate) fn run(
             None => KeyRing::production()
                 .map_err(|error| format!("invalid embedded keyring: {error}"))?,
         };
-        download_record_release(
-            &mut fetcher,
-            release_url
-                .as_deref()
-                .unwrap_or(super::release_record::DEFAULT_URL),
-            target,
-            &destination,
-            &keyring,
-        )?
+        // An explicit record URL is never widened; only the default address
+        // has an equivalent signed copy among the GitHub release assets.
+        let candidates: Vec<&str> = match release_url.as_deref() {
+            Some(url) => vec![url],
+            None => vec![
+                super::release_record::DEFAULT_URL,
+                super::release_record::FALLBACK_URL,
+            ],
+        };
+        download_record_release(&mut fetcher, &candidates, target, &destination, &keyring)?
     } else {
         let keyring = match keyring_path {
             Some(path) => KeyRing::from_embedded_json(&fs::read(&path).map_err(|error| {
@@ -167,6 +169,7 @@ pub(crate) fn run(
             verification_known,
             already_current,
             recovered,
+            used_fallback,
         });
     }
     if already_current {
@@ -189,6 +192,7 @@ pub(crate) fn run(
             verification_known,
             already_current,
             recovered,
+            used_fallback,
         });
     }
     match activate_and_persist(
@@ -207,6 +211,7 @@ pub(crate) fn run(
             verification_known,
             already_current,
             recovered,
+            used_fallback,
         }),
         Err(error) => Err(error),
     }
@@ -220,50 +225,68 @@ struct DownloadedRelease {
     signature_verified: bool,
     verification_known: bool,
     recovered: bool,
+    /// The signed record came from the GitHub release assets because the
+    /// primary discovery address was unreachable.
+    used_fallback: bool,
+}
+
+/// Fetch a record and its signature sidecar from one source. Both files must
+/// come from the same candidate so an unreachable sidecar never pairs a record
+/// with a signature from a different host.
+fn fetch_record_and_sidecar<F: Fetcher>(
+    fetcher: &mut F,
+    url: &str,
+) -> Result<(Vec<u8>, Vec<u8>), ReleaseError> {
+    let body = fetcher.fetch_metadata_with_limit(url, super::release_record::MAX_BYTES)?;
+    let sidecar = fetcher.fetch_metadata_with_limit(
+        &super::release_record::signature_url(url),
+        super::release_record::MAX_BYTES,
+    )?;
+    Ok((body, sidecar))
 }
 
 fn download_record_release<F: Fetcher>(
     fetcher: &mut F,
-    url: &str,
+    urls: &[&str],
     target: &str,
     destination: &Path,
     keyring: &KeyRing,
 ) -> Result<DownloadedRelease, String> {
-    if !super::release_record::https_url(url) {
+    if urls
+        .iter()
+        .any(|url| !super::release_record::https_url(url))
+    {
         return Err(
             "release record URL must be HTTPS without credentials, query, or fragment".into(),
         );
     }
-    let body = match fetcher.fetch_metadata_with_limit(url, super::release_record::MAX_BYTES) {
-        Ok(body) => body,
-        Err(ReleaseError::Fetch(error)) => {
-            let (version, artifact_name, bytes, signature_verified, verification_known) =
-                recover_last_known_good(destination, target).map_err(|recovery| {
-                    format!("release discovery unavailable ({error}); recovery failed: {recovery}")
-                })?;
-            return Ok(DownloadedRelease {
-                version,
-                artifact_name,
-                bytes,
-                signature_verified,
-                verification_known,
-                recovered: true,
-            });
-        }
-        Err(error) => return Err(error.to_string()),
-    };
     let now = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .map_err(|error| format!("cannot determine current time: {error}"))?;
-    let sidecar_url = super::release_record::signature_url(url);
-    let sidecar = match fetcher
-        .fetch_metadata_with_limit(&sidecar_url, super::release_record::MAX_BYTES)
-    {
-        Ok(sidecar) => sidecar,
-        Err(ReleaseError::Fetch(error)) => {
+    // Only an unavailable fetch moves to the next candidate. Received but
+    // invalid metadata fails below without consulting another source.
+    let mut last_unavailable = String::new();
+    let mut fetched = None;
+    for (index, url) in urls.iter().enumerate() {
+        match fetch_record_and_sidecar(fetcher, url) {
+            Ok(pair) => {
+                fetched = Some((pair, index > 0));
+                break;
+            }
+            Err(ReleaseError::Fetch(error)) => {
+                last_unavailable = format!("{url}: {error}");
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let ((body, sidecar), used_fallback) = match fetched {
+        Some(value) => value,
+        None => {
             let (version, artifact_name, bytes, signature_verified, verification_known) =
                 recover_last_known_good(destination, target).map_err(|recovery| {
-                    format!("release signature unavailable ({error}); recovery failed: {recovery}")
+                    format!(
+                        "release discovery unavailable ({last_unavailable}); recovery failed: {recovery}"
+                    )
                 })?;
             return Ok(DownloadedRelease {
                 version,
@@ -272,9 +295,9 @@ fn download_record_release<F: Fetcher>(
                 signature_verified,
                 verification_known,
                 recovered: true,
+                used_fallback: false,
             });
         }
-        Err(error) => return Err(error.to_string()),
     };
     super::release_record::verify_signature(&body, &sidecar, keyring, &now)
         .map_err(|error| error.to_string())?;
@@ -300,6 +323,7 @@ fn download_record_release<F: Fetcher>(
         signature_verified: true,
         verification_known: true,
         recovered: false,
+        used_fallback,
     })
 }
 
@@ -344,6 +368,7 @@ fn download_release<F: Fetcher>(
         signature_verified,
         verification_known,
         recovered,
+        used_fallback: false,
     })
 }
 
@@ -356,6 +381,8 @@ pub(crate) struct UpgradeReport {
     pub(crate) verification_known: bool,
     pub(crate) already_current: bool,
     pub(crate) recovered: bool,
+    /// The signed release record came from the GitHub release assets.
+    pub(crate) used_fallback: bool,
 }
 
 #[allow(clippy::collapsible_if)]

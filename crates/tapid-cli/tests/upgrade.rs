@@ -113,8 +113,13 @@ impl Fixture {
 for url do :; done
 printf '%s\n' "$url" >> "$FIXTURE/requests"
 case "$url" in
+  https://tapid.dev/*) if [ -e "$FIXTURE/primary-down" ]; then exit 22; fi ;;
+esac
+case "$url" in
   https://tapid.dev/releases/v1/latest.tsv|https://custom.test/latest.tsv) /bin/cat "$FIXTURE/release.tsv" ;;
   https://tapid.dev/releases/v1/latest.tsv.sig|https://custom.test/latest.tsv.sig) /bin/cat "$FIXTURE/release.tsv.sig" ;;
+  https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv) /bin/cat "$FIXTURE/${GITHUB_RECORD:-release.tsv}" ;;
+  https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv.sig) /bin/cat "$FIXTURE/release.tsv.sig" ;;
   */artifact) /bin/cat "$FIXTURE/artifact.tar.gz" ;;
   *) echo "unexpected URL" >&2; exit 99 ;;
 esac
@@ -347,6 +352,69 @@ fn provider_migration_and_major_version_upgrade_need_no_client_changes() {
     let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
     assert!(requests.contains("https://gitlab.example.org/artifact"));
     assert!(!requests.contains("api.github.com") && !requests.contains("stable.json"));
+}
+
+#[test]
+fn unreachable_primary_uses_signed_github_release_record() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("primary-down"), b"").unwrap();
+    let output = fixture.upgrade(&[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("tapid.dev was unreachable"), "{stdout}");
+    assert!(stdout.contains("Upgraded Tapid to 0.0.11"), "{stdout}");
+    let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+    assert!(requests.contains(
+        "https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv.sig"
+    ));
+}
+
+#[test]
+fn fallback_record_still_requires_a_valid_signature() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("primary-down"), b"").unwrap();
+    let mut record = fs::read(fixture.root.join("release.tsv")).unwrap();
+    record.extend_from_slice(b"tampered\n");
+    fs::write(fixture.root.join("github.tsv"), record).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tapid"));
+    let output = command
+        .current_dir(&fixture.root)
+        .args(["upgrade", "--destination"])
+        .arg(fixture.root.join("tapid"))
+        .env_remove("TAPID_STABLE_ENDPOINTS")
+        .env_remove("TAPID_RELEASE_RECORD_URL")
+        .env("PATH", fixture.root.join("bin"))
+        .env("FIXTURE", &fixture.root)
+        .env("GITHUB_RECORD", "github.tsv")
+        .env("HOME", fixture.home.path())
+        .env("TAPID_RELEASE_KEYRING", fixture.root.join("keyring.json"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Upgraded"));
+}
+
+#[test]
+fn invalid_primary_record_does_not_fall_back_to_github() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("release.tsv"), b"invalid record\n").unwrap();
+    assert!(!fixture.upgrade(&[]).status.success());
+    let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+    assert!(!requests.contains("github.com"));
+}
+
+#[test]
+fn explicit_record_url_never_falls_back_to_github() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("primary-down"), b"").unwrap();
+    let output = fixture.upgrade(&["--release-url", "https://tapid.dev/releases/v1/latest.tsv"]);
+    assert!(!output.status.success());
+    let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+    assert!(!requests.contains("github.com"));
 }
 
 #[test]
