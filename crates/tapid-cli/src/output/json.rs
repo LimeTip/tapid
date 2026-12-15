@@ -273,7 +273,7 @@ fn status_text(value: &mut Value, pointer: &str, truncated: &mut Vec<String>) {
 }
 
 /// Give every error entry a fixed `message` for its stable code (additive in schema 1).
-fn add_error_messages(result: &mut Value) {
+pub(super) fn add_error_messages(result: &mut Value) {
     if let Some(errors) = result["errors"].as_array_mut() {
         for error in errors {
             if let Some(code) = error["code"].as_str() {

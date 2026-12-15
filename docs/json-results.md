@@ -376,8 +376,9 @@ check time, expiry and explicit status. Incomplete evidence takes exit 3 precede
 over known findings; complete findings at the threshold exit 1 and complete results
 below it exit 0. Without explicit provider inputs the CLI remains unchecked and exits 3.
 In OSV mode, `data.not_checked` counts only packages the advisory source does not
-cover (`data.coverage.unsupported`). It is 0 exactly when coverage is complete, so
-`not_checked > 0` and exit 0 never occur together; unchecked coverage exits 3.
+cover (`data.coverage.unsupported`). A nonzero count always means exit 3. Zero does not
+by itself mean complete coverage: a stale snapshot or recorded limitation also exits 3.
+Check `data.coverage.complete` and the exit status.
 JSON displays at most 100 evidence records, findings and failures each; scalar
 text uses the existing sanitization and 4096-byte bound. Display truncation sets
 `truncated_fields`, incomplete coverage and exit 3. Provider evidence does not

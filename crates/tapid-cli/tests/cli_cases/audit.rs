@@ -800,6 +800,15 @@ fn incomplete_coverage_never_exits_zero_in_any_output_mode() {
             .unwrap()
             .contains("Nothing was audited")
     );
+    // The result-file channel delivers the same message.
+    let results = tapid_test_support::TempProject::new("audit-no-lock-result").unwrap();
+    let path = results.path().join("result.json");
+    run(
+        empty.path(),
+        &["audit", "--result-file", path.to_str().unwrap()],
+    );
+    let delivered: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(delivered["errors"], value["errors"]);
 }
 
 #[test]
