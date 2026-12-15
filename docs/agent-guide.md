@@ -69,9 +69,6 @@ Do not retry success.
 - `JSON_UNSUPPORTED_COMMAND` requires the documented command interface.
 
 Failures exit 1 unless specified. Read `outcome`, `errors`, `changes.state`, and `retry`.
-Each error has a stable `code` and a fixed `message` for logs and summaries; branch on `code`.
-`tapid audit` exits 3 whenever coverage is incomplete, including every unchecked package.
-Exit 0 with `data.coverage.complete: true` means no findings at or above the threshold.
 `after_correction`: fix the cause. `after_contention`: wait for contention.
 `do_not_repeat`: committed, possibly pending cleanup. `recover_first`: inspect
 lossless `project_path`/`changes.paths` and recover with install before mutation.
