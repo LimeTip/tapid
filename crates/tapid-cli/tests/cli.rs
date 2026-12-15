@@ -9399,3 +9399,54 @@ fn jsr_later_dependency_failures_preserve_project_and_verified_store() {
         }
     }
 }
+
+#[test]
+fn private_workspace_root_without_version_installs_and_replays_frozen() {
+    let dir = temp_dir("workspace-root-without-version");
+    let root_manifest = r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#;
+    fs::write(dir.join("package.json"), root_manifest).unwrap();
+    let member_dir = dir.join("packages/ui");
+    fs::create_dir_all(&member_dir).unwrap();
+    fs::write(
+        member_dir.join("package.json"),
+        r#"{"name":"@example/ui","version":"1.0.0","dependencies":{"jsr:@s/foo":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let fixture = dir.join("registry.json");
+    fs::write(
+        &fixture,
+        include_bytes!("fixtures/cross-registry-alias.json"),
+    )
+    .unwrap();
+    let store = dir.join("store");
+    let args = |extra: &'static [&'static str]| {
+        let mut args = vec!["install"];
+        args.extend_from_slice(extra);
+        args.extend([
+            "--registry-fixture",
+            fixture.to_str().unwrap(),
+            "--store-dir",
+            store.to_str().unwrap(),
+        ]);
+        args
+    };
+    let installed = run(&dir, &args(&[]));
+    assert!(
+        installed.status.success(),
+        "install of versionless private workspace root failed: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(dir.join("node_modules/@s/foo/package.json").is_file());
+    assert_eq!(
+        fs::read_to_string(dir.join("package.json")).unwrap(),
+        root_manifest,
+        "install must not inject a version into the root manifest"
+    );
+    let frozen = run(&dir, &args(&["--frozen"]));
+    assert!(
+        frozen.status.success(),
+        "frozen replay failed: {}",
+        String::from_utf8_lossy(&frozen.stderr)
+    );
+    cleanup(dir);
+}
