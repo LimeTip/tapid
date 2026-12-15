@@ -92,7 +92,7 @@ Class mode affects only JSON results. Human output, `tapid run` (which forwards 
 | `platform` | `os`, `arch`, `libc` (`glibc`, `musl`, or null), and `target` in the dependency preview's `os/arch/libc` form |
 | `process` | `effective_root` (null where unknown), `stdin_terminal`, `stdout_terminal` |
 | `store` | `status` of `resolved` or `unresolved`; bounded display `path`, `path_truncated`, `exists`, and `remediation` when unresolved. The directory is never created |
-| `network` | `proxy_variables`: names of set proxy variables, never their values; `registry_http_uses_proxy_variables`; `tls_trust` of `bundled_public_roots`; `custom_ca_certificates` of `unsupported` |
+| `network` | `proxy_variables`: names of set proxy variables, never their values; `registry_http_uses_proxy_variables`; `tls_trust` of `bundled_public_roots` or `bundled_public_roots_plus_ca_bundle`; `custom_ca_certificates` of `supported`; `ca_bundle_variables` (names read, in precedence order); `ca_bundle_variable_in_use` (name only, or null); `tls_verification_can_be_disabled` of `false` |
 | `containment` | `basis: "read_only_prerequisite_probe"`, `enforcement_established: false`, `backend`, `levels`, and `facts` |
 | `dependency_lifecycle_scripts` | `requires: "managed-tree"`, `default: "denied"`, plus the same `status`, `reason`, and `remediation` fields as a level |
 
