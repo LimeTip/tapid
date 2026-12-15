@@ -38,7 +38,7 @@ test('platform-only sources select only their platform', () => {
 });
 
 test('documentation, agent notes and TypeScript tooling select no native lane', () => {
-  for (const path of ['README.md', 'crates/tapid-store/README.md', 'docs/testing.md', 'docs/adr/0012-release.md', '.agents/skills/tdd/SKILL.md', '.claude/skills/tdd/SKILL.md', 'LICENSE', 'tools/release/automation.ts']) {
+  for (const path of ['README.md', 'tests/real-projects/evaluate.ts', 'tests/real-projects/fixtures/express-service/package.json', '.github/workflows/real-projects.yml', 'crates/tapid-store/README.md', 'docs/testing.md', 'docs/adr/0012-release.md', '.agents/skills/tdd/SKILL.md', '.claude/skills/tdd/SKILL.md', 'LICENSE', 'tools/release/automation.ts']) {
     assert.deepEqual(lanesForPath(path), none, path);
   }
 });
