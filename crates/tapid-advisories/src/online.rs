@@ -121,14 +121,17 @@ pub fn https_transport(
     request_timeout: Duration,
     collection_timeout: Duration,
 ) -> Result<impl FnMut(OsvRequest) -> Result<Vec<u8>, OnlineError>, OnlineError> {
-    let client = reqwest::blocking::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(request_timeout)
-        .timeout(request_timeout)
-        .user_agent(concat!("tapid-advisories/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| OnlineError::Unavailable)?;
+    let client = tapid_registry_client::with_extra_roots(
+        reqwest::blocking::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(request_timeout)
+            .timeout(request_timeout)
+            .user_agent(concat!("tapid-advisories/", env!("CARGO_PKG_VERSION"))),
+    )
+    .map_err(|_| OnlineError::Unavailable)?
+    .build()
+    .map_err(|_| OnlineError::Unavailable)?;
     let deadline = Instant::now()
         .checked_add(collection_timeout)
         .ok_or(OnlineError::Unavailable)?;
