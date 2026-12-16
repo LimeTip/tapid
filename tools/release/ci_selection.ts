@@ -22,6 +22,8 @@ const only = (lanes: Partial<Lanes>): Lanes => ({ ...none, ...lanes });
 // First match wins. Shared Rust sources compile into every platform's binary.
 // Some Windows modules also compile into tests on every host, so they keep the Ubuntu Rust lanes.
 const rules: [RegExp, Lanes][] = [
+  // Real-project evaluation has its own scheduled and path-filtered workflow.
+  [/^(?:tests\/real-projects\/|\.github\/workflows\/real-projects\.yml$)/, none],
   [/^\.github\//, all],
   [/^crates\/[^/]+\/(?:src|tests)\/(?:.*\/)?windows(?:_[^/]*)?(?:\/.*|\.rs)$/, only({ rust: true, windows: true })],
   [/^crates\/[^/]+\/(?:src|tests)\/(?:.*\/)?macos_restricted(?:\/.*|\.rs)$/, only({ macos: true })],
