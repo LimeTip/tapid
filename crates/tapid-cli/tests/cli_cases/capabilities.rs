@@ -66,7 +66,12 @@ fn capabilities_reports_machine_facts_in_the_v1_envelope() {
         "managed-tree"
     );
     assert_eq!(data["network"]["tls_trust"], "bundled_public_roots");
-    assert_eq!(data["network"]["custom_ca_certificates"], "unsupported");
+    assert_eq!(data["network"]["custom_ca_certificates"], "supported");
+    assert_eq!(data["network"]["tls_verification_can_be_disabled"], false);
+    assert_eq!(
+        data["network"]["ca_bundle_variables"],
+        serde_json::json!(["TAPID_CA_BUNDLE", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"])
+    );
     assert!(!fixture.project.path().join("node_modules").exists());
     assert_eq!(fs::read_dir(fixture.project.path()).unwrap().count(), 0);
 }
@@ -129,4 +134,20 @@ fn capabilities_human_output_names_each_section() {
     ] {
         assert!(text.contains(label), "missing {label}: {text}");
     }
+}
+
+#[test]
+fn capabilities_reports_ca_bundle_variable_name_without_path() {
+    let fixture = command_support::CliFixture::new("capabilities-ca");
+    let result = capabilities(
+        &fixture,
+        &[
+            ("NODE_EXTRA_CA_CERTS", "/private/corp-ca.pem"),
+            ("SSL_CERT_FILE", "/private/other.pem"),
+        ],
+    );
+    let network = &result["data"]["network"];
+    assert_eq!(network["tls_trust"], "bundled_public_roots_plus_ca_bundle");
+    assert_eq!(network["ca_bundle_variable_in_use"], "SSL_CERT_FILE");
+    assert!(!result.to_string().contains("/private/"));
 }

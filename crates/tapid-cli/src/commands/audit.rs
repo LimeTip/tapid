@@ -245,7 +245,7 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                 if let Some(count) = report.requestable_occurrences {
                     println!(
                         "Representable security occurrences: {count}{}",
-                        if report.evidence.is_empty() {
+                        if report.evidence.is_empty() && report.osv.is_none() {
                             " (not checked)"
                         } else {
                             ""

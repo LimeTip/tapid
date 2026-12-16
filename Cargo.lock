@@ -1512,6 +1512,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tapid-protocol",
+ "tapid-registry-client",
  "tapid-test-support",
 ]
 
@@ -1674,6 +1675,7 @@ dependencies = [
  "tapid-attestations",
  "tapid-core",
  "tapid-protocol",
+ "tapid-registry-client",
  "tapid-signatures",
  "tapid-test-support",
  "windows-sys 0.52.0",
