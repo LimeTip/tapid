@@ -23,6 +23,8 @@ use request::{
 use request::{serialize_windows_command_line_units, windows_environment_block_units};
 pub use uncontained::execute_uncontained;
 
+#[cfg(unix)]
+mod materialize;
 mod supervision;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "unix_output.rs"]

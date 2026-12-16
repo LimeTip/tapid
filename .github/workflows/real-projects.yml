@@ -1,0 +1,62 @@
+name: Real-project evaluation
+
+# Installs ordinary JavaScript and TypeScript projects with npm and with Tapid, compares
+# the dependency graphs and runs each project's own build, test and start checks. It uses
+# the public npm registry, so it stays out of the pull request CI gate. It runs nightly,
+# on demand, and on pull requests that change the harness or its fixtures.
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'tests/real-projects/**'
+      - 'scripts/compare-consumer-package-graphs.ts'
+      - 'scripts/consumer-package-evidence.ts'
+      - '.github/workflows/real-projects.yml'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: real-projects-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  evaluate:
+    name: Real projects (Ubuntu 24.04, Node 22)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Node.js 22
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+      - name: Check fixtures and report offline
+        run: node --experimental-strip-types --test tests/real-projects/evaluate_test.ts
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Build Tapid CLI
+        run: cargo build --locked --bin tapid
+      - name: Evaluate projects against npm
+        run: |
+          node --version
+          npm --version
+          target/debug/tapid --version
+          node --experimental-strip-types tests/real-projects/evaluate.ts \
+            --tapid target/debug/tapid --out "$RUNNER_TEMP/real-projects"
+      - name: Retain evaluation results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: real-project-evaluation
+          path: ${{ runner.temp }}/real-projects
+          retention-days: 30
+          if-no-files-found: warn

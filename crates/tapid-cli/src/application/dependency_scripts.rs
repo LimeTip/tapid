@@ -179,7 +179,13 @@ pub(super) fn apply(
         let mut private = None;
         let mut bypassed = false;
         let requires_install = hooks.requires_install();
-        let commands = hooks.into_commands();
+        // Registry dependencies never run publish-time hooks, so they are neither
+        // observed nor reported as skipped.
+        let commands = hooks
+            .into_commands()
+            .into_iter()
+            .filter(|(hook, _)| matches!(hook.as_str(), "preinstall" | "install" | "postinstall"))
+            .collect::<Vec<_>>();
         let observations = commands
             .iter()
             .map(|(hook, _)| outcome.lifecycle.as_mut().unwrap().hook(observation, hook))

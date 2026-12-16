@@ -162,6 +162,7 @@ fn inspect_sources(
         let graph_complete = (reachable.roots_recorded || graph.nodes().is_empty())
             && reachable.unresolved_peers.is_empty();
         let outcome = osv_outcome(outcome, osv.as_ref(), graph_complete, threshold);
+        let not_checked = osv_not_checked(osv.as_ref(), not_checked);
         Ok(AuditReport {
             failures,
             not_checked,
@@ -229,6 +230,7 @@ fn inspect_sources(
             })
             .transpose()?;
         let outcome = osv_outcome(outcome, osv.as_ref(), true, threshold);
+        let not_checked = osv_not_checked(osv.as_ref(), not_checked);
         Ok(AuditReport {
             failures,
             not_checked,
@@ -245,6 +247,12 @@ fn inspect_sources(
             excluded_occurrences: Some(inventory.excluded),
         })
     }
+}
+
+/// Occurrences still unchecked. Signed-provider requests are never sent in OSV mode, so
+/// their count would contradict a complete OSV result; the OSV gaps are the unchecked ones.
+fn osv_not_checked(osv: Option<&OsvAudit>, provider_not_checked: usize) -> usize {
+    osv.map_or(provider_not_checked, |osv| osv.unsupported.len())
 }
 
 /// Without a signed provider, an OSV snapshot alone decides the outcome. It is
