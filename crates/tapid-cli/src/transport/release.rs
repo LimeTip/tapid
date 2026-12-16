@@ -136,8 +136,8 @@ fn release_target_for(os: &str, arch: &str, family: &str) -> &'static str {
         ("macos", "x86_64", _) => "x86_64-apple-darwin",
         ("linux", "aarch64", "musl") => "aarch64-unknown-linux-musl",
         ("linux", "x86_64", "musl") => "x86_64-unknown-linux-musl",
-        ("linux", "aarch64", _) => "aarch64-unknown-linux-gnu",
-        ("linux", "x86_64", _) => "x86_64-unknown-linux-gnu",
+        ("linux", "aarch64", "gnu") => "aarch64-unknown-linux-gnu",
+        ("linux", "x86_64", "gnu") => "x86_64-unknown-linux-gnu",
         ("windows", "x86_64", _) => "x86_64-pc-windows-msvc",
         ("windows", "aarch64", _) => "aarch64-pc-windows-msvc",
         _ => "unsupported-target",
@@ -169,6 +169,14 @@ mod tests {
         assert_eq!(
             super::release_target_for("linux", "aarch64", "gnu"),
             "aarch64-unknown-linux-gnu"
+        );
+    }
+
+    #[test]
+    fn release_target_rejects_unknown_linux_libc_families() {
+        assert_eq!(
+            super::release_target_for("linux", "x86_64", "unknown"),
+            "unsupported-target"
         );
     }
 
