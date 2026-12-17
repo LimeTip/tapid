@@ -122,12 +122,16 @@ fn classify_curl_response(code: Option<i32>, bytes: Vec<u8>) -> Result<Vec<u8>, 
 }
 
 pub(crate) fn release_target() -> &'static str {
-    let target_env = if cfg!(target_env = "musl") {
-        "musl"
-    } else {
-        "gnu"
-    };
+    let target_env = linux_target_env(cfg!(target_env = "musl"), cfg!(target_env = "gnu"));
     release_target_for(std::env::consts::OS, std::env::consts::ARCH, target_env)
+}
+
+fn linux_target_env(is_musl: bool, is_gnu: bool) -> &'static str {
+    match (is_musl, is_gnu) {
+        (true, false) => "musl",
+        (false, true) => "gnu",
+        _ => "unsupported",
+    }
 }
 
 fn release_target_for(os: &str, arch: &str, family: &str) -> &'static str {
@@ -151,6 +155,14 @@ mod tests {
         curl_fetch_args, read_bounded,
     };
     use crate::filesystem::atomic::MAX_ARTIFACT_BYTES;
+
+    #[test]
+    fn linux_target_env_is_rejected_when_it_is_neither_gnu_nor_musl() {
+        assert_eq!(super::linux_target_env(false, false), "unsupported");
+        assert_eq!(super::linux_target_env(true, false), "musl");
+        assert_eq!(super::linux_target_env(false, true), "gnu");
+        assert_eq!(super::linux_target_env(true, true), "unsupported");
+    }
 
     #[test]
     fn release_target_selects_linux_libc_for_the_current_architecture() {
