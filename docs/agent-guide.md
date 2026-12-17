@@ -39,7 +39,7 @@ tapid --json why parent
 tapid --json ci --offline --registry-fixture registry.json --store-dir "$PWD/store"
 ```
 
-Add/remove edit declarations and install. Review changed pins.
+Review pins after add/remove.
 Named `update` preserves unrelated valid root/transitive pins and their selected
 versions; requirements, peers
 and unreachable removal can change the graph. Unnamed update refreshes every graph pin.
