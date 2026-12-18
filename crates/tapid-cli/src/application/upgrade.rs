@@ -565,6 +565,12 @@ fn recover_last_known_good(
     destination: &Path,
     target: &str,
 ) -> Result<(String, String, Vec<u8>, bool, bool), String> {
+    // Older release state binds a digest to a version, not a platform target.
+    // Until target identity is persisted, a cached GNU archive must not be
+    // relabeled and restored as a musl build during an outage.
+    if target.ends_with("-unknown-linux-musl") {
+        return Err("cannot recover cached release without target-bound cache metadata".into());
+    }
     let state = read_release_state(&release_state_path(destination))
         .map_err(|e| format!("invalid or missing last-known-good state: {e}"))?;
     let path = cached_artifact_path(destination, &state.last_known_good.artifact_sha256);
@@ -666,6 +672,27 @@ mod upgrade_tests {
             }
             Ok(body)
         }
+    }
+
+    #[test]
+    fn musl_recovery_fails_closed_without_target_bound_cache_metadata() {
+        let root = temp("musl-recovery-target");
+        let destination = root.join("tapid");
+        let bytes = b"gnu cached artifact";
+        let digest = format!("{:x}", sha2::Sha256::digest(bytes));
+        let state = ReleaseState::new("0.0.9", 1, digest.clone()).unwrap();
+        persist_activated_release(
+            &destination,
+            &super::release_state_path(&destination),
+            &state,
+            &digest,
+            bytes,
+        )
+        .unwrap();
+
+        let error =
+            super::recover_last_known_good(&destination, "x86_64-unknown-linux-musl").unwrap_err();
+        assert!(error.contains("target-bound"), "{error}");
     }
 
     #[test]
