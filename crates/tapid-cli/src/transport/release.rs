@@ -122,20 +122,29 @@ fn classify_curl_response(code: Option<i32>, bytes: Vec<u8>) -> Result<Vec<u8>, 
 }
 
 pub(crate) fn release_target() -> &'static str {
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        "aarch64-apple-darwin"
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        "x86_64-apple-darwin"
-    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        "aarch64-unknown-linux-gnu"
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        "x86_64-unknown-linux-gnu"
-    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        "x86_64-pc-windows-msvc"
-    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
-        "aarch64-pc-windows-msvc"
-    } else {
-        "unsupported-target"
+    let target_env = linux_target_env(cfg!(target_env = "musl"), cfg!(target_env = "gnu"));
+    release_target_for(std::env::consts::OS, std::env::consts::ARCH, target_env)
+}
+
+fn linux_target_env(is_musl: bool, is_gnu: bool) -> &'static str {
+    match (is_musl, is_gnu) {
+        (true, false) => "musl",
+        (false, true) => "gnu",
+        _ => "unsupported",
+    }
+}
+
+fn release_target_for(os: &str, arch: &str, family: &str) -> &'static str {
+    match (os, arch, family) {
+        ("macos", "aarch64", _) => "aarch64-apple-darwin",
+        ("macos", "x86_64", _) => "x86_64-apple-darwin",
+        ("linux", "aarch64", "musl") => "aarch64-unknown-linux-musl",
+        ("linux", "x86_64", "musl") => "x86_64-unknown-linux-musl",
+        ("linux", "aarch64", "gnu") => "aarch64-unknown-linux-gnu",
+        ("linux", "x86_64", "gnu") => "x86_64-unknown-linux-gnu",
+        ("windows", "x86_64", _) => "x86_64-pc-windows-msvc",
+        ("windows", "aarch64", _) => "aarch64-pc-windows-msvc",
+        _ => "unsupported-target",
     }
 }
 
@@ -146,6 +155,42 @@ mod tests {
         curl_fetch_args, read_bounded,
     };
     use crate::filesystem::atomic::MAX_ARTIFACT_BYTES;
+
+    #[test]
+    fn linux_target_env_is_rejected_when_it_is_neither_gnu_nor_musl() {
+        assert_eq!(super::linux_target_env(false, false), "unsupported");
+        assert_eq!(super::linux_target_env(true, false), "musl");
+        assert_eq!(super::linux_target_env(false, true), "gnu");
+        assert_eq!(super::linux_target_env(true, true), "unsupported");
+    }
+
+    #[test]
+    fn release_target_selects_linux_libc_for_the_current_architecture() {
+        assert_eq!(
+            super::release_target_for("linux", "x86_64", "musl"),
+            "x86_64-unknown-linux-musl"
+        );
+        assert_eq!(
+            super::release_target_for("linux", "aarch64", "musl"),
+            "aarch64-unknown-linux-musl"
+        );
+        assert_eq!(
+            super::release_target_for("linux", "x86_64", "gnu"),
+            "x86_64-unknown-linux-gnu"
+        );
+        assert_eq!(
+            super::release_target_for("linux", "aarch64", "gnu"),
+            "aarch64-unknown-linux-gnu"
+        );
+    }
+
+    #[test]
+    fn release_target_rejects_unknown_linux_libc_families() {
+        assert_eq!(
+            super::release_target_for("linux", "x86_64", "unknown"),
+            "unsupported-target"
+        );
+    }
 
     #[test]
     fn oversized_response_read_is_not_a_transport_outage() {
