@@ -1572,3 +1572,42 @@ fn a_peer_with_no_provider_anywhere_still_fails() {
         "{error}"
     );
 }
+
+#[test]
+fn a_peer_supplied_under_only_one_parent_is_rejected() {
+    let error = resolve_npm(
+        &[("left", "1.0.0"), ("right", "1.0.0")],
+        vec![
+            package("left", "1.0.0", &[("react", "18.2.0"), ("plugin", "1.0.0")]),
+            package("right", "1.0.0", &[("plugin", "1.0.0")]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("ambiguous peer provider"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_nearest_provider_in_a_parent_wins_over_the_parent_itself() {
+    // host@2 depends on host@1 and on plugin, which peers on host ^1.
+    let result = resolve_npm(
+        &[("app", "1.0.0")],
+        vec![
+            package("app", "1.0.0", &[("host", "2.0.0")]),
+            package("host", "2.0.0", &[("host", "1.0.0"), ("plugin", "1.0.0")]),
+            package("host", "1.0.0", &[]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("host", "^1.0.0")]),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        result.peer_contexts[&npm_id("plugin", "1.0.0")],
+        PeerContext::default().with("host".parse().unwrap(), "1.0.0".parse().unwrap())
+    );
+}

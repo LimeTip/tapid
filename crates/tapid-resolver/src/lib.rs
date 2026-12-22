@@ -916,19 +916,19 @@ where
             // carries a single peer context.
             let mut nearby = false;
             if provider.is_none() {
+                // Each parent supplies its nearest provider: its own dependency of that
+                // name first, then the parent itself. A parent with none contributes
+                // `None`, so parents that disagree, or only some supply one, are rejected.
                 let mut found = BTreeSet::new();
                 for parent in parents_of.get(id).into_iter().flatten() {
-                    let candidates = std::iter::once((&parent.name, *parent)).chain(
-                        children_of
-                            .get(parent)
-                            .into_iter()
-                            .flatten()
-                            .map(|(name, child)| (*name, *child)),
-                    );
-                    for (local_name, candidate) in candidates {
-                        if local_name != peer {
-                            continue;
-                        }
+                    let siblings = children_of
+                        .get(parent)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(name, _)| *name == peer)
+                        .map(|(_, child)| *child);
+                    let mut nearest = None;
+                    for candidate in siblings.chain((&parent.name == peer).then_some(*parent)) {
                         let actual_name = if requirement.is_alias() {
                             requirement.package_name(peer)
                         } else {
@@ -938,16 +938,18 @@ where
                             target_for_dependency(&id.registry, actual_name)
                                 .map_err(ResolveError::RegistryRouting)?;
                         if candidate.registry == peer_registry && candidate.name == peer_name {
-                            found.insert(candidate);
+                            nearest = Some(candidate);
+                            break;
                         }
                     }
+                    found.insert(nearest);
                 }
                 if found.len() > 1 {
                     return Err(ResolveError::RegistryRouting(format!(
                         "ambiguous peer provider for {peer} required by {id}: its parents select different providers"
                     )));
                 }
-                if let Some(candidate) = found.into_iter().next() {
+                if let Some(candidate) = found.into_iter().next().flatten() {
                     provider = Some(candidate);
                     provider_target = Some(candidate.name.clone());
                     nearby = true;
