@@ -357,3 +357,171 @@ fn root_run_rejects_symlinked_manifest_before_script_or_policy_loading() {
         assert_eq!(snapshot(project.path()), before);
     }
 }
+
+struct MemberVersions {
+    project: TempProject,
+    home: TempHome,
+}
+
+impl MemberVersions {
+    fn new() -> Self {
+        let project = TempProject::new("workspace-member-versions").unwrap();
+        project
+            .write(
+                "package.json",
+                br#"{"name":"root","version":"1.0.0","private":true,"workspaces":["packages/*"],"dependencies":{"h3":"2.0.0"}}"#,
+            )
+            .unwrap();
+        for (member, range) in [("a", "^1"), ("b", "^2"), ("c", "1.0.0")] {
+            project
+                .write(
+                    format!("packages/{member}/package.json"),
+                    serde_json::json!({"name":member,"version":"1.0.0","private":true,"dependencies":{"h3":range}}).to_string().as_bytes(),
+                )
+                .unwrap();
+        }
+        project
+            .write(
+                "registry.json",
+                include_bytes!("../fixtures/npm-aliases.json"),
+            )
+            .unwrap();
+        Self {
+            project,
+            home: TempHome::new("workspace-member-versions").unwrap(),
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args, true)
+    }
+
+    fn run_without_registry(&self, args: &[&str]) -> Output {
+        self.command(args, false)
+    }
+
+    fn command(&self, args: &[&str], registry: bool) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tapid"));
+        command
+            .args(args)
+            .arg("--store-dir")
+            .arg(self.home.path().join("store"))
+            .current_dir(self.project.path())
+            .env_clear()
+            .env("HOME", self.home.path())
+            .env("USERPROFILE", self.home.path());
+        for key in ["PATH", "SystemRoot", "LLVM_PROFILE_FILE"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        if registry {
+            command
+                .arg("--registry-fixture")
+                .arg(self.project.path().join("registry.json"));
+        }
+        command.output().unwrap()
+    }
+
+    fn succeeds(&self, args: &[&str]) {
+        let output = self.run(args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// The h3 version Node would load from each directory, or None when nothing is placed there.
+    fn placed(&self, directory: &str) -> Option<String> {
+        let path = self
+            .project
+            .path()
+            .join(directory)
+            .join("node_modules/h3/package.json");
+        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        Some(manifest["version"].as_str()?.to_owned())
+    }
+
+    fn assert_placements(&self, phase: &str) {
+        assert_eq!(self.placed("").as_deref(), Some("2.0.0"), "{phase}: root");
+        assert_eq!(
+            self.placed("packages/a").as_deref(),
+            Some("1.0.0"),
+            "{phase}: a"
+        );
+        assert_eq!(
+            self.placed("packages/c").as_deref(),
+            Some("1.0.0"),
+            "{phase}: c"
+        );
+        assert_eq!(
+            self.placed("packages/b"),
+            None,
+            "{phase}: b shares the root's version and resolves upward"
+        );
+    }
+}
+
+#[test]
+fn members_with_incompatible_ranges_install_replay_and_survive_edits() {
+    let fixture = MemberVersions::new();
+    fixture.succeeds(&["install"]);
+    fixture.assert_placements("install");
+
+    let lock: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.project.path().join("tapid.lock")).unwrap())
+            .unwrap();
+    let member_targets: std::collections::BTreeSet<_> = lock["workspacePackages"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|member| member["dependencies"]["h3"].as_str())
+        .collect();
+    assert_eq!(member_targets.len(), 2, "members bind two h3 versions");
+    let lock_bytes = fs::read(fixture.project.path().join("tapid.lock")).unwrap();
+
+    for flag in ["--frozen", "--offline"] {
+        for directory in [
+            "node_modules",
+            "packages/a/node_modules",
+            "packages/c/node_modules",
+        ] {
+            let _ = fs::remove_dir_all(fixture.project.path().join(directory));
+        }
+        fixture.succeeds(&["install", flag]);
+        fixture.assert_placements(flag);
+        assert_eq!(
+            fs::read(fixture.project.path().join("tapid.lock")).unwrap(),
+            lock_bytes,
+            "{flag} replay leaves the lock unchanged"
+        );
+    }
+
+    // Edits re-resolve every scope and keep unrelated members' bindings.
+    fixture.succeeds(&["update"]);
+    fixture.assert_placements("update");
+    let pruned = fixture.run_without_registry(&["prune"]);
+    assert!(
+        pruned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pruned.stderr)
+    );
+    fixture.assert_placements("prune");
+}
+
+#[test]
+fn incompatible_requirements_inside_one_member_still_fail_without_changes() {
+    let fixture = MemberVersions::new();
+    fixture
+        .project
+        .write(
+            "packages/a/package.json",
+            br#"{"name":"a","version":"1.0.0","private":true,"dependencies":{"h3":"^1"},"devDependencies":{"h3":"^2"}}"#,
+        )
+        .unwrap();
+    let output = fixture.run(&["install"]);
+    assert!(!output.status.success());
+    assert!(!fixture.project.path().join("tapid.lock").exists());
+    assert!(!fixture.project.path().join("node_modules").exists());
+}

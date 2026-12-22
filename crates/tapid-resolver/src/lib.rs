@@ -66,6 +66,8 @@ pub struct Dependency {
     pub name: PackageName,
     /// Supported version requirement for the package.
     pub requirement: Requirement,
+    /// Independent requirement scope, such as one workspace member. `None` is the project root.
+    pub scope: Option<String>,
 }
 impl Dependency {
     /// Creates a registry-qualified dependency constraint.
@@ -74,7 +76,15 @@ impl Dependency {
             registry,
             name,
             requirement,
+            scope: None,
         }
+    }
+
+    /// Resolves this constraint independently of every other scope, so scopes may select
+    /// different versions of one package. Scoped bindings are reported separately.
+    pub fn in_scope(mut self, scope: impl Into<String>) -> Self {
+        self.scope = Some(scope.into());
+        self
     }
 }
 
@@ -543,7 +553,12 @@ pub struct Resolution {
     /// Exact identities selected for direct manifest dependencies.
     pub roots: Vec<RegistryPackageId>,
     /// Local root names bound to exact actual package identities.
+    ///
+    /// Scoped dependencies appear here only when they do not conflict: the unscoped
+    /// binding wins, otherwise a name bound to one identity by every scope that declares it.
     pub root_bindings: BTreeMap<(PackageSource, PackageName), RegistryPackageId>,
+    /// Local names bound to exact identities by each scope. Unscoped roots are not repeated.
+    pub scoped_bindings: BTreeMap<(String, PackageSource, PackageName), RegistryPackageId>,
     /// Exact dependency edges used by lockfile and linker construction.
     pub dependencies: Vec<ResolvedDependency>,
     /// Peer providers bound to each selected package identity.
@@ -725,12 +740,13 @@ where
     }
     let candidate_index = candidate_index(metadata);
     let mut root_constraints: BTreeMap<
-        (PackageSource, PackageName, PackageName),
+        (Option<String>, PackageSource, PackageName, PackageName),
         BTreeSet<Requirement>,
     > = BTreeMap::new();
     for dependency in ds {
         root_constraints
             .entry((
+                dependency.scope.clone(),
                 dependency.registry.clone(),
                 dependency.name.clone(),
                 dependency
@@ -745,11 +761,12 @@ where
     let mut selected = BTreeSet::new();
     let mut selected_packages = BTreeMap::new();
     let mut roots = Vec::new();
-    let mut root_bindings = BTreeMap::new();
+    let mut unscoped_bindings = BTreeMap::new();
+    let mut scoped_bindings = BTreeMap::new();
     let mut queue = Vec::new();
     let mut missing_metadata = BTreeSet::new();
     let fresh = ResolutionPreferences::default();
-    for ((registry, local_name, name), requirements) in root_constraints {
+    for ((scope, registry, local_name, name), requirements) in root_constraints {
         let preferred = if preferred.refresh_roots.contains(&(
             registry.clone(),
             local_name.clone(),
@@ -786,11 +803,16 @@ where
         selected.insert(id.clone());
         selected_packages.insert(id.clone(), package);
         roots.push(id.clone());
-        if let Some(previous) = root_bindings.insert((registry, local_name.clone()), id.clone())
-            && previous != id
-        {
+        let bound = match scope {
+            Some(scope) => {
+                scoped_bindings.insert((scope, registry.clone(), local_name.clone()), id.clone())
+            }
+            None => unscoped_bindings.insert((registry.clone(), local_name.clone()), id.clone()),
+        };
+        // One local name may not mean different packages, but scopes may pick versions.
+        if let Some(previous) = bound.filter(|previous| previous != &id) {
             return Err(ResolveError::RegistryRouting(format!(
-                "conflicting root binding for {local_name}"
+                "conflicting root binding for {local_name}: {previous} and {id}"
             )));
         }
         queue.push(id);
@@ -858,6 +880,33 @@ where
 
     roots.sort();
     roots.dedup();
+    let mut root_bindings = unscoped_bindings.clone();
+    let mut scoped_ids: BTreeMap<(PackageSource, PackageName), BTreeSet<RegistryPackageId>> =
+        BTreeMap::new();
+    for ((_, registry, local_name), id) in &scoped_bindings {
+        scoped_ids
+            .entry((registry.clone(), local_name.clone()))
+            .or_default()
+            .insert(id.clone());
+    }
+    for ((registry, local_name), ids) in scoped_ids {
+        let actual = unscoped_bindings
+            .get(&(registry.clone(), local_name.clone()))
+            .into_iter()
+            .chain(&ids)
+            .map(|id| id.name.clone())
+            .collect::<BTreeSet<_>>();
+        if actual.len() > 1 {
+            return Err(ResolveError::RegistryRouting(format!(
+                "conflicting root binding for {local_name}"
+            )));
+        }
+        if !unscoped_bindings.contains_key(&(registry.clone(), local_name.clone()))
+            && ids.len() == 1
+        {
+            root_bindings.insert((registry, local_name), ids.into_iter().next().unwrap());
+        }
+    }
     let mut root_providers: BTreeMap<PackageName, Vec<&RegistryPackageId>> = BTreeMap::new();
     for ((_, local_name), root) in &root_bindings {
         root_providers
@@ -926,6 +975,7 @@ where
         selected: selected.into_iter().collect(),
         roots,
         root_bindings,
+        scoped_bindings,
         dependencies: dependencies.into_iter().collect(),
         peer_contexts,
     })

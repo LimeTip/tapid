@@ -735,6 +735,7 @@ fn perform_install(
                 &mut lifecycle_snapshots,
                 &mut session.outcome,
             )?;
+            workspace_plan.sync_member_trees(&input);
         }
         let lock_json = if let Some(imported) = imported.as_ref() {
             imported
@@ -897,7 +898,11 @@ fn perform_install(
             .map_err(|error| OperationalError::new(ErrorKind::Transaction, error))?,
         );
     }
+    let member_dirs = online::workspace_member_dirs(&project_dir, &workspace);
     let mut workspace_plan = online::WorkspaceInstallPlan::from(workspace.links);
+    workspace_plan
+        .reserve_member_directories(&lock, &member_dirs)
+        .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
     workspace_plan
         .include_owned_members()
         .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
@@ -931,6 +936,7 @@ fn perform_install(
                 },
             transaction,
             snapshots: _cached_snapshots,
+            member_dependencies,
         } = online::prepare_locked_install(
             &lock,
             &root_manifest,
@@ -941,6 +947,9 @@ fn perform_install(
             frozen,
             |completed, total| report_replay_progress(Progress::Replay(completed, total)),
         )?;
+        workspace_plan
+            .place_member_dependencies(&mut input, member_dependencies, &member_dirs)
+            .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
         let mut lifecycle_snapshots = Vec::new();
         super::dependency_scripts::apply(
             &project_dir,
@@ -956,6 +965,7 @@ fn perform_install(
             &mut lifecycle_snapshots,
             &mut session.outcome,
         )?;
+        workspace_plan.sync_member_trees(&input);
         session.mutated = true;
         let publication = transaction
             .publish_for_lifecycle(&journal.coordinator_path())
@@ -1021,6 +1031,7 @@ fn perform_install(
         mut input,
         mut trees,
         mut snapshots,
+        member_dependencies,
     } = crate::application::replay::replay_input_with_publication(
         &lock,
         &root_manifest,
@@ -1029,6 +1040,9 @@ fn perform_install(
         |completed, total| report_replay_progress(Progress::Replay(completed, total)),
         publication.as_ref(),
     )?;
+    workspace_plan
+        .place_member_dependencies(&mut input, member_dependencies, &member_dirs)
+        .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
     super::dependency_scripts::apply(
         &project_dir,
         &lifecycle_policy,
@@ -1043,6 +1057,7 @@ fn perform_install(
         &mut snapshots,
         &mut session.outcome,
     )?;
+    workspace_plan.sync_member_trees(&input);
     session.mutated = true;
     session
         .outcome
