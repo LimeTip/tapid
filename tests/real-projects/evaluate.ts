@@ -45,10 +45,11 @@ export const MARKER = "TAPID_REAL_PROJECT_ACCEPTANCE_V1";
 // Known gaps are listed per project and step so a failure stays visible but links to
 // its owning issue instead of failing the lane. Remove an entry once it is fixed.
 export const knownGaps: Record<string, Record<string, string>> = {
-  // rollup's published package.json carries a nested `overrides` object, which Tapid rejects.
   "vite-react-ts": {
-    "import:tapid install --frozen": "#344",
-    "native:tapid install (native resolution)": "unfiled: peer provider selection (@babel/core)",
+    "native:tapid install (native resolution)": "#445",
+    "import:graph parity vs npm": "#446",
+    "import:maintenance: tapid add then remove is-number": "#445",
+    "import:maintenance: tapid update keeps the app working": "#445",
   },
   // Tapid's resolver cannot select different versions of one registry dependency per workspace member.
   "workspace-conflicts": {
