@@ -1611,3 +1611,82 @@ fn the_nearest_provider_in_a_parent_wins_over_the_parent_itself() {
         PeerContext::default().with("host".parse().unwrap(), "1.0.0".parse().unwrap())
     );
 }
+
+fn scoped(scope: &str, name: &str, range: &str) -> Dependency {
+    dep("https://registry.npmjs.org", name, range).in_scope(scope)
+}
+
+fn resolve_scoped(roots: Vec<Dependency>) -> Result<Resolution, ResolveError> {
+    resolve_graph(
+        &roots,
+        &[registry(
+            "https://registry.npmjs.org",
+            vec![
+                package("semver", "5.7.2", &[]),
+                package("semver", "6.3.1", &[]),
+                package("semver", "7.6.3", &[]),
+                package("other", "1.0.0", &[]),
+            ],
+        )],
+        Default::default(),
+    )
+}
+
+fn local_binding(name: &str) -> (PackageSource, PackageName) {
+    (
+        "https://registry.npmjs.org".parse().unwrap(),
+        name.parse().unwrap(),
+    )
+}
+
+#[test]
+fn scopes_select_different_versions_of_one_package() {
+    let result = resolve_scoped(vec![
+        dep("https://registry.npmjs.org", "semver", "7.6.3"),
+        scoped("api", "semver", "5.7.2"),
+        scoped("web", "semver", "6.3.1"),
+    ])
+    .unwrap();
+
+    let semver = |scope: &str| {
+        let (registry, name) = local_binding("semver");
+        result.scoped_bindings[&(scope.to_owned(), registry, name)].clone()
+    };
+    assert_eq!(semver("api"), npm_id("semver", "5.7.2"));
+    assert_eq!(semver("web"), npm_id("semver", "6.3.1"));
+    assert_eq!(
+        result.root_bindings[&local_binding("semver")],
+        npm_id("semver", "7.6.3"),
+        "the unscoped root binding is not displaced"
+    );
+    assert_eq!(result.selected.len(), 3);
+}
+
+#[test]
+fn conflicting_scopes_without_a_root_declaration_leave_no_root_binding() {
+    let result = resolve_scoped(vec![
+        scoped("api", "semver", "5.7.2"),
+        scoped("web", "semver", "6.3.1"),
+        scoped("web", "other", "1.0.0"),
+        scoped("api", "other", "1.0.0"),
+    ])
+    .unwrap();
+
+    assert!(!result.root_bindings.contains_key(&local_binding("semver")));
+    assert_eq!(
+        result.root_bindings[&local_binding("other")],
+        npm_id("other", "1.0.0"),
+        "agreeing scopes keep today's single binding"
+    );
+}
+
+#[test]
+fn one_scope_still_rejects_incompatible_requirements() {
+    let error = resolve_scoped(vec![
+        scoped("api", "semver", "5.7.2"),
+        scoped("api", "semver", "6.3.1"),
+    ])
+    .unwrap_err();
+
+    assert!(matches!(error, ResolveError::Conflict { .. }), "{error}");
+}

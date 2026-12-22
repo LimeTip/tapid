@@ -10,6 +10,8 @@ pub(super) struct ResolvedGraph {
     pub workspace_links: WorkspaceLinkPlan,
     pub workspace_locked: Vec<LockedWorkspacePackage>,
     pub workspace_registry_dependencies: Vec<WorkspaceRegistryDependency>,
+    /// Directory of each workspace member, by its lockfile key.
+    pub workspace_member_dirs: BTreeMap<String, std::path::PathBuf>,
     pub root_registry_identities: BTreeSet<(PackageSource, PackageName)>,
     pub workspace_root_keys: Vec<String>,
     pub direct_local_names: BTreeSet<PackageName>,
@@ -41,6 +43,7 @@ pub(super) fn resolve_package_graph(
         .chain(manifest.optional_dependencies().keys())
         .map(|name| dep_parts(name).map(|(_, name)| name))
         .collect::<Result<BTreeSet<_>, _>>()?;
+    let workspace_member_dirs = super::workspace_member_dirs(project, &workspace);
     let WorkspaceMaterialization {
         links: workspace_links,
         locked: workspace_locked,
@@ -362,6 +365,7 @@ pub(super) fn resolve_package_graph(
         workspace_links,
         workspace_locked,
         workspace_registry_dependencies,
+        workspace_member_dirs,
         root_registry_identities,
         workspace_root_keys,
         direct_local_names,
@@ -374,7 +378,7 @@ pub(super) fn workspace_registry_target<'a>(
     records: &BTreeMap<PackageRecordKey, PackageRecord>,
 ) -> Result<&'a tapid_registry_client::RegistryPackageId, OperationalError> {
     let (_, local) = dep_parts(&dependency.manifest_name)?;
-    resolution.root_bindings.get(&(dependency.registry.clone(), local))
+    resolution.scoped_bindings.get(&(dependency.member_key.clone(), dependency.registry.clone(), local))
         .filter(|id| id.name == dependency.package && records.get(&(id.registry.to_string(), id.name.to_string(), id.version.to_string()))
             .is_some_and(|record| dependency.requirement.matches_tagged_version(&id.version, &record.dist_tags)))
         .ok_or_else(|| OperationalError::new(ErrorKind::Resolution, format!(

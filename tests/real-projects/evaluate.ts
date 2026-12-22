@@ -48,12 +48,6 @@ export const knownGaps: Record<string, Record<string, string>> = {
   "vite-react-ts": {
     "import:graph parity vs npm": "#446",
   },
-  // Tapid's resolver cannot select different versions of one registry dependency per workspace member.
-  "workspace-conflicts": {
-    "native:tapid install (native resolution)": "#230",
-    "import:maintenance: tapid add then remove is-number": "#230",
-    "import:maintenance: tapid update keeps the app working": "#230",
-  },
 };
 
 const sha = (path: string) =>
@@ -347,7 +341,10 @@ export async function evaluate(
         throw new Error("tapid.lock changed during replay");
     });
     if (npmOk) {
-      if (mode === "import") graphCompare(run, npmRoot, root, out);
+      // The shared comparator cannot read workspace links, so workspaces compare installed
+      // name@version sets in both modes instead of the informational graph drift report.
+      const workspaces = Boolean(JSON.parse(readFileSync(join(root, "package.json"), "utf8")).workspaces);
+      if (mode === "import" || workspaces) graphCompare(run, npmRoot, root, out);
       else
         run.step("graph drift vs fresh npm resolution (informational)", () => {
           const { report, text } = compare(npmRoot, root);
