@@ -46,10 +46,7 @@ export const MARKER = "TAPID_REAL_PROJECT_ACCEPTANCE_V1";
 // its owning issue instead of failing the lane. Remove an entry once it is fixed.
 export const knownGaps: Record<string, Record<string, string>> = {
   "vite-react-ts": {
-    "native:tapid install (native resolution)": "#445",
     "import:graph parity vs npm": "#446",
-    "import:maintenance: tapid add then remove is-number": "#445",
-    "import:maintenance: tapid update keeps the app working": "#445",
   },
   // Tapid's resolver cannot select different versions of one registry dependency per workspace member.
   "workspace-conflicts": {

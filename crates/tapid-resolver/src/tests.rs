@@ -1398,3 +1398,216 @@ fn refreshed_alias_roots_keep_same_package_transitive_preferences() {
         );
     }
 }
+
+fn npm_id(name: &str, version: &str) -> RegistryPackageId {
+    RegistryPackageId::new(
+        "https://registry.npmjs.org".parse().unwrap(),
+        name.parse().unwrap(),
+        version.parse().unwrap(),
+    )
+}
+
+fn with_peers(mut value: PackageVersionMetadata, peers: &[(&str, &str)]) -> PackageVersionMetadata {
+    value.peer_dependencies = peers
+        .iter()
+        .map(|(name, range)| (name.parse().unwrap(), req(range)))
+        .collect();
+    value
+}
+
+fn resolve_npm(
+    roots: &[(&str, &str)],
+    packages: Vec<PackageVersionMetadata>,
+) -> Result<Resolution, ResolveError> {
+    let roots: Vec<_> = roots
+        .iter()
+        .map(|(name, range)| dep("https://registry.npmjs.org", name, range))
+        .collect();
+    resolve_graph(
+        &roots,
+        &[registry("https://registry.npmjs.org", packages)],
+        Default::default(),
+    )
+}
+
+fn has_edge(result: &Resolution, parent: &RegistryPackageId, child: &RegistryPackageId) -> bool {
+    result
+        .dependencies
+        .iter()
+        .any(|edge| &edge.parent == parent && &edge.child == child)
+}
+
+#[test]
+fn peers_bind_to_the_sibling_provider_the_parent_depends_on() {
+    // framework depends on both react and plugin; plugin peers on react.
+    let result = resolve_npm(
+        &[("framework", "1.0.0")],
+        vec![
+            package(
+                "framework",
+                "1.0.0",
+                &[("react", "^18"), ("plugin", "1.0.0")],
+            ),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+        ],
+    )
+    .unwrap();
+
+    let (plugin, react) = (npm_id("plugin", "1.0.0"), npm_id("react", "18.2.0"));
+    assert_eq!(
+        result.peer_contexts[&plugin],
+        PeerContext::default().with("react".parse().unwrap(), "18.2.0".parse().unwrap())
+    );
+    assert!(
+        has_edge(&result, &plugin, &react),
+        "peer provider is linked"
+    );
+    assert_eq!(result.roots.len(), 1, "the peer does not become a root");
+}
+
+#[test]
+fn peers_bind_to_the_requiring_packages_own_ancestor() {
+    // core depends on helper, and helper peers on core (@babel/core shape).
+    let result = resolve_npm(
+        &[("app", "1.0.0")],
+        vec![
+            package("app", "1.0.0", &[("core", "^7")]),
+            package("core", "7.1.0", &[("helper", "^7")]),
+            with_peers(package("helper", "7.2.0", &[]), &[("core", "^7.0.0")]),
+        ],
+    )
+    .unwrap();
+
+    let (core, helper) = (npm_id("core", "7.1.0"), npm_id("helper", "7.2.0"));
+    assert_eq!(
+        result.peer_contexts[&helper],
+        PeerContext::default().with("core".parse().unwrap(), "7.1.0".parse().unwrap())
+    );
+    assert!(has_edge(&result, &helper, &core));
+}
+
+#[test]
+fn root_providers_keep_precedence_over_nearby_providers() {
+    let result = resolve_npm(
+        &[("framework", "1.0.0"), ("react", "18.3.0")],
+        vec![
+            package(
+                "framework",
+                "1.0.0",
+                &[("react", "^18.0.0"), ("plugin", "1.0.0")],
+            ),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+            package("react", "18.3.0", &[]),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        result.peer_contexts[&npm_id("plugin", "1.0.0")],
+        PeerContext::default().with("react".parse().unwrap(), "18.3.0".parse().unwrap())
+    );
+}
+
+#[test]
+fn nearby_peer_provider_must_satisfy_the_peer_range() {
+    let error = resolve_npm(
+        &[("framework", "1.0.0")],
+        vec![
+            package(
+                "framework",
+                "1.0.0",
+                &[("react", "^17"), ("plugin", "1.0.0")],
+            ),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "17.0.2", &[]),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(error, ResolveError::PeerDependency { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn one_package_reached_through_parents_with_different_peer_providers_is_rejected() {
+    let error = resolve_npm(
+        &[("left", "1.0.0"), ("right", "1.0.0")],
+        vec![
+            package("left", "1.0.0", &[("react", "18.2.0"), ("plugin", "1.0.0")]),
+            package(
+                "right",
+                "1.0.0",
+                &[("react", "18.3.0"), ("plugin", "1.0.0")],
+            ),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+            package("react", "18.3.0", &[]),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("ambiguous peer provider"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_peer_with_no_provider_anywhere_still_fails() {
+    let error = resolve_npm(
+        &[("framework", "1.0.0")],
+        vec![
+            package("framework", "1.0.0", &[("plugin", "1.0.0")]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("peer dependency unresolved"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_peer_supplied_under_only_one_parent_is_rejected() {
+    let error = resolve_npm(
+        &[("left", "1.0.0"), ("right", "1.0.0")],
+        vec![
+            package("left", "1.0.0", &[("react", "18.2.0"), ("plugin", "1.0.0")]),
+            package("right", "1.0.0", &[("plugin", "1.0.0")]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("ambiguous peer provider"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_nearest_provider_in_a_parent_wins_over_the_parent_itself() {
+    // host@2 depends on host@1 and on plugin, which peers on host ^1.
+    let result = resolve_npm(
+        &[("app", "1.0.0")],
+        vec![
+            package("app", "1.0.0", &[("host", "2.0.0")]),
+            package("host", "2.0.0", &[("host", "1.0.0"), ("plugin", "1.0.0")]),
+            package("host", "1.0.0", &[]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("host", "^1.0.0")]),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        result.peer_contexts[&npm_id("plugin", "1.0.0")],
+        PeerContext::default().with("host".parse().unwrap(), "1.0.0".parse().unwrap())
+    );
+}
