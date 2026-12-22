@@ -512,6 +512,7 @@ export function compare(
     `Instance differences: ${instanceEvidence.differences.length}; evidence errors: ${instanceEvidence.errors.length}.`,
     `Omitted npm platform records: ${instanceEvidence.npm?.omitted.length ?? 0}; Tapid: ${instanceEvidence.tapid?.omitted.length ?? 0}.`,
     ...instanceEvidence.errors.map((error) => "Evidence error: " + error),
+    ...instanceEvidence.notes.map((note) => "Evidence note: " + note),
     `Reachable package identities: npm ${npmReachable.size}, Tapid ${tapidReachable.size}.`,
     `Physical installed identities: npm ${npmPairs.size}, Tapid ${tapidPairs.size}.`,
     `Reachable package differences: npm-only ${report.reachablePackageDifferences.npmOnly.length}, Tapid-only ${report.reachablePackageDifferences.tapidOnly.length}.`,

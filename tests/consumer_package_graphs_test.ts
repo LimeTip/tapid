@@ -313,3 +313,31 @@ test("npm may retain an unreachable foreign optional branch descendant", () =>
       "an optional orphan has no platform omission evidence",
     );
   }));
+test("libc absent from an npm lock is taken from the installed manifest and reported", () =>
+  graphs((a, b) => {
+    for (const root of [a, b])
+      writeJson(join(root, "node_modules/dep/package.json"), {
+        name: "dep",
+        version: "1.0.0",
+        libc: ["glibc"],
+      });
+    const result = compare(a, b);
+    assert.equal(result.code, 0);
+    assert.match(
+      result.text,
+      /Evidence note: lock records no libc for node_modules\/dep; installed manifest declares glibc/,
+    );
+    // A libc the lock does record must still match the installed manifest.
+    for (const [root, field] of [
+      [a, "packages"],
+      [b, "npmLock"],
+    ] as const) {
+      const file = join(root, root === a ? "package-lock.json" : "tapid.lock");
+      const lock = json(file);
+      (field === "packages" ? lock : lock.npmLock).packages[
+        "node_modules/dep"
+      ].libc = ["musl"];
+      writeJson(file, lock);
+    }
+    assert.equal(compare(a, b).code, 1);
+  }));
