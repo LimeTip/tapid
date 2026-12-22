@@ -735,7 +735,7 @@ fn perform_install(
                 &mut lifecycle_snapshots,
                 &mut session.outcome,
             )?;
-            workspace_plan.sync_member_trees(&input);
+            workspace_plan.sync_member_trees(&mut input);
         }
         let lock_json = if let Some(imported) = imported.as_ref() {
             imported
@@ -965,7 +965,7 @@ fn perform_install(
             &mut lifecycle_snapshots,
             &mut session.outcome,
         )?;
-        workspace_plan.sync_member_trees(&input);
+        workspace_plan.sync_member_trees(&mut input);
         session.mutated = true;
         let publication = transaction
             .publish_for_lifecycle(&journal.coordinator_path())
@@ -1057,7 +1057,7 @@ fn perform_install(
         &mut snapshots,
         &mut session.outcome,
     )?;
-    workspace_plan.sync_member_trees(&input);
+    workspace_plan.sync_member_trees(&mut input);
     session.mutated = true;
     session
         .outcome

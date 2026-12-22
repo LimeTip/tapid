@@ -380,11 +380,17 @@ impl MemberVersions {
                 )
                 .unwrap();
         }
+        // The member-only h3@1 has a transitive dependency, which the root layout
+        // must not try to stage.
+        let mut registry: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../fixtures/npm-aliases.json")).unwrap();
+        for package in registry["packages"].as_array_mut().unwrap() {
+            if package["name"] == "h3" && package["version"] == "1.0.0" {
+                package["dependencies"] = serde_json::json!({"@actual/scoped": "^1"});
+            }
+        }
         project
-            .write(
-                "registry.json",
-                include_bytes!("../fixtures/npm-aliases.json"),
-            )
+            .write("registry.json", registry.to_string().as_bytes())
             .unwrap();
         Self {
             project,
