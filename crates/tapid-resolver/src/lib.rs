@@ -865,7 +865,22 @@ where
             .or_default()
             .push(root);
     }
+    let mut parents_of: BTreeMap<&RegistryPackageId, BTreeSet<&RegistryPackageId>> =
+        BTreeMap::new();
+    let mut children_of: BTreeMap<&RegistryPackageId, Vec<(&PackageName, &RegistryPackageId)>> =
+        BTreeMap::new();
+    for edge in &dependencies {
+        parents_of
+            .entry(&edge.child)
+            .or_default()
+            .insert(&edge.parent);
+        children_of
+            .entry(&edge.parent)
+            .or_default()
+            .push((&edge.dependency, &edge.child));
+    }
     let mut peer_contexts = BTreeMap::new();
+    let mut peer_edges = Vec::new();
     for (id, package) in &selected_packages {
         let mut context = PeerContext::default();
         for (peer, requirement) in &package.peer_dependencies {
@@ -895,6 +910,49 @@ where
                 target_for_dependency(&id.registry, requirement.package_name(peer))
                     .map_err(ResolveError::RegistryRouting)?;
             }
+            // Without a direct root provider, npm resolves a peer from the
+            // requiring package's own parents: the parent itself or a sibling
+            // dependency. Every parent must agree, because one package identity
+            // carries a single peer context.
+            let mut nearby = false;
+            if provider.is_none() {
+                let mut found = BTreeSet::new();
+                for parent in parents_of.get(id).into_iter().flatten() {
+                    let candidates = std::iter::once((&parent.name, *parent)).chain(
+                        children_of
+                            .get(parent)
+                            .into_iter()
+                            .flatten()
+                            .map(|(name, child)| (*name, *child)),
+                    );
+                    for (local_name, candidate) in candidates {
+                        if local_name != peer {
+                            continue;
+                        }
+                        let actual_name = if requirement.is_alias() {
+                            requirement.package_name(peer)
+                        } else {
+                            &candidate.name
+                        };
+                        let (peer_registry, peer_name) =
+                            target_for_dependency(&id.registry, actual_name)
+                                .map_err(ResolveError::RegistryRouting)?;
+                        if candidate.registry == peer_registry && candidate.name == peer_name {
+                            found.insert(candidate);
+                        }
+                    }
+                }
+                if found.len() > 1 {
+                    return Err(ResolveError::RegistryRouting(format!(
+                        "ambiguous peer provider for {peer} required by {id}: its parents select different providers"
+                    )));
+                }
+                if let Some(candidate) = found.into_iter().next() {
+                    provider = Some(candidate);
+                    provider_target = Some(candidate.name.clone());
+                    nearby = true;
+                }
+            }
             if provider.is_none() && package.optional_peer_dependencies.contains(peer) {
                 continue;
             }
@@ -911,16 +969,20 @@ where
                     provider: provider.cloned().map(Box::new),
                 });
             }
-            context = context.with(
-                peer.clone(),
-                provider
-                    .expect("validated root peer provider")
-                    .version
-                    .clone(),
-            );
+            let provider = provider.expect("validated peer provider");
+            if nearby {
+                // Link the provider where the requiring package can resolve it.
+                peer_edges.push(ResolvedDependency {
+                    parent: id.clone(),
+                    dependency: peer.clone(),
+                    child: provider.clone(),
+                });
+            }
+            context = context.with(peer.clone(), provider.version.clone());
         }
         peer_contexts.insert(id.clone(), context);
     }
+    dependencies.extend(peer_edges);
 
     Ok(Resolution {
         selected: selected.into_iter().collect(),
