@@ -51,6 +51,7 @@ function evidence(root: string, npm: boolean) {
   )
     throw new Error("unsupported npm schema");
   const errors: string[] = [],
+    notes: string[] = [],
     omitted: Json[] = [],
     unsupported: Json[] = [];
   const instances: Json[] = [];
@@ -307,6 +308,19 @@ function evidence(root: string, npm: boolean) {
               ([name]) => !(name in (manifest.optionalDependencies ?? {})),
             ),
           );
+        // Older npm lockfiles record os and cpu but not libc. Take the
+        // installed manifest's libc when the lock records none, and say so.
+        if (
+          field === "libc" &&
+          Array.isArray(actual) &&
+          actual.length &&
+          !(Array.isArray(expected) && expected.length)
+        ) {
+          notes.push(
+            `lock records no libc for ${id}; installed manifest declares ${actual.join(", ")}`,
+          );
+          continue;
+        }
         if (canonical(expected) !== canonical(actual))
           errors.push(
             "lock constraints differ from installed manifest: " +
@@ -374,6 +388,7 @@ function evidence(root: string, npm: boolean) {
     retainedInapplicable,
     unsupported,
     errors,
+    notes,
   };
 }
 export function compareEvidence(npmRoot: string, tapidRoot: string) {
@@ -403,5 +418,6 @@ export function compareEvidence(npmRoot: string, tapidRoot: string) {
       ...npm.unsupported.map(canonical),
       ...tapid.unsupported.map(canonical),
     ],
+    notes: [...new Set([...npm.notes, ...tapid.notes])],
   };
 }

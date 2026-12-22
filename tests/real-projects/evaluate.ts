@@ -44,11 +44,7 @@ export const MARKER = "TAPID_REAL_PROJECT_ACCEPTANCE_V1";
 
 // Known gaps are listed per project and step so a failure stays visible but links to
 // its owning issue instead of failing the lane. Remove an entry once it is fixed.
-export const knownGaps: Record<string, Record<string, string>> = {
-  "vite-react-ts": {
-    "import:graph parity vs npm": "#446",
-  },
-};
+export const knownGaps: Record<string, Record<string, string>> = {};
 
 const sha = (path: string) =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
