@@ -111,6 +111,16 @@ mod tests {
     }
 
     #[test]
+    fn dependency_manifests_ignore_nested_overrides_that_only_roots_honor() {
+        let input = r#"{"name":"rollup","version":"4.0.0","bin":{"rollup":"dist/bin/rollup"},"overrides":{"glob":{"path-scurry":"^1.10.1"}}}"#;
+
+        assert!(PackageManifest::parse(input).is_err());
+        let manifest = PackageManifest::parse_dependency(input).unwrap();
+        assert!(manifest.overrides().is_empty());
+        assert_eq!(manifest.bin().unwrap().targets().len(), 1);
+    }
+
+    #[test]
     fn discovers_workspace_members_in_deterministic_order() {
         let root_project = tapid_test_support::TempProject::new("workspace-array").unwrap();
         let root = root_project.path();

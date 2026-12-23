@@ -10,6 +10,19 @@ use tapid_core::PackageName;
 impl PackageManifest {
     /// Parses and validates a UTF-8 `package.json` document.
     pub fn parse(input: &str) -> Result<Self, ManifestError> {
+        Self::parse_with(input, true)
+    }
+
+    /// Parses the `package.json` of an installed dependency.
+    ///
+    /// npm honors `overrides` only in the root project, and published packages
+    /// may carry nested override objects (rollup does). Such fields are ignored
+    /// here instead of being validated as a root override map.
+    pub fn parse_dependency(input: &str) -> Result<Self, ManifestError> {
+        Self::parse_with(input, false)
+    }
+
+    fn parse_with(input: &str, root_project: bool) -> Result<Self, ManifestError> {
         let value: Value = serde_json::from_str(input).map_err(ManifestError::InvalidJson)?;
         let object = value.as_object().ok_or(ManifestError::RootMustBeObject)?;
         let name = required_string(object, "name")?;
@@ -37,7 +50,7 @@ impl PackageManifest {
         if let Some(value) = object.get("peerDependencies") {
             manifest.peer_dependencies = parse_string_map(value, "peerDependencies", true)?;
         }
-        if let Some(value) = object.get("overrides") {
+        if root_project && let Some(value) = object.get("overrides") {
             manifest.overrides = parse_string_map(value, "overrides", false)?;
         }
         if let Some(value) = object.get("scripts") {
