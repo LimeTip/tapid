@@ -365,7 +365,9 @@ fn json_lock_mismatch_retains_comparison_in_install_and_why() {
 }
 
 #[test]
-fn json_workspace_conflict_locates_each_declaring_member() {
+fn json_workspace_conflict_locates_each_declaration_within_one_member() {
+    // Members may select different versions of a package; one member's own
+    // incompatible declarations still fail and are located precisely.
     let project = TempProject::new("json-workspace-conflict").unwrap();
     project
         .write(
@@ -373,9 +375,7 @@ fn json_workspace_conflict_locates_each_declaring_member() {
             br#"{"name":"app","version":"1.0.0","workspaces":["packages/*"]}"#,
         )
         .unwrap();
-    for (member, requirement) in [("a", "^1"), ("b", "^2")] {
-        project.write(format!("packages/{member}/package.json"), serde_json::json!({"name":member,"version":"1.0.0","dependencies":{"h3":requirement},"peerDependencies":{"h3":requirement}}).to_string().as_bytes()).unwrap();
-    }
+    project.write("packages/a/package.json", serde_json::json!({"name":"a","version":"1.0.0","dependencies":{"h3":"^1"},"devDependencies":{"h3":"^2"}}).to_string().as_bytes()).unwrap();
     project
         .write("registry.json", include_bytes!("fixtures/npm-aliases.json"))
         .unwrap();
@@ -395,19 +395,19 @@ fn json_workspace_conflict_locates_each_declaring_member() {
         .as_array()
         .unwrap();
     assert_eq!(requirements.len(), 2);
-    for (member, requirement) in [("a", "^1"), ("b", "^2")] {
+    for (pointer, requirement) in [("/dependencies/h3", "^1"), ("/devDependencies/h3", "^2")] {
         let declaration = &requirements
             .iter()
             .find(|entry| entry["requirement"] == requirement)
             .unwrap()["declaration"];
         assert_eq!(declaration["origin"], "manifest");
-        assert_eq!(declaration["workspace"], member);
-        assert_eq!(declaration["pointer"], "/dependencies/h3");
+        assert_eq!(declaration["workspace"], "a");
+        assert_eq!(declaration["pointer"], pointer);
         assert_eq!(
             declaration["manifest_path"]["value"],
             fs::canonicalize(project.path())
                 .unwrap()
-                .join(format!("packages/{member}/package.json"))
+                .join("packages/a/package.json")
                 .to_str()
                 .unwrap()
         );
