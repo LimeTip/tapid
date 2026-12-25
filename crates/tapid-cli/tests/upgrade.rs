@@ -67,6 +67,8 @@ impl Fixture {
             "x86_64-apple-darwin",
             "aarch64-unknown-linux-gnu",
             "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-musl",
+            "x86_64-unknown-linux-musl",
         ];
         let mut record = String::from("tapid-release-v1\t0.0.11\n");
         for target in targets {
@@ -284,17 +286,33 @@ fn cached_recovery_does_not_claim_latest_or_upgrade() {
 
     fs::write(fixture.root.join("tapid"), b"damaged executable").unwrap();
     let restored = fixture.upgrade(&[]);
-    assert!(restored.status.success());
-    let stdout = String::from_utf8_lossy(&restored.stdout);
-    assert!(
-        stdout.contains("Restored Tapid 0.0.11 from the cached release"),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("Upgraded"), "{stdout}");
-    assert_eq!(
-        fs::read(fixture.root.join("tapid")).unwrap(),
-        b"new executable"
-    );
+    if cfg!(target_env = "musl") {
+        assert!(!restored.status.success());
+        assert!(
+            String::from_utf8_lossy(&restored.stderr)
+                .contains("cannot recover cached release without target-bound cache metadata")
+        );
+        assert_eq!(
+            fs::read(fixture.root.join("tapid")).unwrap(),
+            b"damaged executable"
+        );
+    } else {
+        assert!(
+            restored.status.success(),
+            "{}",
+            String::from_utf8_lossy(&restored.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&restored.stdout);
+        assert!(
+            stdout.contains("Restored Tapid 0.0.11 from the cached release"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("Upgraded"), "{stdout}");
+        assert_eq!(
+            fs::read(fixture.root.join("tapid")).unwrap(),
+            b"new executable"
+        );
+    }
 }
 
 #[test]
@@ -598,6 +616,20 @@ fn signed_same_version_archive_replay_preserves_executable_and_state() {
 }
 
 #[test]
+fn signed_upgrade_fixture_contains_supported_musl_release_targets() {
+    let fixture = Fixture::new();
+    let record = fs::read_to_string(fixture.root.join("release.tsv")).unwrap();
+    for target in ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"] {
+        assert!(
+            record
+                .lines()
+                .any(|line| line.starts_with(&format!("{target}\t"))),
+            "signed fixture is missing release target {target}"
+        );
+    }
+}
+
+#[test]
 fn lifecycle_operations_preserve_project_state() {
     let fixture = Fixture::new();
     let project = tapid_test_support::TempProject::new("upgrade-project-preservation").unwrap();
@@ -655,11 +687,27 @@ fn lifecycle_operations_preserve_project_state() {
     fs::remove_file(fixture.root.join("release.tsv")).unwrap();
     fs::write(fixture.root.join("tapid"), b"damaged executable").unwrap();
     let recovery = fixture.upgrade_from(&[], project.path());
-    assert!(
-        recovery.status.success(),
-        "{}",
-        String::from_utf8_lossy(&recovery.stderr)
-    );
-    assert!(String::from_utf8_lossy(&recovery.stdout).contains("Restored Tapid"));
+    if cfg!(target_env = "musl") {
+        assert!(!recovery.status.success());
+        assert!(
+            String::from_utf8_lossy(&recovery.stderr)
+                .contains("cannot recover cached release without target-bound cache metadata")
+        );
+        assert_eq!(
+            fs::read(fixture.root.join("tapid")).unwrap(),
+            b"damaged executable"
+        );
+    } else {
+        assert!(
+            recovery.status.success(),
+            "{}",
+            String::from_utf8_lossy(&recovery.stderr)
+        );
+        assert!(String::from_utf8_lossy(&recovery.stdout).contains("Restored Tapid"));
+        assert_eq!(
+            fs::read(fixture.root.join("tapid")).unwrap(),
+            b"new executable"
+        );
+    }
     assert_eq!(snapshot(project.path()), before);
 }
