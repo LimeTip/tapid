@@ -156,7 +156,7 @@ impl FromStr for Requirement {
             }
             let tokens = clause.split_whitespace().collect::<Vec<_>>();
             if let Some((lower, upper)) =
-                tokens.as_slice().split_first().and_then(|(first, rest)| {
+                tokens.split_first().and_then(|(first, rest)| {
                     if rest.first() == Some(&"-") && rest.len() == 2 {
                         Some((*first, rest[1]))
                     } else {
