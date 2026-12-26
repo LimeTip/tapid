@@ -540,6 +540,98 @@ fn ci_validates_workspace_members_and_preserves_aliases_from_an_empty_store() {
 }
 
 #[test]
+fn ci_installs_mixed_verified_cached_and_downloaded_trees() {
+    let project = tapid_test_support::TempProject::new("ci-mixed-store").unwrap();
+    let dir = project.path().to_path_buf();
+    project
+        .write(
+            "package.json",
+            br#"{"name":"demo","version":"1.0.0","dependencies":{"h3":"1.0.0","@actual/scoped":"1.2.0"}}"#,
+        )
+        .unwrap();
+    project
+        .write(
+            "registry.json",
+            include_bytes!("../fixtures/npm-aliases.json"),
+        )
+        .unwrap();
+    let store = dir.join("store");
+    let initial = run(
+        &dir,
+        &[
+            "install",
+            "--registry-fixture",
+            "registry.json",
+            "--store-dir",
+            store.to_str().unwrap(),
+        ],
+    );
+    assert!(initial.status.success(), "{initial:?}");
+    let mut lock: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("tapid.lock")).unwrap()).unwrap();
+    let packages = lock["packages"].as_object_mut().unwrap();
+    let packages: Vec<_> = packages
+        .values_mut()
+        .map(|package| {
+            let name = package["name"].as_str().unwrap().to_owned();
+            package["artifactUrl"] = format!(
+                "https://registry.npmjs.org/{name}/-/{}-{}.tgz",
+                name.rsplit('/').next().unwrap(),
+                package["version"].as_str().unwrap(),
+            )
+            .into();
+            (name, package["treeDigest"].as_str().unwrap().to_owned())
+        })
+        .collect();
+    assert_eq!(packages.len(), 2);
+    assert_ne!(packages[0].1, packages[1].1);
+    project
+        .write("tapid.lock", lock.to_string().as_bytes())
+        .unwrap();
+    let manifest_before_ci = fs::read(dir.join("package.json")).unwrap();
+    let lock_before_ci = fs::read(dir.join("tapid.lock")).unwrap();
+    let (cached_name, cached_digest) = &packages[0];
+    let missing_digest = &packages[1].1;
+    assert!(store.join("trees").join(cached_digest).is_dir());
+    fs::remove_dir_all(store.join("trees").join(missing_digest)).unwrap();
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("registry.json")).unwrap()).unwrap();
+    registry["packages"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|package| package["name"] != *cached_name);
+    project
+        .write("registry.json", registry.to_string().as_bytes())
+        .unwrap();
+    fs::remove_dir_all(dir.join("node_modules")).unwrap();
+
+    let output = run(
+        &dir,
+        &[
+            "ci",
+            "--registry-fixture",
+            "registry.json",
+            "--store-dir",
+            store.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read(dir.join("package.json")).unwrap(),
+        manifest_before_ci
+    );
+    assert_eq!(fs::read(dir.join("tapid.lock")).unwrap(), lock_before_ci);
+    assert!(dir.join("node_modules/h3/package.json").is_file());
+    assert!(
+        dir.join("node_modules/@actual/scoped/package.json")
+            .is_file()
+    );
+    for (_, digest) in packages {
+        assert!(store.join("trees").join(digest).is_dir());
+    }
+}
+
+#[test]
 fn ci_recovers_store_and_project_after_precommit_and_postcommit_crashes() {
     for checkpoint in [
         "store_published",

@@ -155,15 +155,13 @@ impl FromStr for Requirement {
                 continue;
             }
             let tokens = clause.split_whitespace().collect::<Vec<_>>();
-            if let Some((lower, upper)) =
-                tokens.as_slice().split_first().and_then(|(first, rest)| {
-                    if rest.first() == Some(&"-") && rest.len() == 2 {
-                        Some((*first, rest[1]))
-                    } else {
-                        None
-                    }
-                })
-            {
+            if let Some((lower, upper)) = tokens.split_first().and_then(|(first, rest)| {
+                if rest.first() == Some(&"-") && rest.len() == 2 {
+                    Some((*first, rest[1]))
+                } else {
+                    None
+                }
+            }) {
                 let Some(lower) = parse_requirement_base(RequirementOperator::GreaterEqual, lower)
                 else {
                     return Err(ResolveError::UnsupportedRange(raw.into()));
