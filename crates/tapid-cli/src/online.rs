@@ -137,6 +137,241 @@ impl WorkspaceInstallPlan {
         Ok(())
     }
 }
+/// Directory of each workspace member, by its lockfile key.
+pub(crate) fn workspace_member_dirs(
+    project: &Path,
+    workspace: &WorkspaceMaterialization,
+) -> BTreeMap<String, PathBuf> {
+    workspace
+        .members
+        .values()
+        .map(|(source, _)| {
+            (
+                LockfilePackageKey::workspace(source.clone()).to_string(),
+                project.join(source.path()),
+            )
+        })
+        .collect()
+}
+
+/// Member keys whose directory contains each member's directory.
+fn member_ancestors(directories: &BTreeMap<String, PathBuf>) -> BTreeMap<String, Vec<String>> {
+    directories
+        .iter()
+        .map(|(member, directory)| {
+            let ancestors = directories
+                .iter()
+                .filter(|(other, path)| other != &member && directory.starts_with(path))
+                .map(|(other, _)| other.clone())
+                .collect();
+            (member.clone(), ancestors)
+        })
+        .collect()
+}
+
+fn member_directory(
+    directories: &BTreeMap<String, PathBuf>,
+    member: &str,
+) -> Result<PathBuf, String> {
+    directories
+        .get(member)
+        .cloned()
+        .ok_or_else(|| format!("workspace member {member} has no directory"))
+}
+
+/// Chooses where each registry binding is placed.
+///
+/// A name that every declaring scope binds to one target stays hoisted at the
+/// root, as Node resolves it from any member. When scopes bind a name to different
+/// targets, the root keeps only its own binding and each member whose binding
+/// differs gets a member-local placement, which shadows the root for that member.
+/// Returns the root bindings and the member-local bindings by member.
+#[allow(clippy::type_complexity)]
+fn split_member_dependencies<C: Clone + Ord>(
+    root: Vec<(PackageName, C)>,
+    members: &BTreeMap<String, Vec<(PackageName, C)>>,
+    ancestors: &BTreeMap<String, Vec<String>>,
+) -> (
+    Vec<(PackageName, C)>,
+    BTreeMap<String, Vec<(PackageName, C)>>,
+) {
+    let mut bindings = BTreeMap::<&PackageName, BTreeSet<&C>>::new();
+    for (name, child) in root.iter().chain(members.values().flatten()) {
+        bindings.entry(name).or_default().insert(child);
+    }
+    let contested = bindings
+        .into_iter()
+        .filter(|(_, children)| children.len() > 1)
+        .map(|(name, _)| name.clone())
+        .collect::<BTreeSet<_>>();
+    let mut hoisted = root.clone();
+    let mut local = BTreeMap::<String, Vec<(PackageName, C)>>::new();
+    // Outer members first: a nested member resolves through its ancestors' own
+    // node_modules before the root's, so sharing the root's binding is only safe
+    // when no ancestor places a different one.
+    let mut order = members.keys().collect::<Vec<_>>();
+    order.sort_by_key(|member| ancestors.get(*member).map_or(0, Vec::len));
+    for member in order {
+        for dependency in &members[member] {
+            if !contested.contains(&dependency.0) {
+                hoisted.push(dependency.clone());
+                continue;
+            }
+            let shadowed = ancestors.get(member).into_iter().flatten().any(|ancestor| {
+                local.get(ancestor).is_some_and(|placed| {
+                    placed
+                        .iter()
+                        .any(|(name, child)| name == &dependency.0 && child != &dependency.1)
+                })
+            });
+            if shadowed || !root.contains(dependency) {
+                local
+                    .entry(member.clone())
+                    .or_default()
+                    .push(dependency.clone());
+            }
+        }
+    }
+    hoisted.sort();
+    hoisted.dedup();
+    (hoisted, local)
+}
+
+impl WorkspaceInstallPlan {
+    /// Divides registry dependencies between the root layout and member layouts.
+    /// `input` holds every instance; member layouts take the part each member reaches.
+    pub(crate) fn place_member_dependencies(
+        &mut self,
+        input: &mut NamedLayoutInput,
+        members: BTreeMap<String, Vec<NamedDependency>>,
+        directories: &BTreeMap<String, PathBuf>,
+    ) -> Result<(), String> {
+        let pairs = |dependencies: &[NamedDependency]| {
+            dependencies
+                .iter()
+                .map(|dependency| (dependency.name.clone(), dependency.child.clone()))
+                .collect::<Vec<_>>()
+        };
+        let members = members
+            .iter()
+            .map(|(member, dependencies)| (member.clone(), pairs(dependencies)))
+            .collect();
+        let (hoisted, local) = split_member_dependencies(
+            pairs(&input.root_dependencies),
+            &members,
+            &member_ancestors(directories),
+        );
+        let named = |pairs: Vec<(PackageName, InstanceKey)>| {
+            pairs
+                .into_iter()
+                .map(|(name, child)| NamedDependency { name, child })
+                .collect::<Vec<_>>()
+        };
+        input.root_dependencies = named(hoisted);
+        for (member, dependencies) in local {
+            self.members.insert(
+                member_directory(directories, &member)?,
+                WorkspaceMemberInstall {
+                    input: npm_import::pinned_layout(
+                        named(dependencies),
+                        &input.instances,
+                        &input.dependency_edges,
+                    ),
+                    links: WorkspaceLinkPlan::default(),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Reserve the members that a lock places dependencies in, before layouts exist,
+    /// so activation journaling covers them. Uses the same split as placement.
+    pub(crate) fn reserve_member_directories(
+        &mut self,
+        lock: &Lockfile,
+        directories: &BTreeMap<String, PathBuf>,
+    ) -> Result<(), String> {
+        let root = lock
+            .root_bindings()
+            .iter()
+            .map(|(name, key)| {
+                Ok((
+                    name.parse::<PackageName>().map_err(|e| e.to_string())?,
+                    key.clone(),
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut members = BTreeMap::new();
+        for (member, package) in lock.workspace_packages() {
+            let mut dependencies = Vec::new();
+            for (name, key) in package.dependencies() {
+                let registry = key
+                    .parse::<LockfilePackageKey>()
+                    .map_err(|e| e.to_string())?
+                    .source
+                    .package_source()
+                    .is_some();
+                if registry {
+                    dependencies.push((
+                        name.parse::<PackageName>().map_err(|e| e.to_string())?,
+                        key.clone(),
+                    ));
+                }
+            }
+            members.insert(member.clone(), dependencies);
+        }
+        for member in split_member_dependencies(root, &members, &member_ancestors(directories))
+            .1
+            .into_keys()
+        {
+            self.members
+                .entry(member_directory(directories, &member)?)
+                .or_insert_with(|| WorkspaceMemberInstall {
+                    input: NamedLayoutInput {
+                        instances: Vec::new(),
+                        root_dependencies: Vec::new(),
+                        dependency_edges: Vec::new(),
+                    },
+                    links: WorkspaceLinkPlan::default(),
+                });
+        }
+        Ok(())
+    }
+
+    /// After lifecycle derivation: point member layouts at the root layout's current
+    /// trees, then drop what only members use from the root layout, whose staging
+    /// rejects edges from packages it cannot reach.
+    pub(crate) fn sync_member_trees(&mut self, root: &mut NamedLayoutInput) {
+        self.sync_trees(root);
+        if self
+            .members
+            .values()
+            .any(|member| !member.input.root_dependencies.is_empty())
+        {
+            *root = npm_import::pinned_layout(
+                std::mem::take(&mut root.root_dependencies),
+                &root.instances,
+                &root.dependency_edges,
+            );
+        }
+    }
+
+    fn sync_trees(&mut self, root: &NamedLayoutInput) {
+        let trees = root
+            .instances
+            .iter()
+            .map(|instance| (InstanceKey::from(instance), &instance.tree))
+            .collect::<BTreeMap<_, _>>();
+        for member in self.members.values_mut() {
+            for instance in &mut member.input.instances {
+                if let Some(tree) = trees.get(&InstanceKey::from(&*instance)) {
+                    instance.tree = (*tree).clone();
+                }
+            }
+        }
+    }
+}
+
 impl From<WorkspaceLinkPlan> for WorkspaceInstallPlan {
     fn from(links: WorkspaceLinkPlan) -> Self {
         Self {
@@ -874,14 +1109,17 @@ fn workspace_root_resolution(
             .get(&dependency.package)
             .cloned()
             .unwrap_or_else(|| dependency.requirement.clone());
-        roots.push(Dependency::new(
-            dependency.registry.clone(),
-            dependency
-                .manifest_name
-                .parse()
-                .map_err(|error: tapid_core::DomainError| error.to_string())?,
-            requirement.clone(),
-        ));
+        roots.push(
+            Dependency::new(
+                dependency.registry.clone(),
+                dependency
+                    .manifest_name
+                    .parse()
+                    .map_err(|error: tapid_core::DomainError| error.to_string())?,
+                requirement.clone(),
+            )
+            .in_scope(dependency.member_key.clone()),
+        );
         let mut resolved_dependency = dependency.clone();
         resolved_dependency.requirement = requirement;
         registry_dependencies.push(resolved_dependency);
@@ -920,6 +1158,7 @@ pub(crate) fn resolve_and_fetch_with_lock(
         workspace_links,
         mut workspace_locked,
         workspace_registry_dependencies,
+        workspace_member_dirs,
         root_registry_identities,
         workspace_root_keys,
         direct_local_names,
@@ -1293,6 +1532,7 @@ pub(crate) fn resolve_and_fetch_with_lock(
             child: instance.clone(),
         });
     }
+    let mut member_deps = BTreeMap::<String, Vec<NamedDependency>>::new();
     for dependency in &workspace_registry_dependencies {
         let id = graph::workspace_registry_target(dependency, &resolution, &records)?;
         let instance = instance_keys
@@ -1307,25 +1547,35 @@ pub(crate) fn resolve_and_fetch_with_lock(
                     .unwrap_or_default(),
             ))
             .ok_or_else(|| format!("missing workspace dependency instance for {id}"))?;
-        root_deps.push(NamedDependency {
-            name: dependency
-                .manifest_name
-                .parse()
-                .map_err(|error: tapid_core::DomainError| error.to_string())?,
-            child: instance.clone(),
-        });
+        member_deps
+            .entry(dependency.member_key.clone())
+            .or_default()
+            .push(NamedDependency {
+                name: dependency
+                    .manifest_name
+                    .parse()
+                    .map_err(|error: tapid_core::DomainError| error.to_string())?,
+                child: instance.clone(),
+            });
     }
+    let mut root_input = NamedLayoutInput {
+        instances,
+        root_dependencies: root_deps,
+        dependency_edges: edge_list,
+    };
+    let mut workspace_plan: WorkspaceInstallPlan = workspace_links.into();
+    workspace_plan.place_member_dependencies(
+        &mut root_input,
+        member_deps,
+        &workspace_member_dirs,
+    )?;
     Ok(PreparedInstall {
         candidate_exclusions,
         lock,
         layout: PreparedLayout {
-            input: NamedLayoutInput {
-                instances,
-                root_dependencies: root_deps,
-                dependency_edges: edge_list,
-            },
+            input: root_input,
             trees,
-            workspace: workspace_links.into(),
+            workspace: workspace_plan,
         },
         transaction: store_transaction,
     })
@@ -1352,3 +1602,37 @@ pub(crate) fn workspace_matches_lock(
 #[cfg(test)]
 #[path = "online/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod member_placement_tests {
+    use super::*;
+
+    fn name(value: &str) -> PackageName {
+        value.parse().unwrap()
+    }
+
+    #[test]
+    fn nested_members_do_not_share_a_root_binding_through_a_shadowing_ancestor() {
+        // root x@7, packages/a x@5, packages/a/b x@7: b would resolve a's x@5 first.
+        let root = vec![(name("x"), "7".to_owned())];
+        let members = BTreeMap::from([
+            ("a".to_owned(), vec![(name("x"), "5".to_owned())]),
+            ("b".to_owned(), vec![(name("x"), "7".to_owned())]),
+        ]);
+        let ancestors = BTreeMap::from([
+            ("a".to_owned(), Vec::new()),
+            ("b".to_owned(), vec!["a".to_owned()]),
+        ]);
+
+        let (hoisted, local) = split_member_dependencies(root.clone(), &members, &ancestors);
+        assert_eq!(hoisted, root);
+        assert_eq!(local["a"], vec![(name("x"), "5".to_owned())]);
+        assert_eq!(local["b"], vec![(name("x"), "7".to_owned())]);
+
+        let (_, unrelated) = split_member_dependencies(root, &members, &BTreeMap::new());
+        assert!(
+            !unrelated.contains_key("b"),
+            "siblings still share the root"
+        );
+    }
+}
