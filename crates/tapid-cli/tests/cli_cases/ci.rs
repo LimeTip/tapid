@@ -570,27 +570,39 @@ fn ci_installs_mixed_verified_cached_and_downloaded_trees() {
     let mut lock: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("tapid.lock")).unwrap()).unwrap();
     let packages = lock["packages"].as_object_mut().unwrap();
-    let digests: Vec<_> = packages
+    let packages: Vec<_> = packages
         .values_mut()
         .map(|package| {
-            let name = package["name"].as_str().unwrap();
+            let name = package["name"].as_str().unwrap().to_owned();
             package["artifactUrl"] = format!(
                 "https://registry.npmjs.org/{name}/-/{}-{}.tgz",
                 name.rsplit('/').next().unwrap(),
                 package["version"].as_str().unwrap(),
             )
             .into();
-            package["treeDigest"].as_str().unwrap().to_owned()
+            (name, package["treeDigest"].as_str().unwrap().to_owned())
         })
         .collect();
-    assert_eq!(digests.len(), 2);
-    assert_ne!(digests[0], digests[1]);
+    assert_eq!(packages.len(), 2);
+    assert_ne!(packages[0].1, packages[1].1);
     project
         .write("tapid.lock", lock.to_string().as_bytes())
         .unwrap();
     let manifest_before_ci = fs::read(dir.join("package.json")).unwrap();
     let lock_before_ci = fs::read(dir.join("tapid.lock")).unwrap();
-    fs::remove_dir_all(store.join("trees").join(&digests[1])).unwrap();
+    let (cached_name, cached_digest) = &packages[0];
+    let missing_digest = &packages[1].1;
+    assert!(store.join("trees").join(cached_digest).is_dir());
+    fs::remove_dir_all(store.join("trees").join(missing_digest)).unwrap();
+    let mut registry: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("registry.json")).unwrap()).unwrap();
+    registry["packages"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|package| package["name"] != *cached_name);
+    project
+        .write("registry.json", registry.to_string().as_bytes())
+        .unwrap();
     fs::remove_dir_all(dir.join("node_modules")).unwrap();
 
     let output = run(
@@ -614,7 +626,7 @@ fn ci_installs_mixed_verified_cached_and_downloaded_trees() {
         dir.join("node_modules/@actual/scoped/package.json")
             .is_file()
     );
-    for digest in digests {
+    for (_, digest) in packages {
         assert!(store.join("trees").join(digest).is_dir());
     }
 }
