@@ -591,6 +591,7 @@ fn ci_installs_mixed_verified_cached_and_downloaded_trees() {
     let manifest_before_ci = fs::read(dir.join("package.json")).unwrap();
     let lock_before_ci = fs::read(dir.join("tapid.lock")).unwrap();
     fs::remove_dir_all(store.join("trees").join(&digests[1])).unwrap();
+    fs::remove_dir_all(dir.join("node_modules")).unwrap();
 
     let output = run(
         &dir,
