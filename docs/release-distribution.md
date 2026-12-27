@@ -111,7 +111,7 @@ Released Tapid 0.0.10 first attempts signed discovery, then uses the canonical G
 This historical one-time cutover was completed for 0.0.11. Subsequent releases generate the record and installers in the release workflow and need no website edit. The steps below preserve the rollout contract for investigation or a future provider migration.
 
 1. Review the client, installers, publisher, website routes, and tests together. Prepare the website change, but do not deploy the new default installer redirects while the latest public release lacks `tapid-release-v1.tsv`.
-2. Build and review the first ten-asset draft. Verify the record and signature against all five downloaded archives, including version, immutable URLs, sizes, and hashes. Keep existing public installation working during draft review.
+2. Build and review the first eleven-asset draft (the original rollout included an Intel macOS archive). Verify the record and signature against all six downloaded archives, including version, immutable URLs, sizes, and hashes. Keep existing public installation working during draft review.
 3. Publish the reviewed draft after approval. Deploy the prepared record/signature routes and generated installer redirects at the controlled cutover, then verify the latest and explicit-version public record routes and public installation. The route returns 404 before a record-bearing release is public, so source tests alone cannot prove this step.
 4. Require the public smoke evidence described below. If the automatic publication run raced the website cutover, rerun the original release-event workflow run after the routes and installer redirects are deployed, and retain both attempts. A new manual dispatch does not satisfy the crates.io gate, which requires a successful `release` event run with the exact release title and tag commit.
 5. Verify an installed 0.0.10 upgrades through its existing GitHub fallback to the new binary, then repeats through the new record path with an already-up-to-date result. Keep historical `/stable.json` behavior unchanged; placing unsigned metadata there breaks released signed-discovery clients.
@@ -264,12 +264,12 @@ The expected asset set is exactly:
 - `install.sh`
 - `install.ps1`
 
-This is ten assets for the new release flow. Releases through 0.0.15 also include an Intel macOS archive (`x86_64-apple-darwin`); it is no longer built because Intel Macs are end of life. Historical releases through 0.0.10 have seven assets and no release record. Public smoke uses those releases' original installer scripts pinned to their resolved commit SHA. New releases use the generated installer assets; the same distinction applies when comparing the public website installer with latest. Recovery must use the asset contract of the original tagged workflow; never add metadata to a published historical release.
+This is ten assets for the new release flow. Releases through 0.0.15 also include an Intel macOS archive (`x86_64-apple-darwin`), for six archives and eleven assets; it is no longer built because Intel Macs are end of life, and tooling selects the archive set from the release version. Historical releases through 0.0.10 have seven assets and no release record. Public smoke uses those releases' original installer scripts pinned to their resolved commit SHA. New releases use the generated installer assets; the same distinction applies when comparing the public website installer with latest. Recovery must use the asset contract of the original tagged workflow; never add metadata to a published historical release.
 
 Before publication:
 
 1. Require `draft=true`, `prerelease=false`, the exact tag, and the expected release ID.
-2. Require exactly ten assets and no unexpected names for a new release.
+2. Require exactly ten assets (eleven for releases through 0.0.15) and no unexpected names for a new release.
 3. Record every asset ID, name, and provider-reported size.
 4. Download every asset from GitHub by numeric asset ID into a fresh directory.
 5. Compare each downloaded size with the provider-reported size.
@@ -361,7 +361,7 @@ Public smoke first runs a Linux public-inventory job, using the captured selecte
 and latest tags and source commits. Public GitHub metadata and asset reads send
 no credentials. Both selected and latest releases must explicitly be public,
 stable, and immutable in GitHub metadata. The current protocol requires exactly `expectedAssets(tag)` from
-`tools/release/candidate.ts`, including all five archives. A source-built read-only
+`tools/release/candidate.ts`, including every archive for that release's version. A source-built read-only
 verifier authenticates the production signature and checks each archive's original
 members without executing foreign binaries. The record and checksum generators
 bind the downloaded bytes, sizes, versions, and immutable URLs. Owned versioned
@@ -557,10 +557,10 @@ Do not dispatch the create-only workflow again and do not create a duplicate rel
 1. Identify the existing draft by listing all releases and recording its numeric ID.
 2. Confirm the draft tag and ID correspond to the failed create response.
 3. Download only successful build artifacts from the exact failed run.
-4. Require all five expected archives and reject extra files.
+4. Require all expected archives (five, or six for releases through 0.0.15) and reject extra files.
 5. Generate and verify `SHA256SUMS` from those exact bytes. For the new release flow, also generate the release record using that version's immutable public download directory.
 6. Inspect archive layout and correlate native version checks with the build logs.
-7. List assets already attached to the draft by numeric release ID. Require their names to be a unique subset of the expected asset set and reject unexpected or duplicate names. Use ten assets for the new flow or seven for a historical tagged workflow.
+7. List assets already attached to the draft by numeric release ID. Require their names to be a unique subset of the expected asset set and reject unexpected or duplicate names. Use ten assets for the new flow, eleven for record-bearing releases through 0.0.15, or seven for a historical tagged workflow.
 8. Download every existing asset by numeric asset ID. Require its size and SHA-256 to match the corresponding locally recovered file exactly. Stop on any mismatch; never overwrite or delete an ambiguous asset.
 9. Upload only expected names that are not already present, using the existing numeric release ID.
 10. Download every resulting asset back by numeric asset ID.

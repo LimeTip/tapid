@@ -13,7 +13,7 @@ import { candidateFingerprint, selectCandidate, attestCandidate, attestUnsignedC
 const commit = 'a'.repeat(40), object = 'b'.repeat(40);
 const tag = 'v0.0.12', repository = 'LimeTip/tapid';
 const intent = { schema: 'tapid-release-intent-v1', version: '0.0.12', baseline: 'v0.0.11', prepared_from:commit, notes: 'docs/releases/0.0.12.md', packages: [{name:'tapid',version:'0.0.12'}] };
-const targets = ['aarch64-apple-darwin','aarch64-pc-windows-msvc','aarch64-unknown-linux-gnu','x86_64-pc-windows-msvc','x86_64-unknown-linux-gnu'];
+const targets = ['aarch64-apple-darwin','aarch64-pc-windows-msvc','aarch64-unknown-linux-gnu','x86_64-apple-darwin','x86_64-pc-windows-msvc','x86_64-unknown-linux-gnu'];
 function adapter(release: ReleaseState | null = null) {
   const patches: unknown[] = [];
   const api: ReleaseAdapter = {
@@ -46,10 +46,10 @@ test('intent accepts only canonical reviewed release fields', () => {
   assert.deepEqual(validateReleaseIntent(intent),intent);
   for (const changed of [{...intent,notes:'../../notes.md'},{...intent,baseline:'v0.0.12'},{...intent,version:'01.2.3'},{...intent,packages:[...intent.packages,...intent.packages]},{...intent,extra:true}]) assert.throws(()=>validateReleaseIntent(changed));
 });
-test('unsigned approval binds nine files and rejects edits before draft creation',async()=>{
+test('unsigned approval binds ten files and rejects edits before draft creation',async()=>{
   const f=await fixture();try{
     const c=await attestUnsignedCandidate(f.directory,f.notes,f.plan,repository,tag,commit,object);
-    assert.equal(c.assets.length,9);
+    assert.equal(c.assets.length,10);
     const mock=adapter(f.release);
     await writeFile(join(f.directory,'install.sh'),'tampered');
     await assert.rejects(()=>createDraftCandidate(mock.api,f.directory,f.notes,f.plan,c));
@@ -76,7 +76,7 @@ test('historical installer attestation uses reviewed source templates after main
     const mock=adapter(f.release);
     await assert.rejects(()=>attestUnsignedCandidate(f.directory,f.notes,f.plan,repository,tag,commit,object),/installer mismatch/);
     const approved=await attestUnsignedCandidate(f.directory,f.notes,f.plan,repository,tag,commit,object,templates);
-    assert.equal(approved.assets.length,9);
+    assert.equal(approved.assets.length,10);
     mock.api.download=async(a,p)=>copyFile(join(f.directory,a.name),p);
     const signed=await attestCandidate(mock.api,f.directory,f.notes,f.plan,tag,commit,123,templates);
     await publishCandidate(mock.api,signed,f.notes,f.plan,templates);assert.equal(mock.patches.length,1);
@@ -97,7 +97,7 @@ test('select reuses exact tag and refuses source or ancestry mismatch', async ()
 test('attestation binds every asset byte, numeric ID, notes and publication plan', async () => {
   const f=await fixture(); try {
     const {api}=adapter(f.release); const c=await attestCandidate(api,f.directory,f.notes,f.plan,tag,commit,123);
-    assert.equal(c.assets.length,10); assert.equal(candidateFingerprint(c),candidateFingerprint(JSON.parse(JSON.stringify(c))));
+    assert.equal(c.assets.length,11); assert.equal(candidateFingerprint(c),candidateFingerprint(JSON.parse(JSON.stringify(c))));
     const first=c.assets[0]; await writeFile(join(f.directory,first.name),'tampered');
     await assert.rejects(()=>attestCandidate(api,f.directory,f.notes,f.plan,tag,commit,123));
   } finally {await f.cleanup();}
@@ -127,7 +127,7 @@ test('recovery verifies an older immutable public release without changing lates
     mock.api.download=async(asset,path)=>{downloads++;await copyFile(join(f.directory,asset.name),path);};
     const approved=await attestCandidate(mock.api,f.directory,f.notes,f.plan,tag,commit,123);
     assert.deepEqual(await publishCandidate(mock.api,approved,f.notes,f.plan),{release_id:123,tag,published:true});
-    assert.equal(downloads,10,'public recovery must still verify every asset');
+    assert.equal(downloads,11,'public recovery must still verify every asset');
     assert.equal(latestReads,0,'verified public recovery needs no latest-release lookup');
     assert.equal(mock.patches.length,0,'public recovery must not promote or change latest');
     mock.setRelease({...f.release,draft:false,immutable:false});
@@ -162,7 +162,7 @@ test('partial draft uploads only missing approved assets and never clobbers exis
     let state={...f.release,assets:f.release.assets.slice(0,3)};
     mock.api.upload=async(id,name,path)=>{assert.equal(id,123);assert.equal(path,join(f.directory,name));uploads++;state={...state,assets:[...state.assets,f.release.assets.find(a=>a.name===name)!]};mock.setRelease(state);};
     const result=await createDraftCandidate(mock.api,f.directory,f.notes,f.plan,unsigned);
-    assert.equal(uploads,7);assert.equal(result.candidate.assets.length,10);
+    assert.equal(uploads,8);assert.equal(result.candidate.assets.length,11);
   }finally{await f.cleanup();}
 });
 test('draft creation rejects changed original asset even when provider size matches',async()=>{

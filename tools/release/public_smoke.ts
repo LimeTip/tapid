@@ -1,6 +1,6 @@
 /** Public read-back identity. This module never publishes or authenticates requests. */
 import { expectedAssets } from './candidate.ts';
-import { TARGETS, checksumLines, releaseRecord, releaseVersion } from './release.ts';
+import { releaseTargets, checksumLines, releaseRecord, releaseVersion } from './release.ts';
 import { compareStableVersions } from './versions.ts';
 import { createHash } from 'node:crypto';
 import { mkdir, open, readFile, copyFile, writeFile } from 'node:fs/promises';
@@ -162,7 +162,7 @@ export async function verifyPublicInventory(identity: SmokeIdentity, directory: 
     // Only authenticated record bytes may participate in subsequent comparisons.
     const record = await readFile(join(root, 'tapid-release-v1.tsv'));
     const signature = await readFile(join(root, 'tapid-release-v1.tsv.sig'));
-    for (const target of TARGETS) {
+    for (const target of releaseTargets(release.tag.slice(1))) {
       const name = `tapid-${release.tag.slice(1)}-${target}.tar.gz`;
       await get(name);
       await adapters.verifyArchive(join(root, name), target.includes('windows') ? 'tapid.exe' : 'tapid');
@@ -184,7 +184,7 @@ export async function verifyPublicInventory(identity: SmokeIdentity, directory: 
     }
     const generated = join(root, 'generated');
     await mkdir(generated);
-    for (const target of TARGETS) {
+    for (const target of releaseTargets(release.tag.slice(1))) {
       const name = `tapid-${release.tag.slice(1)}-${target}.tar.gz`;
       await copyFile(join(root, name), join(generated, name));
     }

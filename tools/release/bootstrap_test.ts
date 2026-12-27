@@ -54,7 +54,7 @@ test('publication and draft verification automate bootstrap pin generation and r
   match(draft, /tools\/release\/bootstrap.ts/);
   match(draft, /cmp "\$generated\/install.sh"/);
   match(draft, /cmp "\$generated\/install.ps1"/);
-  match(draft, /exactly ten draft assets/);
+  match(draft, /exactly \$expected_asset_count draft assets/);
   match(draft, /__verify-release-record/);
 });
 

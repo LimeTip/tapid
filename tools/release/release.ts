@@ -1,4 +1,4 @@
-import { stableVersionParts } from "./versions.ts";
+import { compareStableVersions, stableVersionParts } from "./versions.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -16,6 +16,15 @@ export const TARGETS = [
   "x86_64-pc-windows-msvc",
   "x86_64-unknown-linux-gnu",
 ] as const;
+
+/** Last release that published an Intel macOS archive. Later releases do not. */
+export const LAST_INTEL_MACOS_VERSION = "0.0.15";
+
+export function releaseTargets(version: string): string[] {
+  const legacy = compareStableVersions(version, LAST_INTEL_MACOS_VERSION);
+  if (legacy === undefined || legacy > 0) return [...TARGETS];
+  return [...TARGETS, "x86_64-apple-darwin"].sort();
+}
 
 export function releaseVersion(tag: string, cargoVersion: string): string {
   const match = /^v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$/.exec(tag);
@@ -38,7 +47,7 @@ async function sha256(path: string): Promise<string> {
 
 async function releaseArchives(directory: string, version: string): Promise<string[]> {
   releaseVersion(`v${version}`, version);
-  const expected = TARGETS.map((target) => `tapid-${version}-${target}.tar.gz`).sort();
+  const expected = releaseTargets(version).map((target) => `tapid-${version}-${target}.tar.gz`).sort();
   const actual = (await readdir(directory, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && entry.name.endsWith(".tar.gz"))
     .map((entry) => entry.name)
@@ -70,7 +79,7 @@ export async function releaseRecord(directory: string, version: string, baseUrl:
   await releaseArchives(directory, version);
   const lines = [`tapid-release-v1\t${version}`];
   const maxArchiveBytes = 512 * 1024 * 1024;
-  for (const target of TARGETS) {
+  for (const target of releaseTargets(version)) {
     const name = `tapid-${version}-${target}.tar.gz`;
     const path = join(directory, name);
     const info = await stat(path);

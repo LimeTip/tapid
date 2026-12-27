@@ -14,7 +14,7 @@ import { arch, platform } from "node:process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { checksumLines, releaseRecord, releaseVersion } from "./release.ts";
+import { checksumLines, releaseTargets, releaseRecord, releaseVersion } from "./release.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const text = (path: string) => readFile(join(root, path), "utf8");
@@ -194,9 +194,9 @@ test("release runbook documents the workflow's ten-asset contract", async () => 
   for (const asset of assets) assert(runbook.includes(`\`${asset}\``), `runbook omits ${asset}`);
   assert(runbook.includes("upload and read back the exact ten-asset set"));
   assert(runbook.includes("This is ten assets for the new release flow."));
-  assert(runbook.includes("Require exactly ten assets and no unexpected names for a new release."));
+  assert(runbook.includes("Require exactly ten assets (eleven for releases through 0.0.15) and no unexpected names for a new release."));
   assert(runbook.includes("the exact ten assets remain present for the new release"));
-  assert(runbook.includes("Use ten assets for the new flow or seven for a historical tagged workflow."));
+  assert(runbook.includes("Use ten assets for the new flow, eleven for record-bearing releases through 0.0.15, or seven for a historical tagged workflow."));
   assert(!runbook.includes("exact seven-asset set"));
   assert(!runbook.includes("Require exactly seven assets and no unexpected names"));
   assert(workflow.includes("tools/release/candidate.ts create-draft release"));
@@ -737,4 +737,16 @@ test("Windows public smoke installs the network guard before the native containm
   assert(step.includes("$binary = Join-Path $env:RUNNER_TEMP 'tapid/tapid.exe'"));
   assert(step.includes("& $binary sandbox install\n"));
   assert(step.includes("& $binary sandbox status\n"));
+});
+
+test("release targets keep Intel macOS only for releases through 0.0.15", () => {
+  const intel = "x86_64-apple-darwin";
+  for (const version of ["0.0.11", "0.0.14", "0.0.15"]) {
+    assertEquals(releaseTargets(version).length, 6);
+    assert(releaseTargets(version).includes(intel));
+  }
+  for (const version of ["0.0.16", "0.1.0", "1.0.0"]) {
+    assertEquals(releaseTargets(version).length, 5);
+    assert(!releaseTargets(version).includes(intel));
+  }
 });
