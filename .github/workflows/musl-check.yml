@@ -1,0 +1,51 @@
+name: Alpine musl check
+
+# Builds and tests Tapid on x86_64 and aarch64 musl inside an Alpine-based Rust image, the
+# environment of many agent, CI and distroless-style containers. It is not part of the pull
+# request CI gate: it runs nightly, on demand, and on pull requests that change this file.
+# It checks that the CLI starts on musl and reports `platform.libc: "musl"`, then runs the
+# Rust test suite. It does not build or publish release artifacts.
+on:
+  schedule:
+    - cron: '47 3 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/musl-check.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: musl-check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  alpine:
+    name: Alpine ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build, check and test in Alpine
+        run: |
+          docker run --rm --volume "$PWD:/src" --workdir /src \
+            --env CARGO_TERM_COLOR=always --env CARGO_TARGET_DIR=/tmp/target \
+            rust:alpine sh -euxc '
+              # util-linux-misc provides unshare, which the ManagedTree containment backend needs.
+              apk add --no-cache build-base git nodejs util-linux-misc
+              rustc -vV | grep -E "^host: .*-linux-musl\$"
+              cargo build --locked --bin tapid
+              /tmp/target/debug/tapid --json capabilities | tee /tmp/capabilities.json
+              grep -Eq "libc\\W+musl" /tmp/capabilities.json
+              cargo test --workspace --locked
+            '

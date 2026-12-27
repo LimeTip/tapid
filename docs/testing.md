@@ -184,7 +184,9 @@ Pull requests run only the CI lanes their changed files need, because hosted run
 | `scripts/*.ps1`, `tools/release/ci_binary.ts` | Windows |
 | `scripts/install.sh`, `scripts/uninstall.sh` | Linux and macOS |
 | `examples/news-site-consumer/` | Linux |
-| Markdown, other `docs/`, other `tools/`, `.agents/`, `.claude/`, `tests/real-projects/`, `.github/workflows/real-projects.yml` | None |
+| Markdown, other `docs/`, other `tools/`, `.agents/`, `.claude/`, `tests/real-projects/`, `.github/workflows/real-projects.yml`, `.github/workflows/musl-check.yml` | None |
+
+`.github/workflows/musl-check.yml` builds and tests Tapid on x86_64 and aarch64 Alpine (musl) nightly and on demand; it is not part of the pull request gate and does not publish release artifacts. Managed-tree containment needs `unshare` from Alpine's `util-linux-misc`.
 
 `tests/real-projects/` is the networked real-project evaluation described in [production-adoption.md](production-adoption.md#real-project-evaluation-lane). Its own workflow runs nightly, on demand, and on pull requests that change it, so it adds no cost to other pull requests.
 

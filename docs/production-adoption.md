@@ -54,7 +54,7 @@ Status of each gate as of the evidence below. “Open” means no production cla
 | Workspaces (#154, #230) | Partial | Import, native install, replay, `add`, `remove` and `update` pass with members that need different versions of one dependency (#230) | Remaining #154 acceptance items |
 | Native resolution parity | Informational | Fresh resolution can select different patch versions than npm on the same day (Express: 84 reachable packages against npm's 81, no source or integrity mismatches). Compare graphs, never assume equality | Operator review per release |
 | Dependency lifecycle scripts (#155) | Suppressed | Both package managers run without scripts in the lane, so packages that rely on install scripts are outside this evidence | Maintainer decision on opt-in support |
-| Platform breadth | Open | Real-project lane covers Linux x64 only. macOS, Windows, arm64 and a second independent environment are not covered | CI matrix expansion, Maintainer review of cost |
+| Platform breadth | Open | The required real-project lane covers Linux x64. macOS and Windows run nightly as informational jobs, so a failure there does not fail the workflow yet. arm64 and a second independent environment are not covered. An Alpine job checks the musl build and test suite but not the real-project lane | Promote macOS and Windows to required once stable; maintainer review of runner cost |
 | Operational canary and rollback on a real service | Open | The lane proves the file-level rollback: Tapid leaves `package-lock.json` byte-identical and `npm ci` restores a working tree. A canary on a deployed service needs an operator | Operator |
 | Security review, owner and support route | Open | Not automatable | Maintainer |
 | Performance benchmarks (#308) | Open | Step durations are retained in each run but are not benchmarks: single run, debug build, shared runner | Dedicated benchmark work |
@@ -68,7 +68,7 @@ Status of each gate as of the evidence below. “Open” means no production cla
 
 Both package managers run with lifecycle scripts disabled. App checks run through the shell with project-local binaries on `PATH`, not through `tapid run`, so containment is not part of this evidence. A step that fails for a documented reason is reported as `known-gap` with its issue and does not fail the lane; any other failure does.
 
-`.github/workflows/real-projects.yml` runs it nightly, on demand, and on pull requests that change the harness or fixtures. Other pull requests do not run it. It publishes `report.md`, `results.json` and the graph reports as the `real-project-evaluation` artifact and in the job summary.
+`.github/workflows/real-projects.yml` runs it nightly, on demand, and on pull requests that change the harness or fixtures. Other pull requests do not run it. It runs on Ubuntu 24.04 (required), macOS and Windows (informational) and publishes `report.md`, `results.json` and the graph reports as a `real-project-evaluation-<platform>` artifact and in the job summary. On Windows the harness runs commands through the shell so `.cmd` shims such as `npm` and `tsc` resolve.
 
 | Project | Covers | import | native |
 |---|---|---|---|

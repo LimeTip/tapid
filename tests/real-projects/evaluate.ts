@@ -49,19 +49,35 @@ export const knownGaps: Record<string, Record<string, string>> = {};
 const sha = (path: string) =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
 
+// Windows launches npm, tsc and vite as .cmd shims, which Node refuses to spawn without a
+// shell. Fixture scripts contain only plain words, so quoting each word is sufficient.
+export function windowsCommand(argv: string[]): string {
+  return argv.map((word) => (/^[\w.:\\/=@+-]+$/.test(word) ? word : `"${word}"`)).join(" ");
+}
+
+// Environment variable names are case-insensitive on Windows (`Path`), so find the real key.
+export function prependPath(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  return { ...env, [key]: `${dir}${delimiter}${env[key] ?? ""}` };
+}
+
 function exec(
   argv: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs = 600_000,
 ): { ok: boolean; output: string } {
-  const result = spawnSync(argv[0], argv.slice(1), {
+  const options = {
     cwd,
     env,
-    encoding: "utf8",
+    encoding: "utf8" as const,
     timeout: timeoutMs,
     maxBuffer: 64 * 1024 * 1024,
-  });
+  };
+  const result =
+    platform() === "win32"
+      ? spawnSync(windowsCommand(argv), { ...options, shell: true })
+      : spawnSync(argv[0], argv.slice(1), options);
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   return { ok: result.status === 0, output: output.trim() };
 }
@@ -148,10 +164,7 @@ function runScript(
   env: NodeJS.ProcessEnv,
 ): string {
   const bin = join(root, "node_modules", ".bin");
-  return mustScript(scriptCommand(root, script), root, {
-    ...env,
-    PATH: `${bin}${delimiter}${env.PATH}`,
-  });
+  return mustScript(scriptCommand(root, script), root, prependPath(env, bin));
 }
 
 function scriptCommand(root: string, script: string): string {
@@ -172,7 +185,7 @@ async function startAndProbe(
   const [program, ...args] = parseScript(command)[0];
   const child = spawn(program, args, {
     cwd: root,
-    env: { ...env, PORT: port, PATH: `${bin}${delimiter}${env.PATH}` },
+    env: { ...prependPath(env, bin), PORT: port },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let log = "";

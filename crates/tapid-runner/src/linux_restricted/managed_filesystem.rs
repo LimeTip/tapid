@@ -73,12 +73,12 @@ fn reject_control_filesystem(file: &File) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     if [
-        libc::CGROUP_SUPER_MAGIC as libc::c_long,
-        libc::CGROUP2_SUPER_MAGIC as libc::c_long,
-        libc::PROC_SUPER_MAGIC as libc::c_long,
-        libc::SYSFS_MAGIC as libc::c_long,
+        libc::CGROUP_SUPER_MAGIC,
+        libc::CGROUP2_SUPER_MAGIC,
+        libc::PROC_SUPER_MAGIC,
+        libc::SYSFS_MAGIC,
     ]
-    .contains(&stat.f_type)
+    .contains(&super::filesystem_magic(&stat))
     {
         return Err(io::Error::other(
             "ManagedTree cannot grant writes to kernel control filesystems",

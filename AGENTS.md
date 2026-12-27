@@ -38,6 +38,7 @@ For planning, implementation, review, PR descriptions, domain documentation, or 
 - Use `tapid-test-support` temporary projects and homes. Tests must not use real credentials, the user's home, fixed checkout paths, or external network services.
 - Update only documentation whose behavior, interface, security claim, or commands changed. ADRs are for consequential decisions. Private file moves do not require an ADR.
 - Request pull request reviews from Codex by posting `@codex review` in a PR comment. Do not request reviews from GitHub Copilot.
+- Never add AI attribution to commit messages, trailers, pull request descriptions or GitHub comments: no `Co-Authored-By` for an AI, no session links, no "Generated with" footers. Pull request descriptions keep only what the project instructions require.
 - UI work must not add eyebrow headings, overlines, or decorative labels above titles.
 
 ## Code Review Rules
