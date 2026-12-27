@@ -766,3 +766,146 @@ fn managed_filter_denies_clone3_and_reconnectable_unix_socketpairs() {
         assert_eq!(libc::WEXITSTATUS(status), 0);
     }
 }
+
+#[test]
+fn cgroup_probe_exempts_only_the_hierarchy_root_from_cgroup_kill() {
+    use managed::{CgroupInterfaces, CgroupProbe, cgroup_delegation};
+    let interfaces = |hierarchy_root, kill| CgroupInterfaces {
+        writable: true,
+        subtree_control: "cpu memory pids".into(),
+        hierarchy_root,
+        kill,
+    };
+    // The kernel exposes cgroup.kill on every group except the hierarchy root;
+    // the managed child is created below the parent and opens its own interface.
+    assert!(matches!(
+        cgroup_delegation(&interfaces(true, false)),
+        CgroupProbe::Delegated
+    ));
+    assert!(matches!(
+        cgroup_delegation(&interfaces(false, false)),
+        CgroupProbe::NotDelegated
+    ));
+    assert!(matches!(
+        cgroup_delegation(&interfaces(false, true)),
+        CgroupProbe::Delegated
+    ));
+    let mut missing_pids = interfaces(false, true);
+    missing_pids.subtree_control = "memory".into();
+    assert!(matches!(
+        cgroup_delegation(&missing_pids),
+        CgroupProbe::NotDelegated
+    ));
+    let mut read_only = interfaces(true, false);
+    read_only.writable = false;
+    assert!(matches!(
+        cgroup_delegation(&read_only),
+        CgroupProbe::NotDelegated
+    ));
+}
+
+#[test]
+fn host_probe_reports_kernel_seccomp_support_not_filter_construction() {
+    // Construction succeeds on every supported architecture; the host fact must
+    // reflect the kernel's answer, which is what installing the filter needs.
+    assert!(seccomp_filter(false, false).is_ok());
+    let kernel = kernel_seccomp_filter_available();
+    let report = host_containment();
+    let fact = report
+        .facts()
+        .iter()
+        .find(|(name, _)| *name == "seccomp_filter")
+        .map(|(_, value)| value.clone());
+    assert_eq!(fact, Some(crate::host::HostFactValue::Bool(kernel)));
+}
+
+#[test]
+fn restricted_support_classifies_configured_limits() {
+    let root = root();
+    let policy = SandboxPolicy::new_with_assurance(
+        SandboxMode::Required,
+        AssuranceLevel::Restricted,
+        FilesystemPolicy::new(vec![".".into()], vec![]).unwrap(),
+        false,
+        vec![],
+        true,
+        ExecutionLimits::new(Some(1), None, None, None).unwrap(),
+    )
+    .unwrap();
+    let support = containment_support(&request(&root, "true", policy));
+    assert!(!support.is_supported());
+    let expected = match landlock_abi() {
+        None => crate::ContainmentUnavailableReason::LandlockUnavailable,
+        Some(abi) if abi < 3 => crate::ContainmentUnavailableReason::LandlockAbiTooOld,
+        Some(_) => crate::ContainmentUnavailableReason::ResourceLimitsUnsupported,
+    };
+    assert_eq!(support.unsupported_reason_code(), Some(expected));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn managed_tree_support_classifies_missing_required_limits() {
+    let root = root();
+    let policy = SandboxPolicy::new_with_assurance(
+        SandboxMode::Required,
+        AssuranceLevel::ManagedTree,
+        FilesystemPolicy::new(vec![".".into()], vec![]).unwrap(),
+        false,
+        vec![],
+        true,
+        ExecutionLimits::default(),
+    )
+    .unwrap();
+    let support = containment_support(&request(&root, "true", policy));
+    assert!(!support.is_supported());
+    let code = support.unsupported_reason_code().unwrap();
+    // Earlier host prerequisites may fail first; an unclassified refusal is never acceptable.
+    assert_ne!(code, crate::ContainmentUnavailableReason::Unclassified);
+    if landlock_abi().is_some_and(|abi| abi >= 3) && locate_unshare().is_ok() {
+        assert_eq!(
+            code,
+            crate::ContainmentUnavailableReason::RequiredLimitsMissing
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn missing_write_directory_is_created_inside_the_project_before_binding() {
+    let root = root();
+    let req = request(
+        &root,
+        "printf built > dist/nested/out",
+        restricted(&root, vec!["dist/nested".into()], false),
+    );
+    let outcome = execute(&req).unwrap();
+    assert_eq!(outcome.termination(), &Termination::Exited(0));
+    assert_eq!(fs::read(root.join("dist/nested/out")).unwrap(), b"built");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn missing_write_directory_below_a_symlink_is_rejected_without_creating_outside() {
+    use std::os::unix::fs::symlink;
+    let root = root();
+    let outside = root.with_extension("outside-target");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, root.join("link")).unwrap();
+    let req = request(
+        &root,
+        "true",
+        restricted(&root, vec!["link/dist".into()], false),
+    );
+    let error = execute(&req).expect_err("symlink escape must fail closed");
+    assert_eq!(error.category(), ExecutionErrorCategory::PolicyViolation);
+    assert!(!outside.join("dist").exists());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn missing_write_directory_with_parent_traversal_is_rejected_by_policy() {
+    let error = FilesystemPolicy::new(vec![".".into()], vec!["../escaped".into()])
+        .expect_err("parent traversal must be rejected before any directory is created");
+    assert_eq!(error.category(), crate::ConfigErrorCategory::InvalidPath);
+}

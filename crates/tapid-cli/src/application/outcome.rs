@@ -45,6 +45,34 @@ pub(crate) enum ErrorKind {
 }
 
 impl ErrorKind {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 24] = [
+        Self::InvalidRequest,
+        Self::Project,
+        Self::ProjectChanged,
+        Self::Manifest,
+        Self::Lockfile,
+        Self::LockfileMissing,
+        Self::LockManifestMismatch,
+        Self::RegistryConfiguration,
+        Self::RegistryCredentialMissing,
+        Self::RegistryMetadata,
+        Self::RegistryMetadataUnavailable,
+        Self::RegistryTransport,
+        Self::Resolution,
+        Self::PeerDependency,
+        Self::Integrity,
+        Self::Archive,
+        Self::Store,
+        Self::StoreUnavailable,
+        Self::StoreBusy,
+        Self::ProjectBusy,
+        Self::Materialization,
+        Self::Transaction,
+        Self::Recovery,
+        Self::InvalidData,
+    ];
+
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::SecurityEvidenceUnavailable => "POLICY_SECURITY_EVIDENCE_UNAVAILABLE",
@@ -175,6 +203,17 @@ impl OperationalError {
 
     pub(crate) fn with_diagnostic(mut self, diagnostic: DiagnosticContext) -> Self {
         self.diagnostic = Some(Box::new(diagnostic));
+        self
+    }
+
+    pub(crate) fn at_edit(mut self, index: usize) -> Self {
+        let indices = &mut self
+            .diagnostic
+            .get_or_insert_with(Default::default)
+            .edit_indices;
+        indices.push(index);
+        indices.sort_unstable();
+        indices.dedup();
         self
     }
 

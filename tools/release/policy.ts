@@ -23,7 +23,8 @@ function environmentPolicy(environment: unknown, policies: unknown, name: string
   }
   const rules = array(env.protection_rules).map(object).filter((rule) => rule.type === "required_reviewers");
   if (approved) {
-    if (rules.length !== 1 || rules[0].prevent_self_review !== true || array(rules[0].reviewers).length === 0) fail(`${name} requires an independent reviewer and must prevent self-approval`);
+    // ADR 0012: a sole maintainer may approve a release they started, so self-review prevention is optional.
+    if (rules.length !== 1 || array(rules[0].reviewers).length === 0) fail(`${name} requires a release reviewer`);
   }
   for (const rule of rules) {
     for (const reviewer of array(rule.reviewers).map(object)) {

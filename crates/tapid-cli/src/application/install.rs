@@ -46,9 +46,38 @@ pub(crate) struct PackageChanges {
     pub(crate) changed: usize,
     pub(crate) reused: usize,
     pub(crate) removed: usize,
+    pub(crate) records: Vec<GraphChange>,
+    pub(crate) omitted: usize,
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum GraphChange {
+    Package {
+        identity: String,
+        action: &'static str,
+    },
+    Workspace {
+        identity: String,
+        action: &'static str,
+    },
+    Root {
+        name: String,
+        before: Option<String>,
+        after: Option<String>,
+    },
+}
+
+pub(crate) const MAX_GRAPH_CHANGES: usize = 256;
+
 impl PackageChanges {
+    fn record(&mut self, record: GraphChange) {
+        if self.records.len() < MAX_GRAPH_CHANGES {
+            self.records.push(record);
+        } else {
+            self.omitted += 1;
+        }
+    }
     fn between(previous: Option<&[u8]>, current: &Lockfile) -> Option<Self> {
         let previous = match previous {
             Some(bytes) => Some(Lockfile::from_json(std::str::from_utf8(bytes).ok()?).ok()?),
@@ -60,15 +89,71 @@ impl PackageChanges {
         let mut changes = Self::default();
         for (key, package) in after {
             match before.get(key) {
-                None => changes.added += 1,
+                None => {
+                    changes.added += 1;
+                    changes.record(GraphChange::Package {
+                        identity: key.to_owned(),
+                        action: "added",
+                    });
+                }
                 Some(prior) if prior == package => changes.reused += 1,
-                Some(_) => changes.changed += 1,
+                Some(_) => {
+                    changes.changed += 1;
+                    changes.record(GraphChange::Package {
+                        identity: key.to_owned(),
+                        action: "changed",
+                    });
+                }
             }
         }
-        changes.removed = before
+        for key in before.keys().filter(|key| !after.contains_key(*key)) {
+            changes.removed += 1;
+            changes.record(GraphChange::Package {
+                identity: key.to_owned(),
+                action: "removed",
+            });
+        }
+        let empty = BTreeMap::new();
+        let before_workspace = previous
+            .as_ref()
+            .map_or(&empty, Lockfile::workspace_packages);
+        let after_workspace = current.workspace_packages();
+        for (key, package) in after_workspace {
+            let action = match before_workspace.get(key) {
+                None => "added",
+                Some(prior) if prior == package => continue,
+                Some(_) => "changed",
+            };
+            changes.record(GraphChange::Workspace {
+                identity: key.to_owned(),
+                action,
+            });
+        }
+        for key in before_workspace
             .keys()
-            .filter(|key| !after.contains_key(*key))
-            .count();
+            .filter(|key| !after_workspace.contains_key(*key))
+        {
+            changes.record(GraphChange::Workspace {
+                identity: key.to_owned(),
+                action: "removed",
+            });
+        }
+        let empty = BTreeMap::new();
+        let before_roots = previous.as_ref().map_or(&empty, Lockfile::root_bindings);
+        let after_roots = current.root_bindings();
+        let names = before_roots
+            .keys()
+            .chain(after_roots.keys())
+            .collect::<std::collections::BTreeSet<_>>();
+        for name in names {
+            if before_roots.get(name) != after_roots.get(name) {
+                changes.record(GraphChange::Root {
+                    name: name.to_owned(),
+                    before: before_roots.get(name).cloned(),
+                    after: after_roots.get(name).cloned(),
+                });
+            }
+        }
         Some(changes)
     }
 }
@@ -674,6 +759,7 @@ fn perform_install(
                 &mut lifecycle_snapshots,
                 &mut session.outcome,
             )?;
+            workspace_plan.sync_member_trees(&mut input);
         }
         let lock_json = if let Some(imported) = imported.as_ref() {
             imported
@@ -740,6 +826,8 @@ fn perform_install(
             .mark_committed()
             .map_err(|error| OperationalError::new(ErrorKind::Transaction, error))?;
         session.committed = true;
+        #[cfg(test)]
+        super::dependency_edit_evaluation::observe(|counts| counts.durable_decisions += 1);
         session.outcome.state = ChangeState::Committed;
         crate::filesystem::activation::test_crash_at("commit_decision");
         publication.commit().map_err(|error| {
@@ -834,7 +922,11 @@ fn perform_install(
             .map_err(|error| OperationalError::new(ErrorKind::Transaction, error))?,
         );
     }
+    let member_dirs = online::workspace_member_dirs(&project_dir, &workspace);
     let mut workspace_plan = online::WorkspaceInstallPlan::from(workspace.links);
+    workspace_plan
+        .reserve_member_directories(&lock, &member_dirs)
+        .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
     workspace_plan
         .include_owned_members()
         .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
@@ -868,6 +960,7 @@ fn perform_install(
                 },
             transaction,
             snapshots: _cached_snapshots,
+            member_dependencies,
         } = online::prepare_locked_install(
             &lock,
             &root_manifest,
@@ -875,8 +968,12 @@ fn perform_install(
             &registry_config,
             registry_fixture,
             &project_dir,
+            frozen,
             |completed, total| report_replay_progress(Progress::Replay(completed, total)),
         )?;
+        workspace_plan
+            .place_member_dependencies(&mut input, member_dependencies, &member_dirs)
+            .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
         let mut lifecycle_snapshots = Vec::new();
         super::dependency_scripts::apply(
             &project_dir,
@@ -892,6 +989,7 @@ fn perform_install(
             &mut lifecycle_snapshots,
             &mut session.outcome,
         )?;
+        workspace_plan.sync_member_trees(&mut input);
         session.mutated = true;
         let publication = transaction
             .publish_for_lifecycle(&journal.coordinator_path())
@@ -942,6 +1040,7 @@ fn perform_install(
             &registry_config,
             registry_fixture,
             &project_dir,
+            frozen,
         )?
     {
         session.mutated = true;
@@ -956,6 +1055,7 @@ fn perform_install(
         mut input,
         mut trees,
         mut snapshots,
+        member_dependencies,
     } = crate::application::replay::replay_input_with_publication(
         &lock,
         &root_manifest,
@@ -964,6 +1064,9 @@ fn perform_install(
         |completed, total| report_replay_progress(Progress::Replay(completed, total)),
         publication.as_ref(),
     )?;
+    workspace_plan
+        .place_member_dependencies(&mut input, member_dependencies, &member_dirs)
+        .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
     super::dependency_scripts::apply(
         &project_dir,
         &lifecycle_policy,
@@ -978,6 +1081,7 @@ fn perform_install(
         &mut snapshots,
         &mut session.outcome,
     )?;
+    workspace_plan.sync_member_trees(&mut input);
     session.mutated = true;
     session
         .outcome
@@ -1126,6 +1230,8 @@ fn materialize_with_lock(
                 crate::filesystem::lifecycle_journal::validate_member_root(project_dir, root)
                     .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
             }
+            #[cfg(test)]
+            super::dependency_edit_evaluation::observe(|counts| counts.activations += 1);
             crate::filesystem::activation::activate_node_modules_with_preflight(
                 root,
                 stage,
@@ -1157,6 +1263,8 @@ fn stage_layout(
     activation_lock: &ActivationLock,
     mut progress: impl FnMut(Progress),
 ) -> Result<PathBuf, OperationalError> {
+    #[cfg(test)]
+    outcome_tests::checkpoint("before_stage", workspace_root, activation_lock.owner_line())?;
     if project != workspace_root {
         crate::filesystem::lifecycle_journal::validate_member_root(workspace_root, project)
             .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
@@ -1173,6 +1281,8 @@ fn stage_layout(
     let stage = activation_lock
         .create_stage(project)
         .map_err(|e| OperationalError::new(ErrorKind::Materialization, e))?;
+    #[cfg(test)]
+    super::dependency_edit_evaluation::observe(|counts| counts.materializations += 1);
     if let Err(error) = crate::filesystem::tree::materialize_stage_with_workspace_links(
         &stage,
         &plan,

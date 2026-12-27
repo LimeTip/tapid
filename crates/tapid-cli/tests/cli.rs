@@ -11,12 +11,16 @@ use tapid_lockfile::Lockfile;
 
 #[path = "cli_cases/cache.rs"]
 mod cache_tests;
+#[path = "cli_cases/capabilities.rs"]
+mod capabilities_tests;
 #[path = "cli_cases/ci.rs"]
 mod ci_tests;
 #[path = "cli_cases/command_fixture.rs"]
 mod command_fixture_tests;
 #[path = "cli_cases/command_support.rs"]
 mod command_support;
+#[path = "cli_cases/dependency_edits.rs"]
+mod dependency_edits_tests;
 #[path = "cli_cases/explain.rs"]
 mod explain_tests;
 #[path = "cli_cases/lifecycle_reporting.rs"]
@@ -26,6 +30,9 @@ mod run_permission_tests;
 
 #[path = "cli_cases/status.rs"]
 mod status_tests;
+
+#[path = "cli_cases/audit.rs"]
+mod audit_tests;
 
 #[path = "cli_cases/tools.rs"]
 mod tool_tests;
@@ -2473,6 +2480,49 @@ fn workspace_member_jsr_dependency_uses_stripped_local_name_and_replays() {
             String::from_utf8_lossy(&replay.stderr)
         );
         assert!(dir.join("node_modules/@s/foo/package.json").is_file());
+    }
+    let manifest_before = fs::read(dir.join("package.json")).unwrap();
+    let member_before = fs::read(member_dir.join("package.json")).unwrap();
+    let lock_before = fs::read(dir.join("tapid.lock")).unwrap();
+    let active_before = fs::read(dir.join("node_modules/@s/foo/package.json")).unwrap();
+    fs::remove_dir_all(store.join("trees")).unwrap();
+    for (command, mode) in [
+        ("install", "--frozen"),
+        ("install", "--offline"),
+        ("ci", "--offline"),
+        ("ci", ""),
+    ] {
+        let mut args = vec![command];
+        if !mode.is_empty() {
+            args.push(mode);
+        }
+        args.extend([
+            "--registry-fixture",
+            fixture.to_str().unwrap(),
+            "--store-dir",
+            store.to_str().unwrap(),
+        ]);
+        let replay = run(&dir, &args);
+        assert!(
+            !replay.status.success(),
+            "{command} {mode} hydrated a cold JSR lock"
+        );
+        assert!(
+            String::from_utf8_lossy(&replay.stderr).contains("tree"),
+            "{}",
+            String::from_utf8_lossy(&replay.stderr)
+        );
+        assert_eq!(fs::read(dir.join("package.json")).unwrap(), manifest_before);
+        assert_eq!(
+            fs::read(member_dir.join("package.json")).unwrap(),
+            member_before
+        );
+        assert_eq!(fs::read(dir.join("tapid.lock")).unwrap(), lock_before);
+        assert_eq!(
+            fs::read(dir.join("node_modules/@s/foo/package.json")).unwrap(),
+            active_before
+        );
+        assert!(!store.join("trees").exists());
     }
     cleanup(dir);
 }
@@ -4940,10 +4990,14 @@ fn run_requires_checked_in_configuration_before_execution() {
     );
 
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "error: required run configuration is missing: tapid.toml\n"
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("error: required run configuration is missing: tapid.toml\n"),
+        "{stderr}"
     );
+    assert!(stderr.contains("[run.scripts.dev]"), "{stderr}");
+    assert!(stderr.contains("write = [\"dist\"]"), "{stderr}");
+    assert!(stderr.contains("--allow-write"), "{stderr}");
     assert!(output.stdout.is_empty());
     cleanup(dir);
 }
@@ -5005,6 +5059,88 @@ fn run_executes_root_or_explicitly_selected_workspace_member_script() {
     cleanup(dir);
 }
 
+#[cfg(unix)]
+fn write_receipt_fixture(dir: &Path, script: &str) {
+    fs::write(
+        dir.join("package.json"),
+        format!(
+            r#"{{"name":"demo","version":"1.0.0","scripts":{{"probe":{}}}}}"#,
+            serde_json::to_string(script).unwrap()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tapid.toml"),
+        "[run.defaults]\nassurance = \"restricted\"\nread = [\".\"]\nsubprocess = true\n\n[run.scripts.probe]\nwrite = [\"dist\"]\n",
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+fn run_or_skip_unsupported(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let output = run(dir, args);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("sandbox execution failed (unsupported-containment)") {
+        eprintln!("skipping: requested Restricted backend is unavailable: {stderr}");
+        return None;
+    }
+    Some(output)
+}
+
+#[cfg(unix)]
+#[test]
+fn run_is_quiet_on_success_and_prints_the_receipt_on_failure_or_verbose() {
+    let dir = temp_dir("run-quiet-receipt");
+    write_receipt_fixture(&dir, "exit 0");
+    let Some(quiet) = run_or_skip_unsupported(&dir, &["run", "probe"]) else {
+        cleanup(dir);
+        return;
+    };
+    assert!(
+        quiet.status.success(),
+        "{}",
+        String::from_utf8_lossy(&quiet.stderr)
+    );
+    assert!(
+        quiet.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&quiet.stderr)
+    );
+
+    let verbose = run(&dir, &["run", "probe", "--verbose"]);
+    assert!(verbose.status.success());
+    assert!(String::from_utf8_lossy(&verbose.stderr).contains("sandbox receipt:"));
+
+    let json = run(&dir, &["run", "probe", "--receipt-json"]);
+    assert!(json.status.success());
+    assert!(String::from_utf8_lossy(&json.stderr).contains("\"schema_version\""));
+
+    write_receipt_fixture(&dir, "exit 3");
+    let failed = run(&dir, &["run", "probe"]);
+    assert_eq!(failed.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("sandbox receipt:"));
+    cleanup(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_creates_a_missing_write_directory_inside_the_project() {
+    let dir = temp_dir("run-missing-write-dir");
+    write_receipt_fixture(&dir, "printf built > dist/out");
+    assert!(!dir.join("dist").exists());
+    let Some(output) = run_or_skip_unsupported(&dir, &["run", "probe"]) else {
+        cleanup(dir);
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read(dir.join("dist/out")).unwrap(), b"built");
+    cleanup(dir);
+}
+
 #[test]
 fn run_accepts_process_memory_stats_opt_in_and_aliases() {
     let dir = temp_dir("run-process-memory-stats-arg");
@@ -5030,9 +5166,9 @@ fn run_accepts_process_memory_stats_opt_in_and_aliases() {
             ],
         );
         assert_eq!(output.status.code(), Some(1), "flag {flag}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            "error: required run configuration is missing: tapid.toml\n",
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .starts_with("error: required run configuration is missing: tapid.toml\n"),
             "flag {flag} was not parsed as a Tapid option"
         );
         assert!(output.stdout.is_empty());
@@ -5126,6 +5262,7 @@ fn run_memory_stats_opt_in_uses_private_procfs_or_fails_closed() {
         "run",
         "probe",
         "--allow-process-memory-stats",
+        "--verbose",
         "--node-runtime",
         fake_node.to_str().unwrap(),
     ];
@@ -6661,7 +6798,7 @@ fn dependency_lifecycle_sandbox_only_override_skips_hooks_with_a_dependency_cycl
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    for hook in ["preinstall", "install", "postinstall", "prepare"] {
+    for hook in ["preinstall", "install", "postinstall"] {
         assert!(
             stderr.contains(&format!(
                 "skipped dependency lifecycle hook {hook} for native-demo@1.0.0"
@@ -6669,6 +6806,10 @@ fn dependency_lifecycle_sandbox_only_override_skips_hooks_with_a_dependency_cycl
             "{stderr}"
         );
     }
+    assert!(
+        !stderr.contains("dependency lifecycle hook prepare"),
+        "{stderr}"
+    );
     assert!(
         !project
             .path()
@@ -6860,7 +7001,7 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
             String::from_utf8_lossy(&output.stderr)
         );
         let stderr = String::from_utf8_lossy(&output.stderr);
-        for hook in ["preinstall", "install", "postinstall", "prepare"] {
+        for hook in ["preinstall", "install", "postinstall"] {
             assert!(
                 stderr.contains(&format!(
                     "skipped dependency lifecycle hook {hook} for native-demo@1.0.0"
@@ -6868,6 +7009,10 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
                 "{stderr}"
             );
         }
+        assert!(
+            !stderr.contains("dependency lifecycle hook prepare"),
+            "{stderr}"
+        );
         assert!(
             !project
                 .path()
@@ -6902,7 +7047,7 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        3
     );
     assert_eq!(
         result["lifecycle"]["packages"][0]["hooks"][0]["authorization"],
@@ -6915,9 +7060,9 @@ fn dependency_lifecycle_hooks_are_reported_and_never_run_by_default() {
     let details = result["warning_details"]
         .as_array()
         .expect("structured warning occurrences");
-    assert_eq!(details.len(), 8);
+    assert_eq!(details.len(), 6);
     for package in ["native-demo", "second-demo"] {
-        for hook in ["preinstall", "install", "postinstall", "prepare"] {
+        for hook in ["preinstall", "install", "postinstall"] {
             assert!(
                 details
                     .iter()
@@ -7308,6 +7453,8 @@ fn install_refuses_to_replace_unmarked_node_modules() {
     .unwrap();
     fs::create_dir(dir.join("node_modules")).unwrap();
     fs::write(dir.join("node_modules").join("KEEP"), "user data").unwrap();
+    fs::write(dir.join("package-lock.json"), b"saved npm lock").unwrap();
+    let saved_lock = fs::read(dir.join("tapid.lock")).unwrap();
     let output = run(&dir, &["install", "--offline"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -7316,6 +7463,15 @@ fn install_refuses_to_replace_unmarked_node_modules() {
         fs::read_to_string(dir.join("node_modules").join("KEEP")).unwrap(),
         "user data"
     );
+    assert!(stderr.contains("unused backup location"), "{stderr}");
+    assert!(!stderr.contains("create .tapid-managed"), "{stderr}");
+    assert_eq!(fs::read(dir.join("package.json")).unwrap(), raw.as_bytes());
+    assert_eq!(fs::read(dir.join("tapid.lock")).unwrap(), saved_lock);
+    assert_eq!(
+        fs::read(dir.join("package-lock.json")).unwrap(),
+        b"saved npm lock"
+    );
+    assert!(!dir.join(".tapid-managed").exists());
     cleanup(dir);
 }
 
@@ -8553,12 +8709,16 @@ fn copied_git_archives_use_the_same_safe_extraction_and_bin_lane() {
 
 #[test]
 fn copied_file_tarballs_reject_hostile_entries_without_replacing_the_project() {
-    for (path, kind) in [("../escape", b'0'), ("package/link", b'2')] {
+    for (path, kind, size) in [
+        ("../escape", b'0', 0),
+        ("package/link", b'2', 0),
+        ("package/large", b'0', 536_870_913),
+    ] {
         let project = tapid_test_support::TempProject::new("file-hostile").unwrap();
         let mut header = [0u8; 512];
         header[..path.len()].copy_from_slice(path.as_bytes());
         header[100..108].copy_from_slice(b"0000644\0");
-        header[124..136].copy_from_slice(b"00000000000\0");
+        header[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
         header[148..156].fill(b' ');
         header[156] = kind;
         header[157..169].copy_from_slice(b"../../escape");
@@ -8569,6 +8729,14 @@ fn copied_file_tarballs_reject_hostile_entries_without_replacing_the_project() {
         let bytes = [header.as_slice(), &[0u8; 1024]].concat();
         project.write("vendor/hostile.tar", &bytes).unwrap();
         project.write("package.json", br#"{"name":"demo","version":"1.0.0","dependencies":{"local":"file:vendor/hostile.tar"}}"#).unwrap();
+        let manifest = fs::read(project.path().join("package.json")).unwrap();
+        let previous_lock = prior_empty_lock();
+        project
+            .write("tapid.lock", previous_lock.as_bytes())
+            .unwrap();
+        project
+            .write(".tapid-managed", b"tapid-managed-v1\n")
+            .unwrap();
         project
             .write("node_modules/keep", b"previous install")
             .unwrap();
@@ -8579,11 +8747,33 @@ fn copied_file_tarballs_reject_hostile_entries_without_replacing_the_project() {
         );
         assert!(!install.status.success());
         assert!(String::from_utf8_lossy(&install.stderr).contains("ARCHIVE_INVALID"));
+        if size > 0 {
+            assert!(
+                String::from_utf8_lossy(&install.stderr).contains("too large (536870913 bytes)")
+            );
+        }
+        assert_eq!(
+            fs::read(project.path().join("package.json")).unwrap(),
+            manifest
+        );
+        assert_eq!(
+            fs::read(project.path().join("tapid.lock")).unwrap(),
+            previous_lock.as_bytes()
+        );
+        assert_eq!(
+            fs::read(project.path().join(".tapid-managed")).unwrap(),
+            b"tapid-managed-v1\n"
+        );
         assert_eq!(
             fs::read(project.path().join("node_modules/keep")).unwrap(),
             b"previous install"
         );
-        assert!(!project.path().join("tapid.lock").exists());
+        for namespace in ["trees", ".staging"] {
+            let directory = store.join(namespace);
+            if directory.exists() {
+                assert_eq!(fs::read_dir(directory).unwrap().count(), 0);
+            }
+        }
         assert!(!project.path().join("escape").exists());
     }
 }
@@ -9096,6 +9286,265 @@ fn sandbox_json_rejects_install_before_privileged_management() {
 #[path = "cli_cases/preview.rs"]
 mod preview_tests;
 
+#[test]
+fn jsr_transitive_bindings_round_trip_and_replay_mixed_graph() {
+    let project = tapid_test_support::TempProject::new("jsr-mixed-graph").unwrap();
+    let dir = project.path();
+    project
+        .write(
+            "package.json",
+            br#"{"name":"demo","version":"1.0.0","dependencies":{}}"#,
+        )
+        .unwrap();
+    // Synthetic archive: this test proves graph persistence, not live JSR identity.
+    let artifact = "base64:H4sIAGAyj2oC/+3NsQoCMQyA4c4+hWSWmki5wbcpUg8V2+OqLuK7W3U4cBYR/L/lT7JkiJtD7NNyeNXva8nuw7TpQni2ea9qsGl+3M26lbm5ui8411Mc23v3n66S4zHJWralyEIuaay7kttuXr3KbeYAAAAAAAAAAAAAAAAAAL/oDtGfbE0AKAAA";
+    let integrity = "sha512-Z12EKCpZh3kuBL3pKV8o2ZuPciIuehb1HyMTRvu6Al6OCWioeFUYjtqd4t0Hr2/7GRSqyuzJ99duHhJSIFKIZQ==";
+    let packages = serde_json::json!({"packages":[
+        {"registry":"https://jsr.io","name":"@std/path","version":"1.0.0","artifact":artifact,"integrity":integrity,"dependencies":{"@jsr/std__internal":"1"}},
+        {"registry":"https://jsr.io","name":"@std/internal","version":"1.0.0","artifact":artifact,"integrity":integrity,"dependencies":{"ordinary":"1"}},
+        {"registry":"https://registry.npmjs.org","name":"ordinary","version":"1.0.0","artifact":artifact,"integrity":integrity}
+    ]});
+    let fixture = project
+        .write("registry.json", packages.to_string().as_bytes())
+        .unwrap();
+    let store = dir.join("store");
+    let output = run(
+        dir,
+        &[
+            "add",
+            "jsr:@std/path@1.0.0",
+            "--store-dir",
+            store.to_str().unwrap(),
+            "--registry-fixture",
+            fixture.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("package.json")).unwrap()).unwrap();
+    assert_eq!(saved["dependencies"]["jsr:@std/path"], "1.0.0");
+    let bytes = fs::read(dir.join("tapid.lock")).unwrap();
+    let lock = Lockfile::from_json(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    let round_trip = lock.to_json().unwrap();
+    let value: serde_json::Value = serde_json::from_str(&round_trip).unwrap();
+    let packages = value["packages"].as_object().unwrap();
+    assert_eq!(packages.len(), 3);
+    let parent = packages
+        .iter()
+        .find(|(key, _)| key.starts_with("https://jsr.io|@std/path@"))
+        .unwrap()
+        .1;
+    assert_eq!(
+        parent["dependencyAliases"]["@jsr/std__internal"],
+        "@std/internal"
+    );
+    assert!(
+        parent["dependencies"]["@jsr/std__internal"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://jsr.io|@std/internal@")
+    );
+    for mode in ["--offline", "--frozen"] {
+        fs::remove_dir_all(dir.join("node_modules")).unwrap();
+        let output = run(
+            dir,
+            &["install", mode, "--store-dir", store.to_str().unwrap()],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(fs::read(dir.join("tapid.lock")).unwrap(), bytes);
+        assert!(
+            dir.join("node_modules/@jsr/std__internal/package.json")
+                .is_file()
+        );
+        assert!(dir.join("node_modules/ordinary/package.json").is_file());
+    }
+    project.write("package.json", br#"{"name":"demo","version":"1.0.0","dependencies":{"jsr:@std/path":"1.0.0","ordinary":"1.0.0"}}"#).unwrap();
+    let output = run(
+        dir,
+        &[
+            "install",
+            "--store-dir",
+            store.to_str().unwrap(),
+            "--registry-fixture",
+            fixture.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn jsr_later_dependency_failures_preserve_project_and_verified_store() {
+    for failure in ["integrity", "archive", "unavailable", "metadata"] {
+        let project = tapid_test_support::TempProject::new("jsr-later-failure").unwrap();
+        let dir = project.path();
+        let manifest =
+            br#"{"name":"demo","version":"1.0.0","dependencies":{"jsr:@aaa/parent":"1.0.0"}}"#;
+        project.write("package.json", manifest).unwrap();
+        let previous_lock = prior_empty_lock();
+        project
+            .write("tapid.lock", previous_lock.as_bytes())
+            .unwrap();
+        project
+            .write(".tapid-managed", b"tapid-managed-v1\n")
+            .unwrap();
+        project
+            .write("node_modules/KEEP", b"active content")
+            .unwrap();
+        let active_before =
+            tapid_archive::canonical_tree_digest(&dir.join("node_modules")).unwrap();
+        project
+            .write("unrelated/index.js", b"unrelated verified content")
+            .unwrap();
+        let store = tapid_store::Store::new(dir.join("store"));
+        let digest: tapid_core::ArtifactDigest =
+            tapid_archive::canonical_tree_digest(&dir.join("unrelated"))
+                .unwrap()
+                .parse()
+                .unwrap();
+        store
+            .activate_verified_tree(&digest, &dir.join("unrelated"))
+            .unwrap();
+        let trees_before =
+            tapid_archive::canonical_tree_digest(&store.root().join("trees")).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/jsr-generated-manifest.json")).unwrap();
+        let bytes = STANDARD
+            .decode(fixture["artifact"].as_str().unwrap())
+            .unwrap();
+        let valid_sri = format!("sha512-{}", STANDARD.encode(Sha512::digest(&bytes)));
+        let (artifact, sri, range) = match failure {
+            "integrity" => (
+                format!("base64:{}", STANDARD.encode(&bytes)),
+                format!("sha512-{}", STANDARD.encode([0; 64])),
+                "1",
+            ),
+            "archive" => (
+                format!("base64:{}", STANDARD.encode(b"bad archive")),
+                format!("sha512-{}", STANDARD.encode(Sha512::digest(b"bad archive"))),
+                "1",
+            ),
+            "unavailable" => (
+                dir.join("absent.tgz").to_str().unwrap().to_owned(),
+                valid_sri.clone(),
+                "1",
+            ),
+            _ => (
+                format!("base64:{}", STANDARD.encode(&bytes)),
+                valid_sri.clone(),
+                "",
+            ),
+        };
+        let packages = serde_json::json!({"packages":[
+            {"registry":"https://jsr.io","name":"@aaa/parent","version":"1.0.0","artifact":format!("base64:{}", STANDARD.encode(&bytes)),"integrity":valid_sri,"dependencies":{"@jsr/zzz__child":range}},
+            {"registry":"https://jsr.io","name":"@zzz/child","version":"1.0.0","artifact":artifact,"integrity":sri}
+        ]});
+        let fixture = project
+            .write("registry.json", packages.to_string().as_bytes())
+            .unwrap();
+        let output = run(
+            dir,
+            &[
+                "install",
+                "--registry-fixture",
+                fixture.to_str().unwrap(),
+                "--store-dir",
+                store.root().to_str().unwrap(),
+            ],
+        );
+        assert!(!output.status.success(), "{failure} unexpectedly installed");
+        let error = String::from_utf8_lossy(&output.stderr);
+        let expected = match failure {
+            "integrity" => "integrity mismatch",
+            "archive" => "gzip",
+            "unavailable" => "cannot read artifact",
+            _ => "1.0.0 (empty_dependency_requirement)",
+        };
+        assert!(error.contains(expected), "{failure}: {error}");
+        assert_eq!(fs::read(dir.join("package.json")).unwrap(), manifest);
+        assert_eq!(
+            fs::read(dir.join("tapid.lock")).unwrap(),
+            previous_lock.as_bytes()
+        );
+        assert_eq!(
+            tapid_archive::canonical_tree_digest(&dir.join("node_modules")).unwrap(),
+            active_before
+        );
+        assert_eq!(
+            tapid_archive::canonical_tree_digest(&store.root().join("trees")).unwrap(),
+            trees_before
+        );
+        assert!(store.verified_tree_path(&digest).is_ok());
+        if store.root().join(".staging").exists() {
+            assert_eq!(
+                fs::read_dir(store.root().join(".staging")).unwrap().count(),
+                0
+            );
+        }
+    }
+}
+
+#[test]
+fn private_workspace_root_without_version_installs_and_replays_frozen() {
+    let dir = temp_dir("workspace-root-without-version");
+    let root_manifest = r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#;
+    fs::write(dir.join("package.json"), root_manifest).unwrap();
+    let member_dir = dir.join("packages/ui");
+    fs::create_dir_all(&member_dir).unwrap();
+    fs::write(
+        member_dir.join("package.json"),
+        r#"{"name":"@example/ui","version":"1.0.0","dependencies":{"jsr:@s/foo":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let fixture = dir.join("registry.json");
+    fs::write(
+        &fixture,
+        include_bytes!("fixtures/cross-registry-alias.json"),
+    )
+    .unwrap();
+    let store = dir.join("store");
+    let args = |extra: &'static [&'static str]| {
+        let mut args = vec!["install"];
+        args.extend_from_slice(extra);
+        args.extend([
+            "--registry-fixture",
+            fixture.to_str().unwrap(),
+            "--store-dir",
+            store.to_str().unwrap(),
+        ]);
+        args
+    };
+    let installed = run(&dir, &args(&[]));
+    assert!(
+        installed.status.success(),
+        "install of versionless private workspace root failed: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(dir.join("node_modules/@s/foo/package.json").is_file());
+    assert_eq!(
+        fs::read_to_string(dir.join("package.json")).unwrap(),
+        root_manifest,
+        "install must not inject a version into the root manifest"
+    );
+    let frozen = run(&dir, &args(&["--frozen"]));
+    assert!(
+        frozen.status.success(),
+        "frozen replay failed: {}",
+        String::from_utf8_lossy(&frozen.stderr)
+    );
+    cleanup(dir);
+}
 #[test]
 fn security_required_missing_denies_before_hooks() {
     let project = tapid_test_support::TempProject::new("security-required-missing").unwrap();

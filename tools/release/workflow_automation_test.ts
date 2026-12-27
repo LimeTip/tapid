@@ -34,6 +34,11 @@ test('release contracts use a verified PowerShell runtime before executing tests
   assert(owner.indexOf(provision) < owner.indexOf(step(owner, 'Test release helpers and workflows')));
 });
 
+// Pull requests run the lanes tools/release/ci_selection.ts selects; main runs every lane.
+const selectedBy = (lane: string) => `\n    needs: [changes]\n    if: \${{ needs.changes.outputs.${lane} == 'true' }}\n`;
+const nativeMatrix = 'os: ${{ fromJSON(needs.changes.outputs.native_os) }}';
+const consumerMatrix = 'os: ${{ fromJSON(needs.changes.outputs.consumer_os) }}';
+
 const assertStandaloneTestOwners = (ci: string) => {
   const failureCapture = step(job(ci, 'coverage'), 'Upload failed coverage profiles');
   assert.equal(failureCapture.trimEnd(), `      - name: Upload failed coverage profiles
@@ -52,7 +57,9 @@ const assertStandaloneTestOwners = (ci: string) => {
     ['nextest', 'Run tests with nextest', 'cargo nextest run --workspace --all-features --locked', 'cargo-nextest'],
     ['coverage', 'Generate LCOV coverage report', 'cargo llvm-cov --workspace --all-features --locked --lcov --output-path lcov.info', 'cargo-llvm-cov'],
   ] as const) {
-    const owner = job(ci, id);
+    const gated = job(ci, id);
+    assert.equal(gated.split(selectedBy('extended')).length - 1, 1, `${id} must skip only when lane selection skips it`);
+    const owner = gated.replace(selectedBy('extended'), '\n');
     assert.match(owner, /runs-on: ubuntu-latest/);
     assert.match(owner, /TAPID_REQUIRE_NODE_ASSERTIONS: '1'/);
     assert.doesNotMatch(owner, /\n    (?:if|needs|continue-on-error):|\n        (?:if|continue-on-error):|--exclude|--skip|--ignored|\|\| true/);
@@ -121,7 +128,8 @@ const assertSourceOnlyOwners = (ci: string) => {
   const native = job(ci, 'test');
   const header = native.slice(0, native.indexOf('    steps:'));
   assert.match(header, /runs-on: \$\{\{ matrix.os \}\}/);
-  assert.match(header, /os: \[ubuntu-latest, macos-latest, windows-latest\]/);
+  assert(header.includes(`        ${nativeMatrix}\n`), 'native platforms come from lane selection');
+  assert(header.includes('    needs: [changes]\n'));
   assert.doesNotMatch(header, /if:|continue-on-error:|exclude:|include:|defaults:/);
   for (const [name, command] of [
     ['Check formatting', 'cargo fmt --all --check'],
@@ -156,7 +164,7 @@ const assertSourceOnlyOwners = (ci: string) => {
   assert.doesNotMatch(docs, /continue-on-error:/);
   assert.doesNotMatch(ci, /setup-python|python-version|\.py\b/);
   assert.match(step(native, 'Install Rust toolchain'), /components: rustfmt, clippy/);
-  assert.match(job(ci, 'package'), /needs: \[test, security\]/);
+  assert.match(job(ci, 'package'), /needs: \[changes, test, security\]/);
 };
 
 test('source-only checks have one mandatory Ubuntu owner while native gates stay cross-platform', async () => {
@@ -185,11 +193,12 @@ test('source-only ownership contract rejects missing, disabled, optional and wid
     }
   }
   for (const broken of [
-    ci.replace('os: [ubuntu-latest, macos-latest, windows-latest]', 'os: [macos-latest, windows-latest]'),
+    ci.replace(nativeMatrix, nativeMatrix.replace('native_os', 'consumer_os')),
+    ci.replace(nativeMatrix, "os: [macos-latest, windows-latest]"),
     ci.replace('  test:\n', '  test:\n    if: false\n'),
     ci.replace('  test:\n', '  test:\n    continue-on-error: true\n'),
     ci.replace('  test:\n', '  test:\n    defaults:\n      run:\n        shell: bash {0}\n'),
-    ci.replace('        os: [ubuntu-latest, macos-latest, windows-latest]', '        exclude: [{os: ubuntu-latest}]\n        os: [ubuntu-latest, macos-latest, windows-latest]'),
+    ci.replace(`        ${nativeMatrix}`, `        exclude: [{os: ubuntu-latest}]\n        ${nativeMatrix}`),
   ]) assert.throws(() => assertSourceOnlyOwners(broken));
 });
 
@@ -298,7 +307,7 @@ test('main native workspace owns command-help and Windows collision tests withou
   const ci = await workflow('ci');
   const native = job(ci, 'test');
   assert.match(ci, /push:\n    branches: \[main\]\n  pull_request:/);
-  assert.match(native, /os: \[ubuntu-latest, macos-latest, windows-latest\]/);
+  assert(native.includes(nativeMatrix));
   assert.match(native, /node-version: 22/);
   assert.match(native, /TAPID_REQUIRE_NODE_ASSERTIONS: '1'/);
   assert(native.indexOf('node-version: 22') < native.indexOf('cargo test --workspace'));
@@ -438,9 +447,13 @@ function assertWindowsHandoff(ci: string) {
   assertSourceOnlyOwners(ci);
   const producer = job(ci, 'platform-consumer-validation');
   const verifier = job(ci, 'windows-installer-contract');
-  assert.match(verifier, /name: Windows installer contract\n    runs-on: windows-latest\n    needs: \[platform-consumer-validation\]\n    if: \$\{\{ always\(\) && !cancelled\(\) \}\}\n    steps:/);
+  assert.match(verifier, /name: Windows installer contract\n    runs-on: windows-latest\n    needs: \[changes, platform-consumer-validation\]\n    if: \$\{\{ always\(\) && !cancelled\(\) && needs\.changes\.outputs\.windows == 'true' \}\}\n    steps:/);
   assert.match(producer, /name: Consumer validation \(\$\{\{ matrix.os \}\}, Node \$\{\{ matrix.node-version \}\}\)/);
-  assert.match(producer, /os: \[ubuntu-latest, macos-latest, windows-latest\]/);
+  assert(producer.includes(`        ${consumerMatrix}\n`), 'native consumer platforms come from lane selection');
+  assert(producer.includes(selectedBy('consumer')), 'native consumer legs skip only when no platform is selected');
+  // An include entry for an unselected OS would add an extra unpinned leg, so the shell is derived instead.
+  assert.doesNotMatch(producer.slice(0, producer.indexOf('    steps:')), /include:/);
+  assert(producer.includes("        shell: ${{ matrix.os == 'windows-latest' && 'pwsh' || 'bash' }}\n"));
   assert.match(producer, /node-version: \['26', '24', '22'\]/);
   assert.match(step(producer, 'Install Node.js fixture runtime'), /node-version: \$\{\{ matrix.node-version \}\}\n          check-latest: true\n/);
   assert.match(producer, /fail-fast: false/);
@@ -491,7 +504,8 @@ test('Windows handoff contract rejects ownership, stale-attempt, bypass and fixt
   const producer = job(ci, 'platform-consumer-validation'); const verifier = job(ci, 'windows-installer-contract');
   const upload = step(producer, 'Retain same-run Windows CLI');
   const mutations = [
-    ci.replace("os: [ubuntu-latest, macos-latest, windows-latest]\n        # Keep", "os: [ubuntu-latest, windows-latest]\n        # Keep"),
+    ci.replace(`${consumerMatrix}\n        # Keep`, "os: [ubuntu-latest, macos-latest]\n        # Keep"),
+    ci.replace("needs.changes.outputs.windows == 'true'", "needs.changes.outputs.linux == 'true'"),
     ci.replace("node-version: ['26', '24', '22']", "node-version: ['26', '24']"),
     ci.replace('check-latest: true', 'check-latest: false'),
     ci.replaceAll(" && matrix.node-version == '26'", ''),
@@ -589,13 +603,30 @@ test('previous-release upgrade uses that release installer beneath the current r
   assert(!windowsUpgrade.includes('& $installer -Version $env:PREVIOUS_TAG'));
 });
 
+test('authoritative review evidence precedes signing and always reporting cannot gate publication', async () => {
+  const signing = job(await workflow('release-publication'), 'draft-release');
+  assert(signing.indexOf('evidence.ts authorize') > signing.indexOf('validate-unsigned'));
+  assert(signing.indexOf('evidence.ts authorize') < signing.indexOf('sign.ts sign'));
+  assert.match(signing, /name: release-authorization-\$\{\{ github.run_attempt \}\}/);
+  const coordinator = await workflow('crates-publication');
+  const report = job(coordinator, 'report');
+  assert.match(report, /if: \$\{\{ always\(\) \}\}/);
+  assert.match(report, /needs: \[preflight, select, candidate, verify, promote, smoke, publish\]/);
+  assert.doesNotMatch(report, /contents: write|id-token: write|secrets\./);
+  assert.match(report, /evidence.ts report/);
+  assert.match(job(coordinator, 'publish'), /"\$INSTALL_ROOT\/bin\/tapid" --help/);
+  assert.match(job(coordinator, 'publish'), /name: release-install-\$\{\{ github.run_attempt \}\}/);
+  assert.doesNotMatch(job(coordinator, 'publish'), /needs:.*report/);
+});
+
 /** Preserve stable required contexts that fail unless the complete native consumer matrix succeeds. */
 function assertConsumerCompatibility(ci: string) {
   const compatibility = job(ci, 'consumer-validation');
   assert.match(compatibility, /name: Consumer validation \(\$\{\{ matrix.os \}\}\)\n/);
   assert.equal(ci.match(/name: Consumer validation \(\$\{\{ matrix.os \}\}\)\n/g)?.length, 1);
-  assert.match(compatibility, /needs: \[platform-consumer-validation\]\n/);
-  assert.match(compatibility, /if: \$\{\{ always\(\) \}\}\n/);
+  assert.match(compatibility, /needs: \[changes, platform-consumer-validation\]\n/);
+  // Cancelled runs must not queue the aggregate; skipped legs would fail it, so drafts skip it too.
+  assert.match(compatibility, /\n    if: \$\{\{ !cancelled\(\) && needs\.changes\.outputs\.consumer == 'true' \}\}\n/);
   assert.match(compatibility, /runs-on: ubuntu-latest\n/);
   assert.match(compatibility, /matrix:\n        os: \[ubuntu-latest, windows-latest\]\n/);
   assert.doesNotMatch(compatibility, /continue-on-error:|exclude:|include:/);
@@ -617,8 +648,10 @@ test('stable consumer context contract rejects renamed checks and fail-open aggr
   for (const replacement of [
     owner.replace('name: Consumer validation (', 'name: Compatibility ('),
     owner.replace('os: [ubuntu-latest, windows-latest]', 'os: [ubuntu-latest]'),
-    owner.replace('    needs: [platform-consumer-validation]\n', ''),
-    owner.replace('    if: ${{ always() }}\n', ''),
+    owner.replace('    needs: [changes, platform-consumer-validation]\n', ''),
+    owner.replace("    if: ${{ !cancelled() && needs.changes.outputs.consumer == 'true' }}\n", ''),
+    owner.replace('!cancelled() && ', ''),
+    owner.replace(" && needs.changes.outputs.consumer == 'true'", ''),
     owner.replace('run: test "$CONSUMER_RESULT" = success', 'run: true'),
     owner.replace('run: test "$CONSUMER_RESULT" = success', 'run: test "$CONSUMER_RESULT" != failure'),
     owner.replace('run: test "$CONSUMER_RESULT" = success', 'run: test "$CONSUMER_RESULT" = success || true'),
@@ -630,11 +663,11 @@ test('stable consumer context contract rejects renamed checks and fail-open aggr
   }
 });
 
-test('stable consumer shell gate rejects failure cancellation skipped and absent results', async () => {
+test('stable consumer shell gate rejects failure cancellation skipped abandoned and absent results', async () => {
   const gate = step(job(await workflow('ci'), 'consumer-validation'), 'Require all native consumer legs to succeed');
   const command = gate.match(/        run: (.+)\n/)![1];
   await execFileAsync('bash', ['-c', command], { env: { CONSUMER_RESULT: 'success' } });
-  for (const result of ['failure', 'cancelled', 'skipped', '']) {
+  for (const result of ['failure', 'cancelled', 'skipped', 'abandoned', '']) {
     await assert.rejects(execFileAsync('bash', ['-c', command], { env: { CONSUMER_RESULT: result } }));
   }
 });

@@ -225,8 +225,9 @@ pub(crate) fn fetch_imported(
                 (digest, ImportedTree::Extracted(temp))
             }
         };
+        let content_root = crate::filesystem::tree::package_content_root(temp.path())?;
         let artifact_manifest: serde_json::Value = serde_json::from_slice(
-            &fs::read(temp.path().join("package/package.json")).map_err(|e| e.to_string())?,
+            &fs::read(content_root.join("package.json")).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         if artifact_manifest["name"].as_str() != Some(package.name.as_str())
@@ -492,8 +493,9 @@ pub(crate) fn imported_workspace_manifests(
                         continue;
                     }
                     return Err(format!(
-                        "/packages/{}: node_modules: remove the unmanaged member or ancestor node_modules tree before importing or replaying workspace selections",
-                        source.path().replace('/', "~1")
+                        "/packages/{}: unsupported member or ancestor node_modules at {}; preserve this tree at an unused backup location outside active dependency lookup paths before importing or replaying workspace selections; retain package-lock.json and see docs/npm-lockfile-import.md",
+                        source.path().replace('/', "~1"),
+                        ancestor.join("node_modules").display()
                     ).into());
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -531,7 +533,7 @@ pub(crate) fn imported_workspace_manifests(
 }
 
 /// Each managed directory contains only the registry graph reachable from its entry points.
-fn pinned_layout(
+pub(super) fn pinned_layout(
     roots: Vec<NamedDependency>,
     instances: &[PackageInstance],
     edges: &[NamedDependencyEdge],

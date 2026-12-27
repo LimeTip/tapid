@@ -179,7 +179,13 @@ pub(super) fn apply(
         let mut private = None;
         let mut bypassed = false;
         let requires_install = hooks.requires_install();
-        let commands = hooks.into_commands();
+        // Registry dependencies never run publish-time hooks, so they are neither
+        // observed nor reported as skipped.
+        let commands = hooks
+            .into_commands()
+            .into_iter()
+            .filter(|(hook, _)| matches!(hook.as_str(), "preinstall" | "install" | "postinstall"))
+            .collect::<Vec<_>>();
         let observations = commands
             .iter()
             .map(|(hook, _)| outcome.lifecycle.as_mut().unwrap().hook(observation, hook))
@@ -908,9 +914,11 @@ fn tool_search_paths(tools: &BTreeMap<String, PathBuf>) -> Result<Vec<PathBuf>, 
     Ok(paths)
 }
 fn containment_error(cause: tapid_runner::ExecutionError) -> OperationalError {
-    if cause.category() == tapid_runner::ExecutionErrorCategory::UnsupportedContainment {
+    if let Some(reason) = cause.containment_unavailable_reason() {
         error(format!(
-            "{cause}; required dependency containment is unavailable; configure a supported host or explicitly accept host access with --unsafe-no-dependency-sandbox for this invocation; this flag does not grant hook approval"
+            "{cause}; required dependency containment is unavailable (reason {}: {}); configure a supported host or explicitly accept host access with --unsafe-no-dependency-sandbox for this invocation; this flag does not grant hook approval",
+            reason.code(),
+            reason.remediation()
         ))
     } else {
         error(cause)

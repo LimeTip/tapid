@@ -2,9 +2,16 @@
 use crate::application::outcome::{
     ChangeState, OperationFailure, OperationOutcome, RetryAdvice, Warning,
 };
+mod audit;
 mod cache;
+pub(crate) use audit::{audit, audit_value};
 mod dependency;
+mod dependency_edits;
+pub(crate) use dependency_edits::dependency_edits;
 mod explain;
+mod lock_graph;
+mod messages;
+pub(crate) use lock_graph::lock_graph;
 mod outdated;
 mod preview;
 mod tools;
@@ -265,13 +272,82 @@ fn status_text(value: &mut Value, pointer: &str, truncated: &mut Vec<String>) {
     }
 }
 
-fn emit(result: Value, status: u8) -> ExitCode {
+/// Give every error entry a fixed `message` for its stable code (additive in schema 1).
+pub(super) fn add_error_messages(result: &mut Value) {
+    if let Some(errors) = result["errors"].as_array_mut() {
+        for error in errors {
+            if let Some(code) = error["code"].as_str() {
+                error["message"] = json!(messages::for_code(code));
+            }
+        }
+    }
+}
+
+fn emit(mut result: Value, status: u8) -> ExitCode {
+    add_error_messages(&mut result);
     // One newline-terminated object. A broken output channel is an I/O failure.
     let mut stdout = std::io::stdout().lock();
     if serde_json::to_writer(&mut stdout, &result).is_err() || stdout.write_all(b"\n").is_err() {
         return ExitCode::from(1);
     }
+    let status = if exit_code_classes_selected() {
+        exit_code_class(&result, status)
+    } else {
+        status
+    };
     ExitCode::from(status)
+}
+
+/// How a caller asked Tapid to report JSON exit statuses (ADR 0015).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExitCodeMode {
+    Default,
+    Classes,
+}
+
+pub(crate) const EXIT_CODES_VARIABLE: &str = "TAPID_EXIT_CODES";
+
+/// Read the opt-in from the environment. Unknown values are an error, so a typo never
+/// silently keeps the default mode.
+pub(crate) fn exit_code_mode() -> Result<ExitCodeMode, ()> {
+    match std::env::var_os(EXIT_CODES_VARIABLE) {
+        None => Ok(ExitCodeMode::Default),
+        Some(value) if value == "default" => Ok(ExitCodeMode::Default),
+        Some(value) if value == "classes" => Ok(ExitCodeMode::Classes),
+        Some(_) => Err(()),
+    }
+}
+
+fn exit_code_classes_selected() -> bool {
+    exit_code_mode() == Ok(ExitCodeMode::Classes)
+}
+
+/// Map an emitted envelope to its ADR 0015 class. Derived only from fields the envelope
+/// already carries; success and unclassified failures keep their status.
+fn exit_code_class(result: &Value, status: u8) -> u8 {
+    // Audit's statuses are already a documented security contract: 1 means findings and
+    // 3 incomplete coverage. Remapping them would let class 3 read as "correct and retry".
+    if status == 0 || result["operation"] == "audit" {
+        return status;
+    }
+    let first_error = result["errors"][0]["code"].as_str();
+    if matches!(
+        first_error,
+        Some("ARGUMENT_INVALID" | "JSON_UNSUPPORTED_COMMAND")
+    ) {
+        return 2;
+    }
+    match result["retry"].as_str() {
+        Some("after_correction") => return 3,
+        Some("after_contention") => return 4,
+        Some("recover_first") => return 5,
+        Some("do_not_repeat") => return 6,
+        _ => {}
+    }
+    if result["outcome"] == "success" {
+        return 8;
+    }
+    status
 }
 
 /// Informational data comes from the CLI definition, never from project metadata.
@@ -443,6 +519,51 @@ mod tests {
         let result = failure_result(&failure, "install");
         for secret in ["fixture-secret", "hidden", "fragment"] {
             assert!(!result.to_string().contains(secret), "{result}");
+        }
+    }
+
+    #[test]
+    fn exit_code_classes_derive_only_from_envelope_fields() {
+        let failure = |retry: Value, code: &str| json!({"outcome": "failure", "retry": retry, "errors": [{"code": code}]});
+        assert_eq!(super::exit_code_class(&json!({"outcome": "success"}), 0), 0);
+        assert_eq!(
+            super::exit_code_class(&failure(Value::Null, "ARGUMENT_INVALID"), 2),
+            2
+        );
+        assert_eq!(
+            super::exit_code_class(&failure(Value::Null, "JSON_UNSUPPORTED_COMMAND"), 1),
+            2
+        );
+        for (retry, expected) in [
+            ("after_correction", 3),
+            ("after_contention", 4),
+            ("recover_first", 5),
+            ("do_not_repeat", 6),
+        ] {
+            assert_eq!(
+                super::exit_code_class(&failure(json!(retry), "STORE_BUSY"), 1),
+                expected
+            );
+        }
+        assert_eq!(
+            super::exit_code_class(&failure(Value::Null, "RESOLUTION_FAILED"), 1),
+            1
+        );
+        let not_found = json!({"outcome": "success", "retry": null, "errors": []});
+        assert_eq!(super::exit_code_class(&not_found, 1), 8);
+    }
+
+    #[test]
+    fn exit_code_classes_leave_audit_statuses_unchanged() {
+        // Audit already documents 0 clean, 1 findings, 2 arguments and 3 incomplete coverage.
+        for (outcome, retry, status) in [
+            ("success", Value::Null, 1),
+            ("partial", Value::Null, 3),
+            ("failure", json!("after_correction"), 3),
+        ] {
+            let audit =
+                json!({"operation": "audit", "outcome": outcome, "retry": retry, "errors": []});
+            assert_eq!(super::exit_code_class(&audit, status), status);
         }
     }
 

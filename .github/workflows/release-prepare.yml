@@ -171,7 +171,7 @@ jobs:
           body: |
             Prepares independent crate versions, both lockfiles, reviewed release notes, and the release intent.
 
-            Review the version table and notes. Merging this PR starts Release Tapid from the exact merged source. Publication remains blocked until the independent release authorization.
+            Review the version table and notes. Merging this PR starts Release Tapid from the exact merged source. Publication remains blocked until the release authorization.
 
             Ordinary preparation reruns preserve this PR and any maintainer edits. To replace it, close this PR deliberately before preparing again.
       - name: Report release PR

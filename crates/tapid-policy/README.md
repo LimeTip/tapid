@@ -48,3 +48,18 @@ lifecycle approvals do not satisfy a requirement. This initial gate is not
 complete evidence-backed policy enforcement or a release support claim; tool
 policy persistence, exact exceptions and two-gate evidence validity remain
 unimplemented.
+Audit policy uses `evaluate_audit` on verified v2 reports. The default
+`AuditThreshold::Any` fails for every active advisory or reported-malware finding.
+Explicit advisory floors are low, moderate, high and critical (inclusive).
+Unrecognized or missing severity always meets the threshold, as does active
+reported malware. Withdrawn reports do not trigger a finding decision.
+
+`AuditOutcome::Incomplete` takes precedence over findings when collection is
+incomplete. The caller must establish current verified evidence and complete
+coverage; an empty iterator alone cannot establish a clean audit. Policy does not
+perform signature verification, retrieval, authorization or persistence, and does
+not discard reports below threshold from the caller's output.
+
+`AuditOutcome::exit_code()` maps below-threshold, findings and incomplete results
+to 0, 1 and 3 respectively. Invalid invocation/configuration uses CLI exit 2
+before policy evaluation.

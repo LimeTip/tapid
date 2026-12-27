@@ -2,7 +2,7 @@
 name = "tapid-signatures"
 readme = "README.md"
 description = "Signing and verification foundations for Tapid"
-version = "0.0.4"
+version = "0.0.5"
 edition.workspace = true
 license.workspace = true
 license-file.workspace = true
@@ -15,7 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 base64 = "0.23"
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 serde_jcs = "0.2"
 
 [lib]

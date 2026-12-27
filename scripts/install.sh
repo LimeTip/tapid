@@ -624,17 +624,40 @@ if [ "$LEGACY_RELEASE" -eq 1 ]; then
   printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$' || fail "invalid SHA-256 checksum for $archive"
   archive_url="$base/$archive"
 else
+  record_fallback_url=""
   record_url="${TAPID_RELEASE_RECORD_URL:-https://tapid.dev/releases/v1/latest.tsv}"
-  if [ -z "${TAPID_RELEASE_RECORD_URL-}" ] && [ "$VERSION" != latest ]; then
-    record_url="https://tapid.dev/releases/v1/v$VERSION.tsv"
+  if [ -z "${TAPID_RELEASE_RECORD_URL-}" ]; then
+    # The same signed record is a GitHub release asset. It is used only when
+    # tapid.dev cannot be reached; the signature check is identical.
+    if [ "$VERSION" = latest ]; then
+      record_fallback_url="https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv"
+    else
+      record_url="https://tapid.dev/releases/v1/v$VERSION.tsv"
+      record_fallback_url="https://github.com/LimeTip/tapid/releases/download/v$VERSION/tapid-release-v1.tsv"
+    fi
   fi
   # Validate the discovery address before downloading metadata.
   printf '%s\n' "$record_url" | LC_ALL=C awk '
     NR != 1 || $0 !~ /^https:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?(\/.*)?$/ || /[^!-~]/ || /[@?#\\]/ { bad=1 }
     END { exit bad }
   ' || fail "release record URL must be a safe HTTPS URL"
-  curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize "$MAX_RECORD_BYTES" "$record_url" -o "$tmp_dir/release.tsv" 2>/dev/null || fail "could not download release record"
-  curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize "$MAX_RECORD_BYTES" "$record_url.sig" -o "$tmp_dir/release.tsv.sig" 2>/dev/null || fail "could not download release record signature"
+  fetch_record() {
+    curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize "$MAX_RECORD_BYTES" "$1" -o "$tmp_dir/release.tsv" 2>/dev/null &&
+      curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize "$MAX_RECORD_BYTES" "$1.sig" -o "$tmp_dir/release.tsv.sig" 2>/dev/null
+  }
+  fetch_status=0
+  fetch_record "$record_url" || fetch_status=$?
+  # Oversized (63) or partial (18) responses were received, so they are
+  # rejected rather than replaced by another source.
+  case "$fetch_status" in 18|63) fail "release record or signature response was oversized or incomplete" ;; esac
+  if [ "$fetch_status" -ne 0 ]; then
+    # Only an unreachable source falls back. Received metadata is verified
+    # below and never replaced by another source after a verification failure.
+    [ -n "$record_fallback_url" ] || fail "could not download release record or signature"
+    rm -f "$tmp_dir/release.tsv" "$tmp_dir/release.tsv.sig"
+    fetch_record "$record_fallback_url" || fail "could not download release record or signature from tapid.dev or the GitHub release assets"
+    printf 'tapid.dev was unreachable; using the signed release record from the GitHub release assets (github.com/LimeTip/tapid).\n' >&2
+  fi
   [ "$(wc -c < "$tmp_dir/release.tsv" | tr -d '[:space:]')" -le "$MAX_RECORD_BYTES" ] || fail "release record exceeds the size limit"
   [ -s "$tmp_dir/release.tsv.sig" ] || fail "release record signature is empty"
   bootstrap_hash="$(bootstrap_sha256 "$target")" || fail "installer bootstrap pins are missing; use a published release installer"

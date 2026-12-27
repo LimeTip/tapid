@@ -29,6 +29,11 @@ pub(crate) fn run(args: Args) -> ExitCode {
         args.dry_run,
     ) {
         Ok(report) => {
+            if report.used_fallback {
+                println!(
+                    "Note: tapid.dev was unreachable; used the signed release record from the GitHub release assets (github.com/LimeTip/tapid). Signature and checksum verification are unchanged"
+                );
+            }
             if report.recovered {
                 println!(
                     "Warning: using the cached release; could not check the latest stable release"

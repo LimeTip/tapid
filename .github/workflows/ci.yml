@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review starts the native lanes that draft runs skip.
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Run every lane on any branch from the Actions tab or with
+  # gh workflow run ci.yml --ref <branch>.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,13 +17,107 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
 
+# A new push to a pull request cancels its superseded run. Every main commit keeps
+# its own group so release automation always finds exact-SHA main-push CI.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pull requests run only the lanes their changed files select
+  # (tools/release/ci_selection.ts). Main pushes, manual runs and pull requests
+  # labelled full-ci run every lane. CI gate is the single required result.
+  changes:
+    name: Select CI lanes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.select.outputs.full }}
+      rust: ${{ steps.select.outputs.rust }}
+      msvc: ${{ steps.select.outputs.msvc }}
+      extended: ${{ steps.select.outputs.extended }}
+      linux: ${{ steps.select.outputs.linux }}
+      macos: ${{ steps.select.outputs.macos }}
+      windows: ${{ steps.select.outputs.windows }}
+      native_os: ${{ steps.select.outputs.native_os }}
+      consumer: ${{ steps.select.outputs.consumer }}
+      consumer_os: ${{ steps.select.outputs.consumer_os }}
+      release: ${{ steps.select.outputs.release }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Install Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+      - name: Select lanes from changed files
+        id: select
+        shell: bash
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_DRAFT: ${{ github.event.pull_request.draft == true }}
+          CI_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          set -euo pipefail
+          CI_CHANGED_PATHS=''
+          # The pull request checkout is the merge commit; its first parent is the current base.
+          if [ "$CI_EVENT" = pull_request ]; then CI_CHANGED_PATHS="$(git diff --name-only HEAD^1 HEAD)"; fi
+          export CI_CHANGED_PATHS
+          node --experimental-strip-types tools/release/ci_selection.ts
+
+  workers-consumer:
+    name: Workers consumer (Ubuntu 24.04 x86_64)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.linux == 'true' }}
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TARGET_DIR: target
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Install pinned Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22.23.3
+      - name: Install pinned npm baseline tooling
+        run: npm install --prefix "$RUNNER_TEMP/workers-npm" --ignore-scripts --no-fund npm@11.12.1
+      - name: Build source-matched Tapid and discover binary through metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types scripts/dev.ts build --locked --bin tapid
+          node --experimental-strip-types scripts/dev.ts metadata --no-deps --format-version 1 --locked > "$RUNNER_TEMP/workers-metadata.json"
+          node -e 'const fs=require("node:fs"),p=require("node:path"),m=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/workers-metadata.json"));fs.appendFileSync(process.env.GITHUB_ENV,"TAPID_WORKERS_FIXTURE_BINARY="+p.join(m.target_directory,"debug","tapid")+"\n")'
+      - name: Check consumer helpers and native pin probe
+        run: node --experimental-strip-types --test tests/workers_fixture_test.ts tests/workers_native_fixture_test.ts tests/workers_consumer_test.ts tests/consumer_package_graphs_test.ts tests/news_site_fixture_test.ts
+        env:
+          TAPID_NEWS_FIXTURE_BINARY: ${{ env.TAPID_WORKERS_FIXTURE_BINARY }}
+      - name: Install, compare, reconstruct and execute both Workers paths
+        run: |
+          node --experimental-strip-types scripts/check-workers-consumer.ts \
+            --binary "$TAPID_WORKERS_FIXTURE_BINARY" \
+            --npm-cli "$RUNNER_TEMP/workers-npm/node_modules/npm/bin/npm-cli.js" \
+            --artifacts "$RUNNER_TEMP/workers-evidence"
+      - name: Retain Workers evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: workers-consumer-evidence
+          path: ${{ runner.temp }}/workers-evidence
+          retention-days: 30
+          if-no-files-found: warn
+
   news-site-consumer:
     name: News-site Tapid scripts (Ubuntu 24.04)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
     env:
       NEXT_TELEMETRY_DISABLED: '1'
@@ -105,6 +204,8 @@ jobs:
 
   rust-minimum:
     name: Rust 1.88 minimum
+    needs: [changes]
+    if: ${{ needs.changes.outputs.rust == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -120,6 +221,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }})
+    needs: [changes]
     runs-on: ${{ matrix.os }}
     env:
       TAPID_SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -128,7 +230,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Always Ubuntu; macOS and Windows when selected (all three on main).
+        os: ${{ fromJSON(needs.changes.outputs.native_os) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -139,6 +242,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Cache Rust build artifacts
+        if: runner.os != 'Windows'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: source-install-release-v1
@@ -278,6 +382,8 @@ jobs:
 
   windows-msvc-cross-check:
     name: Windows MSVC compile-only check
+    needs: [changes]
+    if: ${{ needs.changes.outputs.msvc == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -297,6 +403,8 @@ jobs:
 
   nextest:
     name: Nextest (Ubuntu)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.extended == 'true' }}
     runs-on: ubuntu-latest
     env:
       TAPID_REQUIRE_NODE_ASSERTIONS: '1'
@@ -322,6 +430,8 @@ jobs:
 
   coverage:
     name: Coverage (Ubuntu)
+    needs: [changes]
+    if: ${{ needs.changes.outputs.extended == 'true' }}
     runs-on: ubuntu-latest
     env:
       TAPID_REQUIRE_NODE_ASSERTIONS: '1'
@@ -364,6 +474,8 @@ jobs:
 
   release-platform-build:
     name: Release target (${{ matrix.target }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.release == 'true' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -406,6 +518,8 @@ jobs:
 
   platform-consumer-validation:
     name: Consumer validation (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.consumer == 'true' }}
     runs-on: ${{ matrix.os }}
     outputs:
       windows-image-version: ${{ steps.windows-cli-provenance.outputs.image-version }}
@@ -414,20 +528,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.consumer_os) }}
         # Keep all released, non-EOL majors from https://nodejs.org/en/about/previous-releases.
         node-version: ['26', '24', '22']
-        include:
-          - os: ubuntu-latest
-            shell: bash
-          - os: macos-latest
-            shell: bash
-          - os: windows-latest
-            shell: pwsh
       # Hosted Windows CI complements native Windows 11 acceptance on VM 126.
+    # Derive the shell from the OS: include entries for an OS that lane
+    # selection left out would add extra matrix legs without a Node version.
     defaults:
       run:
-        shell: ${{ matrix.shell }}
+        shell: ${{ matrix.os == 'windows-latest' && 'pwsh' || 'bash' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -435,6 +544,8 @@ jobs:
           persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Install Node.js fixture runtime
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
@@ -495,8 +606,8 @@ jobs:
 
   consumer-validation:
     name: Consumer validation (${{ matrix.os }})
-    needs: [platform-consumer-validation]
-    if: ${{ always() }}
+    needs: [changes, platform-consumer-validation]
+    if: ${{ !cancelled() && needs.changes.outputs.consumer == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -513,7 +624,8 @@ jobs:
     # Exact PR runner + immutable published binary: pre-merge regression evidence only.
     # No release readiness, installer promotion, or website evidence is produced here.
     name: PR published-binary regression (${{ matrix.os }})
-    if: github.event_name == 'pull_request'
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.consumer == 'true'
     permissions:
       contents: read
     runs-on: ${{ matrix.os }}
@@ -521,7 +633,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.consumer_os) }}
     env:
       RELEASE_TAG: v0.0.10
       RELEASE_SOURCE_SHA: 3d5f97c91f08b64a5ace26c2004081d57b88fee2
@@ -688,8 +800,8 @@ jobs:
   windows-installer-contract:
     name: Windows installer contract
     runs-on: windows-latest
-    needs: [platform-consumer-validation]
-    if: ${{ always() && !cancelled() }}
+    needs: [changes, platform-consumer-validation]
+    if: ${{ always() && !cancelled() && needs.changes.outputs.windows == 'true' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -842,8 +954,9 @@ jobs:
 
   package:
     name: Package workspace
+    if: ${{ needs.changes.outputs.extended == 'true' }}
     runs-on: ubuntu-latest
-    needs: [test, security]
+    needs: [changes, test, security]
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -857,3 +970,40 @@ jobs:
         run: cargo metadata --no-deps --format-version 1 --locked
       - name: Package all crates
         run: cargo package --workspace --locked
+
+  ci-gate:
+    # The single required CI result. A job passes the gate when it succeeded or
+    # when lane selection skipped it; any failure, cancellation or failed
+    # selection fails the gate. Ubuntu Test, security and release contracts
+    # always run, so they must succeed.
+    name: CI gate
+    needs:
+      - changes
+      - workers-consumer
+      - news-site-consumer
+      - rust-minimum
+      - test
+      - windows-msvc-cross-check
+      - nextest
+      - coverage
+      - release-platform-build
+      - platform-consumer-validation
+      - consumer-validation
+      - pr-published-binary-smoke
+      - release-contract
+      - security
+      - windows-installer-contract
+      - package
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected job to succeed
+        shell: bash
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          jq -e '[.changes, .test, .security, .["release-contract"]] | all(.result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e 'to_entries | all(.value.result == "success" or .value.result == "skipped")' <<<"$RESULTS" >/dev/null
