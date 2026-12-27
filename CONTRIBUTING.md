@@ -15,6 +15,7 @@ A good pull request:
 - Updates documentation when behavior or decisions change.
 - Avoids unrelated refactoring.
 - States known limitations and platform-specific behavior.
+- Carries no AI attribution footers or trailers in commit messages, descriptions, or comments.
 - Contains no credentials, private package data, customer information, or confidential security details.
 
 Use focused branch names such as `feat/lockfile-schema`, `fix/archive-path-validation`, or `ci/security-gates`. Prefer concise conventional commits (`test: add isolated project fixture`, `ci: add dependency audit`).
