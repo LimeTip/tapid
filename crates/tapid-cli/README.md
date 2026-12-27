@@ -35,7 +35,7 @@ tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
 tapid capabilities [--json]
 tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--advisory-db <DIR> [--max-advisory-age <DAYS>] | --advisory-online] [--json | --result-file <PATH>]
-tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--json]
+tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--provenance | --attestations-file <PATH>] [--json]
 tapid manifest validate [PATH]
 tapid lock verify
 tapid --json lock inspect <SNAPSHOT> [--package <NAME> | --instance <REF>] [--limit <N>] [--cursor <TOKEN>]
@@ -94,9 +94,18 @@ attestation references from verified bytes. `--artifact-file package.tgz`
 checks a local regular file against the reported digest without extracting it.
 A mismatch exits 1; missing expected integrity remains unknown. Files are
 bounded to 32 MiB for metadata and 512 MiB for artifacts. The command does not
-download artifacts or attestations, verify publisher identity or provenance,
-query vulnerability providers, scan for malware, or obtain human review. It
-marks those checks and missing evidence explicitly. It records when Tapid fetched
+download artifacts, query vulnerability providers, scan for malware, or obtain human review. It
+marks those checks and missing evidence explicitly. By default it does not fetch
+or verify attestations. `--provenance` fetches the attestation the registry
+reports (same origin only, at most 1 MiB) and verifies its SLSA provenance
+offline against a pinned Sigstore public-good root; `--attestations-file`
+verifies a local document, which works with `--registry-metadata`. The statement
+must name the exact package version and the registry-declared SHA-512, or the
+digest of `--artifact-file` when supplied. Success prints the source repository,
+commit, ref, signer identity, OIDC issuer, and log index. Any failure exits 1
+with a `PROVENANCE_*` diagnostic and no partial claim. A verified result shows who
+built the tarball, not that it is safe; see
+[ADR 0017](../../docs/adr/0017-npm-provenance-verification.md). It records when Tapid fetched
 live metadata, read a local snapshot, or checked local bytes. Registry-reported
 publication and metadata modification times appear when present, after RFC 3339
 validation, and remain unverified. Missing timestamps stay unavailable. These

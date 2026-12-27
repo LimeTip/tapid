@@ -1,0 +1,25 @@
+[package]
+name = "tapid-provenance"
+readme = "README.md"
+description = "Offline Sigstore verification of npm package provenance for Tapid"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+license-file.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64 = "0.23"
+der = "0.7"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256", "std"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "sha384", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+time = { version = "0.3", features = ["parsing"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+
+[lib]
+path = "src/lib.rs"

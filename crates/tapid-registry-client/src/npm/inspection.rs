@@ -39,6 +39,42 @@ impl<T: HttpTransport> NpmRegistry<T> {
     }
 }
 
+/// Upper bound for an attestation document; real bundles are a few kilobytes.
+pub const NPM_ATTESTATION_MAX_BYTES: usize = 1024 * 1024;
+
+impl<T: HttpTransport> NpmRegistry<T> {
+    /// Fetch the attestation document the registry reports for an inspected version.
+    ///
+    /// Returns `None` when the registry reported no attestation. The reported URL
+    /// must share the configured registry origin exactly, so credentials and trust
+    /// never extend to another host. The returned bytes are unverified.
+    pub fn fetch_attestations(
+        &self,
+        evidence: &NpmPackageEvidence,
+    ) -> Result<Option<Vec<u8>>, RegistryClientError> {
+        let Some(url) = &evidence.attestation_url else {
+            return Ok(None);
+        };
+        let invalid = || RegistryClientError::Metadata(MetadataError::InvalidArtifact(url.clone()));
+        let parsed = Url::parse(url).map_err(|_| invalid())?;
+        let origin = Url::parse(&self.origin.to_string()).map_err(|_| invalid())?;
+        if parsed.origin() != origin.origin() {
+            return Err(invalid());
+        }
+        let response = self
+            .transport
+            .get_with_accept(url, NPM_FULL_METADATA_ACCEPT)
+            .map_err(RegistryClientError::Transport)?;
+        let body = json_response(&response)?;
+        if body.len() > NPM_ATTESTATION_MAX_BYTES {
+            return Err(RegistryClientError::Transport(TransportError::TooLarge {
+                limit: NPM_ATTESTATION_MAX_BYTES,
+            }));
+        }
+        Ok(Some(body.to_vec()))
+    }
+}
+
 impl NpmPackageEvidence {
     /// Validate an npm full-metadata snapshot for an exact registry identity.
     pub fn from_metadata(
@@ -235,6 +271,69 @@ mod tests {
         assert!(evidence.integrity.is_some());
         assert_eq!(evidence.signature_count, Some(1));
         assert!(evidence.attestation_url.is_some());
+    }
+
+    fn evidence_with_attestation(url: &str) -> NpmPackageEvidence {
+        let mut evidence = inspect(serde_json::json!({"name":"foo", "version":"1.2.3"})).unwrap();
+        evidence.attestation_url = Some(url.into());
+        evidence
+    }
+
+    #[test]
+    fn attestation_fetch_returns_bytes_from_the_registry_origin_only() {
+        let url = "https://registry.npmjs.org/-/npm/v1/attestations/foo@1.2.3";
+        let registry = |url: &str| {
+            NpmRegistry::new(
+                super::super::tests::fake(b"{\"attestations\":[]}", url),
+                "https://registry.npmjs.org".parse().unwrap(),
+            )
+        };
+        let bytes = registry(url)
+            .fetch_attestations(&evidence_with_attestation(url))
+            .unwrap();
+        assert_eq!(bytes.as_deref(), Some(&b"{\"attestations\":[]}"[..]));
+        let none = registry(url).fetch_attestations(
+            &inspect(serde_json::json!({"name":"foo", "version":"1.2.3"})).unwrap(),
+        );
+        assert_eq!(none.unwrap(), None);
+    }
+
+    #[test]
+    fn attestation_fetch_refuses_other_origins_without_a_request() {
+        struct Never;
+        impl HttpTransport for Never {
+            fn get(&self, _: &str) -> Result<crate::HttpResponse, TransportError> {
+                panic!("off-origin attestation URL must not be requested")
+            }
+        }
+        for url in [
+            "https://evil.example/-/npm/v1/attestations/foo@1.2.3",
+            "https://registry.npmjs.org.evil.example/a",
+            "https://registry.npmjs.org:8443/a",
+        ] {
+            let registry = NpmRegistry::new(Never, "https://registry.npmjs.org".parse().unwrap());
+            assert!(
+                registry
+                    .fetch_attestations(&evidence_with_attestation(url))
+                    .is_err(),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn attestation_fetch_bounds_the_document() {
+        let url = "https://registry.npmjs.org/-/npm/v1/attestations/foo@1.2.3";
+        let big = vec![b' '; NPM_ATTESTATION_MAX_BYTES + 1];
+        let registry = NpmRegistry::new(
+            super::super::tests::fake(&big, url),
+            "https://registry.npmjs.org".parse().unwrap(),
+        );
+        assert!(
+            registry
+                .fetch_attestations(&evidence_with_attestation(url))
+                .is_err()
+        );
     }
 
     #[test]
