@@ -59,8 +59,8 @@ pub(crate) fn verify_leaf(
             .iter()
             .find(|candidate| {
                 same_name(
-                    &candidate.tbs_certificate.subject,
-                    &current.tbs_certificate.issuer,
+                    &candidate.tbs_certificate().subject(),
+                    &current.tbs_certificate().issuer(),
                 ) && signed_by(current, candidate)
             })
             .ok_or_else(|| untrusted("issuer is not in the pinned chain"))?;
@@ -68,8 +68,8 @@ pub(crate) fn verify_leaf(
             return Err(untrusted("pinned issuer not valid at log time"));
         }
         if same_name(
-            &issuer.tbs_certificate.subject,
-            &issuer.tbs_certificate.issuer,
+            &issuer.tbs_certificate().subject(),
+            &issuer.tbs_certificate().issuer(),
         ) && signed_by(issuer, issuer)
         {
             return identity(leaf);
@@ -80,7 +80,7 @@ pub(crate) fn verify_leaf(
 }
 
 fn within(certificate: &Certificate, time: i64) -> Result<bool, ProvenanceError> {
-    let validity = &certificate.tbs_certificate.validity;
+    let validity = &certificate.tbs_certificate().validity();
     let secs = |t: x509_cert::time::Time| i64::try_from(t.to_unix_duration().as_secs());
     let (start, end) = (secs(validity.not_before), secs(validity.not_after));
     match (start, end) {
@@ -95,18 +95,18 @@ fn same_name(a: &x509_cert::name::Name, b: &x509_cert::name::Name) -> bool {
 
 fn signed_by(subject: &Certificate, issuer: &Certificate) -> bool {
     use p256::ecdsa::signature::Verifier;
-    let Ok(message) = subject.tbs_certificate.to_der() else {
+    let Ok(message) = subject.tbs_certificate().to_der() else {
         return false;
     };
-    let Some(signature) = subject.signature.as_bytes() else {
+    let Some(signature) = subject.signature().as_bytes() else {
         return false;
     };
     let point = issuer
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .subject_public_key
         .raw_bytes();
-    match subject.signature_algorithm.oid.to_string().as_str() {
+    match subject.signature_algorithm().oid.to_string().as_str() {
         ECDSA_SHA256 => matches!(
             (
                 p256::ecdsa::VerifyingKey::from_sec1_bytes(point),
@@ -128,9 +128,9 @@ fn signed_by(subject: &Certificate, issuer: &Certificate) -> bool {
 fn check_leaf_constraints(leaf: &Certificate) -> Result<(), ProvenanceError> {
     let untrusted = |why: &str| ProvenanceError::UntrustedChain(why.into());
     let extensions = leaf
-        .tbs_certificate
-        .extensions
-        .as_deref()
+        .tbs_certificate()
+        .extensions()
+        .map(Vec::as_slice)
         .unwrap_or_default();
     let find = |oid: &str| extensions.iter().find(|e| e.extn_id.to_string() == oid);
     if let Some(basic) = find("2.5.29.19") {
@@ -157,9 +157,9 @@ fn check_leaf_constraints(leaf: &Certificate) -> Result<(), ProvenanceError> {
 
 fn identity(leaf: &Certificate) -> Result<SignerIdentity, ProvenanceError> {
     let extensions = leaf
-        .tbs_certificate
-        .extensions
-        .as_deref()
+        .tbs_certificate()
+        .extensions()
+        .map(Vec::as_slice)
         .unwrap_or_default();
     let raw = |oid: &str| {
         extensions

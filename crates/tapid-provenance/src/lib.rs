@@ -72,8 +72,8 @@ pub fn verify_npm_provenance(
     let time = rekor::claimed_time(entry)?;
     let signer = certificate::verify_leaf(&leaf, trust, time)?;
     let key = leaf
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .subject_public_key
         .raw_bytes();
     dsse::verify(&bundle.dsse_envelope, &payload, &signature_der, key)?;
