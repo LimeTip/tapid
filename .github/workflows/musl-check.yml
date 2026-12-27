@@ -42,10 +42,11 @@ jobs:
             --env CARGO_TERM_COLOR=always --env CARGO_TARGET_DIR=/tmp/target \
             rust:alpine sh -euxc '
               # util-linux-misc provides unshare, which the ManagedTree containment backend needs.
-              apk add --no-cache build-base git nodejs util-linux-misc
+              # GNU tar replaces busybox tar, which cannot append (-r) for the upgrade tests.
+              apk add --no-cache build-base git nodejs tar util-linux-misc
               rustc -vV | grep -E "^host: .*-linux-musl\$"
               cargo build --locked --bin tapid
               /tmp/target/debug/tapid --json capabilities | tee /tmp/capabilities.json
               grep -Eq "libc\\W+musl" /tmp/capabilities.json
-              cargo test --workspace --locked
+              cargo test --workspace --locked --no-fail-fast
             '
