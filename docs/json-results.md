@@ -21,7 +21,7 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `why` | Dependency explanation paths under `data.paths`; a confirmed empty match returns `data.not_found: true` and exit 1, while a bounded empty search is partial and exits 0 |
 | `cache`, `cache info`, `cache clean`, `clean` | Package cache inspection, preview, or cleanup result |
 | `init` | Creates `package.json` with committed change state; handled failures return a typed error |
-| `license`, `upgrade` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before execution |
+| `license`, `upgrade`, `sandbox` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before execution |
 | `run` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before launching a child |
 | Private release helpers, no command | `JSON_UNSUPPORTED_COMMAND`, exit 1 |
 | Invalid arguments | `ARGUMENT_INVALID`, exit 2 |
@@ -29,6 +29,14 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `--version` or `-V` with `--json` | Successful `version` result, exit 0 |
 
 The exact `--json` token before the first `--` selects machine-readable parsing errors, even if Clap cannot parse the command. Values after `--` never select JSON mode. Parsing errors use operation `parse`; unsupported commands retain their canonical top-level command name. A missing command uses operation `none`. Neither echoes command-line values. Human help remains available without `--json`.
+
+## Published JSON Schemas
+
+[`schemas/cli/`](../schemas/cli/) holds JSON Schema (draft 2020-12) files for the version 1 results. `index.v1.json` is the catalog: it names the envelope schema, maps each result kind to the operations that produce it and to its `data` schema, and lists the commands that have no JSON result (`unsupported_json`). Validate every result against `envelope.v1.schema.json`, then a non-null `data` against the schema the catalog gives for that result kind. Schemas describe the stable fields. Fields can be added within version 1, so consumers must ignore unknown ones, and the schemas do not forbid extra properties.
+
+`lock inspect` and `lock compare` have no data schema yet; the catalog lists them under `unschematized`. A schema file for a changed result is a breaking change when it removes a field, narrows a type, or changes an enum value; that requires a new schema version, not an edit.
+
+`cargo test -p tapid --test schema_contract` runs real commands against these schemas, so drift between the code and the schemas fails the build. Tapid does not yet serve the schemas from a URL or ship them in release assets; `$id` values are stable names, not fetch locations.
 
 ## Schema version 1
 

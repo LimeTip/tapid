@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/envelope.v1.schema.json",
+  "title": "Tapid JSON result envelope, schema version 1",
+  "description": "The one object printed on stdout by `tapid --json`. Fields may be added within version 1, so consumers must ignore unknown fields. `data` is command specific; see index.v1.json for the schema of each result kind.",
+  "type": "object",
+  "required": ["schema_version", "operation", "outcome", "project", "project_path", "changes", "truncated_fields", "warnings", "errors", "retry", "data"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "operation": {"type": "string", "minLength": 1},
+    "outcome": {"enum": ["success", "failure", "partial"]},
+    "project": {"type": ["string", "null"]},
+    "project_path": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/native_path"}]},
+    "changes": {
+      "type": "object",
+      "required": ["state", "files", "paths"],
+      "properties": {
+        "state": {"enum": ["unchanged", "rolled_back", "committed", "committed_cleanup_pending", "recovery_required"]},
+        "files": {"type": "array", "items": {"type": "string"}},
+        "paths": {"type": "array", "items": {"$ref": "#/$defs/native_path"}}
+      }
+    },
+    "truncated_fields": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "warning_details": {"type": "array", "items": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}}},
+    "warning_details_complete": {"type": "boolean"},
+    "warning_details_omitted": {"type": "integer", "minimum": 0},
+    "lifecycle": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/lifecycle"}]},
+    "errors": {"type": "array", "items": {"$ref": "#/$defs/error"}},
+    "retry": {"enum": [null, "after_correction", "after_contention", "recover_first", "do_not_repeat"]},
+    "data": {"type": ["object", "null"]}
+  },
+  "$defs": {
+    "native_path": {
+      "type": "object",
+      "required": ["encoding", "value"],
+      "properties": {"encoding": {"type": "string"}, "value": {"type": "string"}}
+    },
+    "error": {
+      "type": "object",
+      "required": ["code"],
+      "properties": {
+        "code": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
+        "message": {"type": "string"},
+        "phase": {"enum": ["operation", "recovery"]},
+        "context": {"type": ["object", "null"]}
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "required": ["coverage", "details_complete", "packages"],
+      "properties": {
+        "coverage": {"type": "string"},
+        "reason": {"type": ["string", "null"]},
+        "details_complete": {"type": "boolean"},
+        "selected_packages": {"type": ["integer", "null"], "minimum": 0},
+        "inspected_packages": {"type": "integer", "minimum": 0},
+        "omitted_packages": {"type": "integer", "minimum": 0},
+        "hooks_executed": {"type": "integer", "minimum": 0},
+        "hooks_skipped": {"type": "integer", "minimum": 0},
+        "generated_outputs_reused": {"type": "integer", "minimum": 0},
+        "packages": {"type": "array", "items": {"type": "object"}}
+      }
+    }
+  }
+}

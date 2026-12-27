@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://tapid.dev/schemas/cli/init.data.v1.schema.json","title":"`data` of `init` success","type":"object","required":["manifest"],"properties":{"manifest":{"const":"package.json"}}}

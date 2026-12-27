@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/capabilities.data.v1.schema.json",
+  "title": "`data` of `tapid --json capabilities`",
+  "type": "object",
+  "required": ["tapid", "platform", "process", "store", "network", "containment", "dependency_lifecycle_scripts"],
+  "properties": {
+    "tapid": {"type": "object", "required": ["version"], "properties": {"version": {"type": "string"}}},
+    "platform": {"type": "object", "required": ["os", "arch", "libc", "target"], "properties": {"os": {"type": "string"}, "arch": {"type": "string"}, "libc": {"enum": ["glibc", "musl", null]}, "target": {"type": "string"}}},
+    "process": {"type": "object", "required": ["effective_root", "stdin_terminal", "stdout_terminal"], "properties": {"effective_root": {"type": ["boolean", "null"]}, "stdin_terminal": {"type": "boolean"}, "stdout_terminal": {"type": "boolean"}}},
+    "store": {"type": "object", "required": ["status"], "properties": {"status": {"enum": ["resolved", "unresolved"]}, "path": {"type": ["string", "null"]}, "path_truncated": {"type": "boolean"}, "exists": {"type": ["boolean", "null"]}, "remediation": {"type": ["string", "null"]}}},
+    "network": {"type": "object", "required": ["proxy_variables", "tls_trust", "custom_ca_certificates", "tls_verification_can_be_disabled"], "properties": {"proxy_variables": {"type": "array", "items": {"type": "string"}}, "registry_http_uses_proxy_variables": {"type": "boolean"}, "tls_trust": {"enum": ["bundled_public_roots", "bundled_public_roots_plus_ca_bundle"]}, "custom_ca_certificates": {"const": "supported"}, "ca_bundle_variables": {"type": "array", "items": {"type": "string"}}, "ca_bundle_variable_in_use": {"type": ["string", "null"]}, "tls_verification_can_be_disabled": {"const": false}}},
+    "containment": {
+      "type": "object",
+      "required": ["basis", "enforcement_established", "backend", "levels", "facts"],
+      "properties": {
+        "basis": {"const": "read_only_prerequisite_probe"},
+        "enforcement_established": {"const": false},
+        "backend": {"type": "string"},
+        "levels": {"type": "array", "items": {"$ref": "#/$defs/level"}},
+        "facts": {"type": "object"}
+      }
+    },
+    "dependency_lifecycle_scripts": {"type": "object", "required": ["requires", "default", "status"], "properties": {"requires": {"const": "managed-tree"}, "default": {"const": "denied"}, "status": {"enum": ["prerequisites_present", "unavailable", "unchecked"]}, "reason": {"type": ["string", "null"]}, "remediation": {"type": ["string", "null"]}}}
+  },
+  "$defs": {
+    "level": {"type": "object", "required": ["level", "status", "reason", "remediation"], "properties": {"level": {"enum": ["restricted", "managed-tree"]}, "status": {"enum": ["prerequisites_present", "unavailable", "unchecked"]}, "reason": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"}, "remediation": {"type": ["string", "null"]}}}
+  }
+}
