@@ -429,6 +429,10 @@ struct PackageRecord {
     optional_dependencies: BTreeMap<String, String>,
     platform: PackagePlatform,
     fixture: bool,
+    /// Registry-reported publication time (Unix seconds); unverified.
+    published_at: Option<i64>,
+    /// Set when the release-age rule holds this candidate back from resolution.
+    release_age_hold: bool,
 }
 
 fn digest(data: &[u8]) -> ArtifactDigest {
@@ -844,6 +848,34 @@ fn fixture(path: &Path) -> Result<Fixture, String> {
     Ok(f)
 }
 
+/// Evaluates the release-age rule for freshly fetched registry candidates and marks
+/// held-back ones so resolution treats them as absent. Locked selections never pass
+/// through here, so an existing lock keeps its versions.
+fn apply_release_age(
+    records: &mut [PackageRecord],
+    config: &crate::registry::RegistryConfig,
+    now: i64,
+) {
+    let Some(policy) = config.release_age() else {
+        return;
+    };
+    for record in records {
+        let name = record.name.to_string();
+        let version = record.version.to_string();
+        let candidate = tapid_policy::release_age::Candidate {
+            package: &name,
+            version: &version,
+            published_at: record.published_at,
+            // Advisory evidence is not consulted yet, so no candidate takes the fast path.
+            lowest_fixed_versions: &[],
+        };
+        let verdict = policy.evaluate(&candidate, now);
+        record.release_age_hold =
+            matches!(verdict, tapid_policy::release_age::Verdict::Rejected { .. });
+        config.record_release_age(&candidate, &verdict);
+    }
+}
+
 fn remote_records(
     transport: &HttpsTransport,
     registry_config: &crate::registry::RegistryConfig,
@@ -865,6 +897,9 @@ fn remote_records(
     }
     let artifacts: Vec<RegistryArtifact> = if registry.to_string() == JSR {
         JsrRegistry::new(transport, registry.clone()).fetch(&name.to_string())
+    } else if registry_config.release_age().is_some() {
+        NpmRegistry::new(transport, registry.clone())
+            .fetch_with_publication_times(&name.to_string(), allow_missing_integrity)
     } else {
         NpmRegistry::new(transport, registry.clone())
             .fetch_with_options(&name.to_string(), allow_missing_integrity)
@@ -872,7 +907,7 @@ fn remote_records(
     .map_err(|e| {
         OperationalError::from(e).context(format!("cannot fetch metadata for {registry}:{name}"))
     })?;
-    Ok(artifacts
+    let mut records: Vec<PackageRecord> = artifacts
         .into_iter()
         .map(|a| PackageRecord {
             git_reference: None,
@@ -905,8 +940,16 @@ fn remote_records(
                 .collect(),
             platform: a.platform,
             fixture: false,
+            published_at: a.published_at,
+            release_age_hold: false,
         })
-        .collect())
+        .collect();
+    apply_release_age(
+        &mut records,
+        registry_config,
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+    );
+    Ok(records)
 }
 
 /// Converts only package versions whose dependency requirements Tapid can resolve.

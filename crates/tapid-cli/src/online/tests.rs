@@ -695,6 +695,8 @@ fn named_record(name: &str, version: &str, dependencies: &[(&str, &str)]) -> Pac
         optional_dependencies: BTreeMap::new(),
         platform: PackagePlatform::unrestricted(),
         fixture: false,
+        published_at: None,
+        release_age_hold: false,
     }
 }
 
@@ -1771,6 +1773,108 @@ fn all_excluded_long_versions_have_bounded_human_summary() {
         assert_eq!(
             candidate["truncated_fields"],
             serde_json::json!(["version"])
+        );
+    }
+}
+
+fn release_age_config(toml: &str) -> crate::registry::RegistryConfig {
+    crate::registry::RegistryConfig::from_toml(toml).unwrap()
+}
+
+fn timed(name: &str, version: &str, published_at: Option<i64>) -> PackageRecord {
+    let mut record = named_record(name, version, &[]);
+    record.published_at = published_at;
+    record
+}
+
+const NOW: i64 = 1_800_000_000;
+
+#[test]
+fn release_age_holds_young_candidates_out_of_resolution() {
+    let config = release_age_config("[policy.release-age]\nmode='enforce'\n");
+    let mut records = vec![
+        timed("pkg", "1.0.0", Some(NOW - 10 * 86_400)),
+        timed("pkg", "1.1.0", Some(NOW - 3_600)),
+        timed("pkg", "1.2.0", None),
+    ];
+    apply_release_age(&mut records, &config, NOW);
+    let reasons: Vec<_> = records
+        .iter()
+        .map(|record| normalize_record(record).err().map(|e| e.reason))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            None,
+            Some(crate::application::outcome::ExclusionReason::ReleaseAgeCooldown),
+            Some(crate::application::outcome::ExclusionReason::ReleaseAgeCooldown),
+        ]
+    );
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "pkg".parse().unwrap(),
+        "*".parse().unwrap(),
+    )];
+    let (resolution, _, exclusions) =
+        resolve_with_fetch(&roots, |_, _| Ok(records.clone())).unwrap();
+    assert_eq!(resolution.selected[0].version.to_string(), "1.0.0");
+    assert!(!exclusions.is_empty());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["held_back"], 2);
+}
+
+#[test]
+fn release_age_warn_mode_keeps_candidates_and_off_runs_nothing() {
+    let warn = release_age_config("[policy.release-age]\nmode='warn'\n");
+    let mut records = vec![timed("pkg", "1.1.0", Some(NOW))];
+    apply_release_age(&mut records, &warn, NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    let report = serde_json::to_value(warn.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["warned"][0]["version"], "1.1.0");
+
+    let off = release_age_config("[policy.release-age]\nmode='off'\n");
+    assert!(off.release_age().is_none());
+    assert!(off.release_age_report().is_none());
+}
+
+#[test]
+fn release_age_flag_layer_cannot_weaken_committed_policy_when_unattended() {
+    use tapid_policy::release_age::{Invocation, Overlay};
+    let mut config = release_age_config("[policy.release-age]\nmode='enforce'\n");
+    let weaken = Overlay {
+        bypasses: vec![("pkg".into(), "1.1.0".into(), "because".into())],
+        ..Overlay::default()
+    };
+    assert!(
+        config
+            .layer_release_age(&weaken, Invocation::Unattended)
+            .is_err()
+    );
+    assert!(
+        config
+            .layer_release_age(&weaken, Invocation::Interactive)
+            .is_ok()
+    );
+    let mut records = vec![timed("pkg", "1.1.0", Some(NOW))];
+    apply_release_age(&mut records, &config, NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["bypasses"][0]["source"], "flag");
+    assert_eq!(report["bypasses"][0]["reason"], "because");
+}
+
+#[test]
+fn release_age_configuration_rejects_unknown_fields_and_bad_values() {
+    for bad in [
+        "[policy.release-age]\nmode='enforce'\nextra=1\n",
+        "[policy.release-age]\nmode='maybe'\n",
+        "[policy.release-age]\nmode='enforce'\ncooldown-seconds=0\n",
+        "[policy.release-age]\nmode='enforce'\n[[policy.release-age.exceptions]]\npackage='a'\nversion='^1'\nreason='r'\nexpires='2030-01-01T00:00:00Z'\n",
+        "[policy.unknown]\nmode='enforce'\n",
+    ] {
+        assert!(
+            crate::registry::RegistryConfig::from_toml(bad).is_err(),
+            "{bad}"
         );
     }
 }

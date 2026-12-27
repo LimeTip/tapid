@@ -26,13 +26,13 @@ version = 1
 [[security.rules]]
 id = "malware"
 kind = "malware"
-mode = "required"
+mode = "enforce"
 sources = ["approved-provider"]
 max-age-seconds = 3600
 status = "cached"
 ```
 
-Rules require explicit mode (`required` or `advisory`), sources, positive maximum
+Rules require explicit mode (`enforce`, `warn` or `off`), sources, positive maximum
 age in seconds and status requirement (`cached` or `current`). Vulnerability
 rules use `kind = "vulnerability"` and `threshold = "low"`, `"moderate"`, `"high"`
 or `"critical"`. Content-analysis rules use `kind = "content_analysis"` plus
@@ -63,3 +63,21 @@ not discard reports below threshold from the caller's output.
 `AuditOutcome::exit_code()` maps below-threshold, findings and incomplete results
 to 0, 1 and 3 respectively. Invalid invocation/configuration uses CLI exit 2
 before policy evaluation.
+
+## Release age
+
+`release_age::ReleaseAgePolicy` is a pure rule: it decides from a candidate's
+registry-reported publication time and a caller-supplied clock, with no I/O. The
+default cooldown is 24 hours as one configurable value. An unknown publication time
+never passes `enforce`; a future time counts as zero age. A candidate inside the
+cooldown still passes through exactly three doors: an unexpired committed exception
+for that exact `package@version`, a per-invocation bypass, or the security fast path.
+The fast path takes the lowest fixed version of each advisory that affects the
+currently selected version. Only a candidate equal to one of them skips the cooldown;
+later versions in a "fixed in X and later" range wait like any other release, so a
+fresh malicious release cannot ride a fix. The CLI does not yet consult advisory data,
+so it passes no fast-path versions.
+
+`Overlay` carries flags and environment above the committed file. For an
+`Invocation::Unattended` run, an overlay that switches mode toward `warn` or `off`,
+shortens the cooldown, or adds a bypass fails with a `LayerError`.

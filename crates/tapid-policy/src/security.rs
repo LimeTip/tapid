@@ -1,4 +1,4 @@
-use crate::Decision;
+use crate::{Decision, RuleMode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -39,13 +39,6 @@ enum Severity {
     Moderate,
     High,
     Critical,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum RuleMode {
-    Advisory,
-    Required,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -105,17 +98,20 @@ impl SecurityPolicy {
     pub fn unavailable_evidence(&self) -> Result<SecurityDecision, &'static str> {
         self.validate()?;
         Ok(SecurityDecision {
-            decision: if self
-                .rules
-                .iter()
-                .any(|rule| matches!(rule.mode, RuleMode::Required))
-            {
+            decision: if self.rules.iter().any(|rule| rule.mode == RuleMode::Enforce) {
                 Decision::Deny
-            } else {
+            } else if self.rules.iter().any(|rule| rule.mode == RuleMode::Warn) {
                 Decision::Warn
+            } else {
+                Decision::Allow
             },
             reason: "POLICY_SECURITY_EVIDENCE_UNAVAILABLE",
-            rules: self.rules.iter().map(|rule| rule.id.clone()).collect(),
+            rules: self
+                .rules
+                .iter()
+                .filter(|rule| rule.mode != RuleMode::Off)
+                .map(|rule| rule.id.clone())
+                .collect(),
         })
     }
 }

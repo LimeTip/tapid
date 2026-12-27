@@ -11,10 +11,18 @@ const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 #[serde(deny_unknown_fields)]
 struct RegistryDocument {
     security: Option<tapid_policy::SecurityPolicy>,
+    policy: Option<PolicyDocument>,
     #[serde(default)]
     registries: BTreeMap<String, RegistryEntry>,
     #[serde(default, rename = "run")]
     _run: Option<toml::Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyDocument {
+    #[serde(rename = "release-age")]
+    release_age: Option<tapid_policy::release_age::ReleaseAgePolicy>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -36,9 +44,87 @@ pub(crate) struct RegistryRoute {
 pub(crate) struct RegistryConfig {
     routes: BTreeMap<String, RegistryEntry>,
     pub(crate) security: Option<tapid_policy::SecurityPolicy>,
+    release_age: Option<tapid_policy::release_age::ReleaseAgePolicy>,
+    release_age_sink: ReleaseAgeSink,
+}
+
+/// Shared between every config load in one invocation so the report covers all
+/// resolution passes, including those that reload the project configuration.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReleaseAgeSink(
+    std::sync::Arc<
+        std::sync::Mutex<(
+            Option<tapid_policy::release_age::ReleaseAgePolicy>,
+            tapid_policy::release_age::Tally,
+        )>,
+    >,
+);
+
+impl ReleaseAgeSink {
+    pub(crate) fn report(&self) -> Option<tapid_policy::release_age::ReleaseAgeReport> {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.as_ref().map(|policy| policy.report(&guard.1))
+    }
 }
 
 impl RegistryConfig {
+    /// Applies flags and environment over the committed release-age rule. A flag
+    /// cannot create a rule that the project did not commit, except by enabling
+    /// it, which is a tightening.
+    pub(crate) fn layer_release_age(
+        &mut self,
+        overlay: &tapid_policy::release_age::Overlay,
+        invocation: tapid_policy::release_age::Invocation,
+    ) -> Result<(), String> {
+        // Leave the committed rule in place when layering fails.
+        let base = self
+            .release_age
+            .clone()
+            .unwrap_or_else(tapid_policy::release_age::ReleaseAgePolicy::disabled);
+        let layered = base
+            .layered(overlay, invocation)
+            .map_err(|error| error.0.to_owned())?;
+        self.release_age = layered.runs().then_some(layered);
+        self.sync_sink();
+        Ok(())
+    }
+
+    pub(crate) fn with_release_age_sink(mut self, sink: &ReleaseAgeSink) -> Self {
+        self.release_age_sink = sink.clone();
+        self.sync_sink();
+        self
+    }
+
+    fn sync_sink(&self) {
+        self.release_age_sink
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0 = self.release_age.clone();
+    }
+
+    pub(crate) fn release_age(&self) -> Option<&tapid_policy::release_age::ReleaseAgePolicy> {
+        self.release_age.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release_age_report(&self) -> Option<tapid_policy::release_age::ReleaseAgeReport> {
+        self.release_age_sink.report()
+    }
+
+    pub(crate) fn record_release_age(
+        &self,
+        candidate: &tapid_policy::release_age::Candidate<'_>,
+        verdict: &tapid_policy::release_age::Verdict,
+    ) {
+        self.release_age_sink
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .record(candidate, verdict);
+    }
+
     pub(crate) fn load(project: &std::path::Path) -> Result<Self, String> {
         let path = project.join("tapid.toml");
         let input =
@@ -96,10 +182,18 @@ impl RegistryConfig {
             }
             routes.insert(scope, entry);
         }
-        Ok(Self {
+        let release_age = document.policy.and_then(|policy| policy.release_age);
+        if let Some(policy) = &release_age {
+            policy.validate().map_err(str::to_owned)?;
+        }
+        let config = Self {
             routes,
             security: document.security,
-        })
+            release_age: release_age.filter(|policy| policy.runs()),
+            ..Self::default()
+        };
+        config.sync_sink();
+        Ok(config)
     }
 
     fn selected_entry<'a>(&'a self, name: &PackageName) -> (Option<&'a RegistryEntry>, &'a str) {

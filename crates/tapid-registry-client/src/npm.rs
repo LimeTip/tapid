@@ -39,6 +39,25 @@ impl<T: HttpTransport> NpmRegistry<T> {
         package: &str,
         allow_missing_integrity: bool,
     ) -> Result<Vec<RegistryArtifact>, RegistryClientError> {
+        self.fetch_inner(package, allow_missing_integrity, false)
+    }
+    /// Like [`Self::fetch_with_options`], and also requests the full packument so
+    /// each artifact carries its registry-reported publication time. Abbreviated
+    /// npm metadata has no per-version times, so callers pay this extra request
+    /// only when a release-age rule needs it.
+    pub fn fetch_with_publication_times(
+        &self,
+        package: &str,
+        allow_missing_integrity: bool,
+    ) -> Result<Vec<RegistryArtifact>, RegistryClientError> {
+        self.fetch_inner(package, allow_missing_integrity, true)
+    }
+    fn fetch_inner(
+        &self,
+        package: &str,
+        allow_missing_integrity: bool,
+        publication_times: bool,
+    ) -> Result<Vec<RegistryArtifact>, RegistryClientError> {
         let name: PackageName = package.parse().map_err(|_| {
             RegistryClientError::Metadata(MetadataError::InvalidPackageName(package.into()))
         })?;
@@ -55,7 +74,8 @@ impl<T: HttpTransport> NpmRegistry<T> {
         }
         let abbreviated =
             json_object(json_response(&response)?).map_err(RegistryClientError::Metadata)?;
-        if !needs_full_libc_metadata(&abbreviated, &name)? {
+        let needs_libc = needs_full_libc_metadata(&abbreviated, &name)?;
+        if !needs_libc && !publication_times {
             return parse_npm_object(&self.origin, &name, abbreviated, allow_missing_integrity);
         }
         let full_response = self
@@ -64,7 +84,17 @@ impl<T: HttpTransport> NpmRegistry<T> {
             .map_err(RegistryClientError::Transport)?;
         let full =
             json_object(json_response(&full_response)?).map_err(RegistryClientError::Metadata)?;
-        let enriched_body = merge_full_libc_metadata(abbreviated, full, &name)?;
+        let times = publication_times
+            .then(|| full.get("time").cloned())
+            .flatten();
+        let mut enriched_body = if needs_libc {
+            merge_full_libc_metadata(abbreviated, full, &name)?
+        } else {
+            abbreviated
+        };
+        if let Some(times) = times {
+            enriched_body.insert("time".into(), times);
+        }
         parse_npm_object(&self.origin, &name, enriched_body, allow_missing_integrity)
     }
     /// Downloads one validated artifact URL through this registry's transport policy.
@@ -386,7 +416,18 @@ pub(super) fn parse_npm_object(
             (Ok(os), Ok(cpu), Ok(libc)) => PackagePlatform { os, cpu, libc },
             _ => continue,
         };
+        let published_at = root
+            .get("time")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|times| times.get(&version.to_string()))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|text| {
+                time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+                    .ok()
+            })
+            .map(time::OffsetDateTime::unix_timestamp);
         artifacts.push(RegistryArtifact {
+            published_at,
             dist_tags: tags
                 .iter()
                 .filter(|(_, target)| *target == &version)
@@ -668,6 +709,46 @@ mod tests {
             *transport.accepts.lock().unwrap(),
             [NPM_INSTALL_V1_ACCEPT, "application/json"]
         );
+    }
+
+    #[test]
+    fn publication_times_come_from_the_full_packument_only_when_requested() {
+        let integrity = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+        let version = |v: &str| {
+            serde_json::json!({"name":"foo","version":v,
+                "dist":{"tarball":format!("https://cdn.example/{v}.tgz"),"integrity":integrity}})
+        };
+        let abbreviated = serde_json::to_vec(&serde_json::json!({
+            "name":"foo","versions":{"1.0.0":version("1.0.0"),"1.1.0":version("1.1.0"),"1.2.0":version("1.2.0")}
+        })).unwrap();
+        let full = serde_json::to_vec(&serde_json::json!({
+            "name":"foo","versions":{"1.0.0":version("1.0.0")},
+            "time":{"modified":"2026-01-01T00:00:00Z","1.0.0":"2026-01-02T03:04:05.000Z","1.1.0":"not a time"}
+        })).unwrap();
+        let transport = LibcFallbackFake {
+            abbreviated,
+            full,
+            url: "https://registry.npmjs.org/foo".into(),
+            accepts: std::sync::Mutex::new(Vec::new()),
+        };
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let registry = NpmRegistry::new(&transport, origin);
+        let plain = registry.fetch("foo").unwrap();
+        assert!(plain.iter().all(|artifact| artifact.published_at.is_none()));
+        assert_eq!(*transport.accepts.lock().unwrap(), [NPM_INSTALL_V1_ACCEPT]);
+
+        let timed = registry.fetch_with_publication_times("foo", false).unwrap();
+        let at = |v: &str| {
+            timed
+                .iter()
+                .find(|a| a.identity.version.to_string() == v)
+                .unwrap()
+                .published_at
+        };
+        assert_eq!(at("1.0.0"), Some(1_767_323_045));
+        // Unparsable and missing times stay unknown rather than defaulting to old.
+        assert_eq!(at("1.1.0"), None);
+        assert_eq!(at("1.2.0"), None);
     }
 
     #[test]

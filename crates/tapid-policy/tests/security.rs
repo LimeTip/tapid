@@ -9,7 +9,7 @@ fn all_required_security_categories_deny_without_evidence() {
     ] {
         let mut rule = rule;
         for (key, value) in serde_json::json!({
-            "mode":"required", "sources":["provider"], "max-age-seconds":60, "status":"cached"
+            "mode":"enforce", "sources":["provider"], "max-age-seconds":60, "status":"cached"
         })
         .as_object()
         .unwrap()
@@ -31,7 +31,7 @@ fn malware_rule(mode: &str) -> serde_json::Value {
 
 #[test]
 fn advisory_evidence_does_not_satisfy_a_required_rule() {
-    let advisory = malware_rule("advisory");
+    let advisory = malware_rule("warn");
     let policy: SecurityPolicy =
         serde_json::from_value(serde_json::json!({"version":1,"rules":[advisory.clone()]}))
             .unwrap();
@@ -39,7 +39,7 @@ fn advisory_evidence_does_not_satisfy_a_required_rule() {
         policy.unavailable_evidence().unwrap().decision,
         Decision::Warn
     );
-    let mut required = malware_rule("required");
+    let mut required = malware_rule("enforce");
     required["id"] = "required-malware".into();
     let policy: SecurityPolicy =
         serde_json::from_value(serde_json::json!({"version":1,"rules":[advisory,required]}))
@@ -52,7 +52,7 @@ fn advisory_evidence_does_not_satisfy_a_required_rule() {
 
 #[test]
 fn invalid_requirements_cannot_be_evaluated() {
-    let base = serde_json::json!({"version":1,"rules":[malware_rule("required")]});
+    let base = serde_json::json!({"version":1,"rules":[malware_rule("enforce")]});
     let mut invalid = Vec::new();
     for (pointer, value) in [
         ("/version", serde_json::json!(2)),
@@ -73,7 +73,9 @@ fn invalid_requirements_cannot_be_evaluated() {
         }
         invalid.push(value_under_test);
     }
-    invalid.push(serde_json::json!({"version":1,"rules":[malware_rule("required"),malware_rule("required")]}));
+    invalid.push(
+        serde_json::json!({"version":1,"rules":[malware_rule("enforce"),malware_rule("enforce")]}),
+    );
     for value in invalid {
         let policy: SecurityPolicy = serde_json::from_value(value).unwrap();
         assert!(policy.unavailable_evidence().is_err());

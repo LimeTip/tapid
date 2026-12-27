@@ -31,6 +31,7 @@ pub(crate) struct ManifestEdit<'a> {
 
 #[derive(Debug)]
 pub(crate) struct InstallReport {
+    pub(crate) release_age: Option<tapid_policy::release_age::ReleaseAgeReport>,
     pub(crate) candidate_exclusions: crate::application::outcome::CandidateExclusions,
     pub(crate) package_count: usize,
     pub(crate) replayed: bool,
@@ -347,7 +348,7 @@ pub(crate) fn run_with_execution(
         ..
     } = request;
     let mut session = InstallSession::new(project_dir);
-    let config = match crate::registry::RegistryConfig::load(project_dir) {
+    let config = match load_layered_config(project_dir, &overrides) {
         Ok(config) => config,
         Err(error) => {
             return Err(session.fail(OperationalError::new(
@@ -356,7 +357,7 @@ pub(crate) fn run_with_execution(
             )));
         }
     };
-    if let Some(policy) = config.security {
+    if let Some(policy) = config.security.clone() {
         let decision = policy
             .unavailable_evidence()
             .expect("loaded policy is validated");
@@ -366,10 +367,12 @@ pub(crate) fn run_with_execution(
                 "POLICY_SECURITY_EVIDENCE_UNAVAILABLE: required authenticated security evidence is unavailable; no dependency hooks or activation were performed",
             )));
         }
-        session
-            .outcome
-            .warnings
-            .push(Warning::SecurityEvidenceUnavailable);
+        if decision.decision == tapid_policy::Decision::Warn {
+            session
+                .outcome
+                .warnings
+                .push(Warning::SecurityEvidenceUnavailable);
+        }
     }
     session.outcome.warnings.extend(overrides.warnings());
     if allow_unverified_registry_artifacts
@@ -383,8 +386,10 @@ pub(crate) fn run_with_execution(
             .warnings
             .push(Warning::UnverifiedRegistryArtifactsAllowed);
     }
+    let release_age_sink = overrides.release_age_sink.clone();
     match perform_install(&mut session, request, overrides, report_replay_progress) {
         Ok((package_count, replayed)) => Ok(InstallReport {
+            release_age: release_age_sink.report(),
             candidate_exclusions: session.candidate_exclusions,
             package_count,
             replayed,
@@ -393,6 +398,18 @@ pub(crate) fn run_with_execution(
         }),
         Err(error) => Err(session.fail(error)),
     }
+}
+
+/// Loads project configuration and applies this invocation's release-age flags.
+/// Every resolution pass loads through here so flags cannot be skipped by a reload.
+fn load_layered_config(
+    project_dir: &Path,
+    overrides: &super::dependency_scripts::ExecutionOverrides,
+) -> Result<crate::registry::RegistryConfig, String> {
+    let mut config = crate::registry::RegistryConfig::load(project_dir)?
+        .with_release_age_sink(&overrides.release_age_sink);
+    config.layer_release_age(&overrides.release_age, overrides.invocation())?;
+    Ok(config)
 }
 
 fn perform_install(
@@ -508,7 +525,7 @@ fn perform_install(
     {
         let bytes = fs::read(&lock_path)
             .map_err(|error| OperationalError::from_source(ErrorKind::Lockfile, error))?;
-        parse_install_lock(&bytes, &lock_path, ci, overrides)?;
+        parse_install_lock(&bytes, &lock_path, ci, overrides.clone())?;
     }
     #[cfg(test)]
     outcome_tests::checkpoint("before_acquire", &project_dir, "")?;
@@ -549,7 +566,7 @@ fn perform_install(
     // under the project lock, before choosing native replay or npm hydration.
     let current_lock = original_lock
         .as_deref()
-        .map(|bytes| parse_install_lock(bytes, &lock_path, ci, overrides))
+        .map(|bytes| parse_install_lock(bytes, &lock_path, ci, overrides.clone()))
         .transpose()?;
     let (previous_lock, mut imported) = match current_lock {
         Some(InstallLock::Native(lock)) => (Some(lock), None),
@@ -644,7 +661,7 @@ fn perform_install(
         matches!(mode, InstallMode::Online) || update.is_some_and(|request| request.named);
     let replay_existing = if preserve && update.is_none() {
         if let Some(lock) = &previous_lock {
-            let registry_config = crate::registry::RegistryConfig::load(&project_dir)
+            let registry_config = load_layered_config(&project_dir, &overrides)
                 .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
             super::replay::can_replay_online(
                 &project_dir,
@@ -663,7 +680,7 @@ fn perform_install(
         session.outcome.lifecycle.as_mut().unwrap().reason = Some("imported_lock");
     }
     if imported.is_some() || !offline && !frozen && !replay_existing {
-        let registry_config = crate::registry::RegistryConfig::load(&project_dir)
+        let registry_config = load_layered_config(&project_dir, &overrides)
             .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
         let online::PreparedInstall {
             candidate_exclusions,

@@ -844,3 +844,22 @@ or reconstruct historical ownership or ordering. Optional operation IDs and dura
 completion records are deferred; no historical operation query is provided. The
 [controlled workflow evaluation](testing.md#bounded-wait-and-lost-response-evaluation)
 does not measure production response-loss frequency.
+
+## Release-age policy report
+
+When `[policy.release-age]` is active, install, add and update results carry
+`data.policy.rules`, a list with one entry for the rule `release-age`:
+
+```json
+{"rule":"release-age","mode":"enforce","cooldown_seconds":86400,"evaluated":42,
+ "held_back":3,"rejected":[{"package":"left-pad","version":"1.3.1","code":"POLICY_RELEASE_AGE_COOLDOWN"}],
+ "warned":[],"fast_path":[],"bypasses":[{"package":"left-pad","version":"1.3.0",
+ "reason":"hotfix reviewed in SEC-12","source":"policy_file"}],"omitted":0}
+```
+
+`evaluated` and `held_back` count candidate versions fetched this run, not selected
+packages. `rejected`, `warned`, `fast_path` and `bypasses` list at most 100 entries
+each; `omitted` counts the rest. `source` is `policy_file` or `flag`. `code` is
+`POLICY_RELEASE_AGE_COOLDOWN`, or `POLICY_RELEASE_AGE_UNKNOWN` when the registry gave no
+publication time. A held-back candidate also appears under `candidate_exclusions` with
+reason `release_age_cooldown` when it matters to a failed or narrowed resolution.

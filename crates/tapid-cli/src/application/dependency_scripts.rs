@@ -13,16 +13,33 @@ use tapid_linker::NamedLayoutInput;
 use tapid_lockfile::{DerivedHookOutput, Lockfile};
 use tapid_runner::{DependencyLifecycleApproval, DependencyLifecyclePolicy};
 
-#[derive(Clone, Copy, Debug, Default)]
+/// Per-invocation switches that live above the committed project policy.
+///
+/// The dependency-script fields are explicit risk overrides. `release_age` carries
+/// the flag layer for the release-age rule; it is applied over `tapid.toml` and can
+/// weaken it only for an interactive invocation.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ExecutionOverrides {
     pub(crate) allow_unapproved: bool,
     pub(crate) without_containment: bool,
+    pub(crate) release_age: tapid_policy::release_age::Overlay,
+    pub(crate) unattended: Option<bool>,
+    /// Collects what the release-age rule did across every configuration load.
+    pub(crate) release_age_sink: crate::registry::ReleaseAgeSink,
 }
 impl ExecutionOverrides {
-    pub(crate) fn enabled(self) -> bool {
+    pub(crate) fn enabled(&self) -> bool {
         self.allow_unapproved || self.without_containment
     }
-    pub(crate) fn warnings(self) -> Vec<Warning> {
+    pub(crate) fn invocation(&self) -> tapid_policy::release_age::Invocation {
+        // Fail closed: when nobody said, treat the run as unattended.
+        if self.unattended == Some(false) {
+            tapid_policy::release_age::Invocation::Interactive
+        } else {
+            tapid_policy::release_age::Invocation::Unattended
+        }
+    }
+    pub(crate) fn warnings(&self) -> Vec<Warning> {
         let mut warnings = Vec::new();
         if self.allow_unapproved {
             warnings.push(Warning::UnapprovedDependencyScriptsAllowed);

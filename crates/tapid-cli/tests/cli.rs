@@ -9565,7 +9565,7 @@ version = 1
 [[security.rules]]
 id = "malware"
 kind = "malware"
-mode = "required"
+mode = "enforce"
 sources = ["approved-provider"]
 max-age-seconds = 3600
 status = "cached"
@@ -9631,7 +9631,7 @@ version = 1
 [[security.rules]]
 id = "malware"
 kind = "malware"
-mode = "required"
+mode = "enforce"
 sources = ["provider"]
 max-age-seconds = 60
 status = "current"
@@ -9710,7 +9710,7 @@ version = 1
 [[security.rules]]
 id = "malware"
 kind = "malware"
-mode = "advisory"
+mode = "warn"
 sources = ["provider"]
 max-age-seconds = 60
 status = "cached"
@@ -9728,4 +9728,66 @@ status = "cached"
             .any(|code| code == "POLICY_SECURITY_EVIDENCE_UNAVAILABLE"),
         "{json}"
     );
+}
+
+#[test]
+fn unattended_release_age_flags_cannot_weaken_committed_policy_and_change_nothing() {
+    let manifest =
+        br#"{"name":"policy-fixture","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}"#;
+    // Test processes have no terminal, so every run here is unattended.
+    for flag in [
+        &["--release-age", "off"][..],
+        &["--release-age", "warn"][..],
+        &["--min-release-age", "1m"][..],
+        &["--release-age-bypass", "left-pad@1.3.0=the agent decided"][..],
+    ] {
+        let project = tapid_test_support::TempProject::new("release-age-flags").unwrap();
+        let home = tapid_test_support::TempHome::new("release-age-flags").unwrap();
+        project.write("package.json", manifest).unwrap();
+        project
+            .write("tapid.toml", b"[policy.release-age]\nmode = \"enforce\"\n")
+            .unwrap();
+        let mut args = vec!["install", "--json", "--registry-fixture", "registry.json"];
+        args.extend_from_slice(flag);
+        let output = command_support::command_in_home(project.path(), home.path(), &args, true)
+            .arg("--store-dir")
+            .arg(home.path().join("store"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{flag:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("REGISTRY_CONFIGURATION_INVALID"),
+            "{flag:?}: {text}"
+        );
+        assert_eq!(
+            fs::read(project.path().join("package.json")).unwrap(),
+            manifest
+        );
+        for path in ["tapid.lock", "node_modules"] {
+            assert!(
+                !project.path().join(path).exists(),
+                "{flag:?}: unexpected {path}"
+            );
+        }
+        assert!(!home.path().join("store").exists());
+    }
+}
+
+#[test]
+fn malformed_release_age_flags_are_rejected_before_project_access() {
+    let project = tapid_test_support::TempProject::new("release-age-bad-flags").unwrap();
+    let home = tapid_test_support::TempHome::new("release-age-bad-flags").unwrap();
+    for flag in [
+        &["--release-age", "sometimes"][..],
+        &["--min-release-age", "soon"][..],
+        &["--release-age-bypass", "left-pad@1.3.0"][..],
+    ] {
+        let mut args = vec!["install", "--json"];
+        args.extend_from_slice(flag);
+        let output = command_support::command_in_home(project.path(), home.path(), &args, true)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{flag:?}");
+    }
 }
