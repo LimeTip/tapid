@@ -1,89 +1,53 @@
 {
   "schema": "tapid-release-intent-v1",
-  "version": "0.0.14",
-  "baseline": "v0.0.13",
-  "prepared_from": "dcc4ba572e3011e80b66a042d784aea58f016c75",
-  "notes": "docs/releases/0.0.14.md",
+  "version": "0.0.15",
+  "baseline": "v0.0.14",
+  "prepared_from": "a8350d9a98cc61c7467039a51831b21e2e2f225f",
+  "notes": "docs/releases/0.0.15.md",
   "packages": [
     {
-      "name": "tapid-core",
-      "version": "0.0.8"
-    },
-    {
-      "name": "tapid-protocol",
-      "version": "0.0.6"
-    },
-    {
-      "name": "tapid-test-support",
-      "version": "0.0.3"
-    },
-    {
-      "name": "tapid-advisories",
-      "version": "0.0.1"
-    },
-    {
-      "name": "tapid-archive",
-      "version": "0.0.6"
-    },
-    {
-      "name": "tapid-signatures",
-      "version": "0.0.5"
-    },
-    {
-      "name": "tapid-attestations",
-      "version": "0.0.5"
-    },
-    {
-      "name": "tapid-manifest",
-      "version": "0.0.10"
-    },
-    {
-      "name": "tapid-linker",
-      "version": "0.0.8"
-    },
-    {
       "name": "tapid-registry-client",
-      "version": "0.0.8"
-    },
-    {
-      "name": "tapid-resolver",
       "version": "0.0.9"
     },
     {
-      "name": "tapid-lockfile",
-      "version": "0.0.13"
+      "name": "tapid-advisories",
+      "version": "0.0.2"
     },
     {
-      "name": "tapid-policy",
-      "version": "0.0.5"
-    },
-    {
-      "name": "tapid-publish",
-      "version": "0.0.6"
-    },
-    {
-      "name": "tapid-release-client",
-      "version": "0.0.6"
-    },
-    {
-      "name": "tapid-runner",
+      "name": "tapid-archive",
       "version": "0.0.7"
     },
     {
-      "name": "tapid-security-provider",
-      "version": "0.0.1"
+      "name": "tapid-manifest",
+      "version": "0.0.11"
     },
     {
-      "name": "tapid-store",
+      "name": "tapid-linker",
+      "version": "0.0.9"
+    },
+    {
+      "name": "tapid-resolver",
+      "version": "0.0.10"
+    },
+    {
+      "name": "tapid-lockfile",
+      "version": "0.0.14"
+    },
+    {
+      "name": "tapid-runner",
       "version": "0.0.8"
     },
     {
-      "name": "tapid-transparency",
-      "version": "0.0.4"
+      "name": "tapid-security-provider",
+      "version": "0.0.2"
+    },
+    {
+      "name": "tapid-store",
+      "version": "0.0.9"
     },
     {
       "name": "tapid",
-      "version": "0.0.14"
+      "version": "0.0.15"
     }
   ]
 }
