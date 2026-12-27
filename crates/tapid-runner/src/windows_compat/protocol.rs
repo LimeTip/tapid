@@ -14,9 +14,51 @@ pub struct MetadataEntry {
     pub path: [u16; MAX_PATH_UNITS],
 }
 
+#[derive(Clone)]
+#[repr(C)]
+pub struct Setup {
+    pub version: u32,
+    pub count: u32,
+    pub stdin_eof: isize,
+    pub network_request: isize,
+    pub network_response: isize,
+    pub entries: [MetadataEntry; MAX_ANCESTORS],
+}
+
+impl Setup {
+    #[allow(dead_code)] // Constructed by the host; the contained component receives/clones it.
+    pub fn empty() -> Self {
+        // SAFETY: the wire structure consists entirely of integers and integer arrays.
+        unsafe { std::mem::zeroed() }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.version == VERSION
+            && self.stdin_eof != -1
+            && ((self.network_request == 0 && self.network_response == 0)
+                || (self.network_request != 0
+                    && self.network_request != -1
+                    && self.network_response != 0
+                    && self.network_response != -1
+                    && self.network_request != self.network_response))
+            && self.count > 0
+            && self.count as usize <= MAX_ANCESTORS
+            && self.entries[..self.count as usize].iter().all(|entry| {
+                let length = entry.length as usize;
+                entry.handle != 0
+                    && entry.allowed_reopen & !REOPEN_POLICY_MASK == 0
+                    && entry.handle != -1
+                    && (3..MAX_PATH_UNITS).contains(&length)
+                    && entry.path[length] == 0
+                    && !entry.path[..length].contains(&0)
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn rejects_malformed_capability_frames() {
         let mut setup = Setup::empty();
@@ -65,46 +107,5 @@ mod tests {
             assert_eq!(std::mem::size_of::<MetadataEntry>(), 2064);
             assert_eq!(std::mem::size_of::<Setup>(), 32 + MAX_ANCESTORS * 2064);
         }
-    }
-}
-
-#[derive(Clone)]
-#[repr(C)]
-pub struct Setup {
-    pub version: u32,
-    pub count: u32,
-    pub stdin_eof: isize,
-    pub network_request: isize,
-    pub network_response: isize,
-    pub entries: [MetadataEntry; MAX_ANCESTORS],
-}
-
-impl Setup {
-    #[allow(dead_code)] // Constructed by the host; the contained component receives/clones it.
-    pub fn empty() -> Self {
-        // SAFETY: the wire structure consists entirely of integers and integer arrays.
-        unsafe { std::mem::zeroed() }
-    }
-
-    pub fn valid(&self) -> bool {
-        self.version == VERSION
-            && self.stdin_eof != -1
-            && ((self.network_request == 0 && self.network_response == 0)
-                || (self.network_request != 0
-                    && self.network_request != -1
-                    && self.network_response != 0
-                    && self.network_response != -1
-                    && self.network_request != self.network_response))
-            && self.count > 0
-            && self.count as usize <= MAX_ANCESTORS
-            && self.entries[..self.count as usize].iter().all(|entry| {
-                let length = entry.length as usize;
-                entry.handle != 0
-                    && entry.allowed_reopen & !REOPEN_POLICY_MASK == 0
-                    && entry.handle != -1
-                    && (3..MAX_PATH_UNITS).contains(&length)
-                    && entry.path[length] == 0
-                    && !entry.path[..length].contains(&0)
-            })
     }
 }

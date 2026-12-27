@@ -338,7 +338,6 @@ fn extract_entries(
             normalized
                 .split('/')
                 .collect::<Vec<_>>()
-                .as_slice()
                 .iter()
                 .collect::<std::path::PathBuf>(),
         );
