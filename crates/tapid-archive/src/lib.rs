@@ -334,13 +334,7 @@ fn extract_entries(
                 "executable entry path contains a line break".into(),
             ));
         }
-        let target = destination.join(
-            normalized
-                .split('/')
-                .collect::<Vec<_>>()
-                .iter()
-                .collect::<std::path::PathBuf>(),
-        );
+        let target = destination.join(normalized.split('/').collect::<std::path::PathBuf>());
         if entry.header().entry_type().is_dir() {
             fs::create_dir_all(&target)?;
             continue;
