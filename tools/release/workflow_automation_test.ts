@@ -451,6 +451,9 @@ function assertWindowsHandoff(ci: string) {
   assert.match(producer, /name: Consumer validation \(\$\{\{ matrix.os \}\}, Node \$\{\{ matrix.node-version \}\}\)/);
   assert(producer.includes(`        ${consumerMatrix}\n`), 'native consumer platforms come from lane selection');
   assert(producer.includes(selectedBy('consumer')), 'native consumer legs skip only when no platform is selected');
+  // An include entry for an unselected OS would add an extra unpinned leg, so the shell is derived instead.
+  assert.doesNotMatch(producer.slice(0, producer.indexOf('    steps:')), /include:/);
+  assert(producer.includes("        shell: ${{ matrix.os == 'windows-latest' && 'pwsh' || 'bash' }}\n"));
   assert.match(producer, /node-version: \['26', '24', '22'\]/);
   assert.match(step(producer, 'Install Node.js fixture runtime'), /node-version: \$\{\{ matrix.node-version \}\}\n          check-latest: true\n/);
   assert.match(producer, /fail-fast: false/);

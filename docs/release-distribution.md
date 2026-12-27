@@ -102,9 +102,9 @@ Tapid relies on the reviewed repository, an annotated version tag, GitHub Action
 
 The checksum detects corruption, truncation, and accidental asset substitution. Because the checksum and archive come from the same GitHub release, it is not an independent authenticity proof. The detached Ed25519 sidecar separately authenticates the release record against the embedded production keyring. Immutable record sidecars do not expire; the legacy signed-manifest protocol keeps its expiry checks.
 
-The new installers accept only stable `vX.Y.Z` versions and HTTPS release endpoints. They consume the record through `tapid.dev/releases/v1/latest.tsv`, or the corresponding `vVERSION.tsv` route for an explicit new version. They validate metadata and archive size, verify SHA-256, require exactly one expected regular executable in the archive, extract into a temporary directory, and stage the destination before replacement. The pinned bootstrap enforces its embedded version as a minimum for signed installs. Before replacement, it checks the installed managed executable's version, rejects changed executable bytes at the same version, and applies the durable archive digest and version floor in `.tapid-release-state.json`. It persists the verified archive and new state before replacement, so interruption retains the floor and permits retry or cached recovery of that exact release. An existing destination without a valid ownership marker or readable version fails closed. Explicit versions through 0.0.10 retain the historical GitHub archive and `SHA256SUMS` path unless `TAPID_RELEASE_RECORD_URL` is supplied. That historical path permits fresh installs and byte-identical reinstalls only, and refuses destinations with durable release state. Use `tapid upgrade` for existing managed installations.
+The new installers accept only stable `vX.Y.Z` versions and HTTPS release endpoints. They consume the record through `tapid.dev/releases/v1/latest.tsv`, or the corresponding `vVERSION.tsv` route for an explicit new version. If `tapid.dev` is unreachable they use the same signed record from the GitHub release assets (`releases/latest/download/tapid-release-v1.tsv` or `releases/download/vVERSION/tapid-release-v1.tsv`) and report that; verification is identical, invalid received metadata is never retried elsewhere, and an explicit `TAPID_RELEASE_RECORD_URL` is never widened. Both the record and its `.sig` must stay among the release assets. They validate metadata and archive size, verify SHA-256, require exactly one expected regular executable in the archive, extract into a temporary directory, and stage the destination before replacement. The pinned bootstrap enforces its embedded version as a minimum for signed installs. Before replacement, it checks the installed managed executable's version, rejects changed executable bytes at the same version, and applies the durable archive digest and version floor in `.tapid-release-state.json`. It persists the verified archive and new state before replacement, so interruption retains the floor and permits retry or cached recovery of that exact release. An existing destination without a valid ownership marker or readable version fails closed. Explicit versions through 0.0.10 retain the historical GitHub archive and `SHA256SUMS` path unless `TAPID_RELEASE_RECORD_URL` is supplied. That historical path permits fresh installs and byte-identical reinstalls only, and refuses destinations with durable release state. Use `tapid upgrade` for existing managed installations.
 
-Released Tapid 0.0.10 first attempts signed discovery, then uses the canonical GitHub Releases API and `SHA256SUMS` when both default endpoints are unavailable. The current default upgrade path reads the same owned-domain release record as the installers, with no GitHub discovery fallback. `--release-url` or `TAPID_RELEASE_RECORD_URL` overrides the record URL; explicit `--endpoint` retains the legacy signed protocol. Invalid received metadata and mismatched downloads fail. Metadata unavailability may use last-known-good recovery but reports that the latest release could not be checked. Identical verified executable bytes leave the installation unchanged. Use `tapid upgrade --dry-run` to inspect the selected release without replacing the binary.
+Released Tapid 0.0.10 first attempts signed discovery, then uses the canonical GitHub Releases API and `SHA256SUMS` when both default endpoints are unavailable. The current default upgrade path reads the same owned-domain release record as the installers, and, only when the default address is unreachable, uses the same signed record from the GitHub release assets; it never uses the GitHub Releases API or `SHA256SUMS`. `--release-url` or `TAPID_RELEASE_RECORD_URL` overrides the record URL; explicit `--endpoint` retains the legacy signed protocol. Invalid received metadata and mismatched downloads fail. Metadata unavailability may use last-known-good recovery but reports that the latest release could not be checked. Identical verified executable bytes leave the installation unchanged. Use `tapid upgrade --dry-run` to inspect the selected release without replacing the binary.
 
 ## First release-record rollout
 
@@ -357,6 +357,40 @@ Each platform must:
 6. Repeat the upgrade and require the exact already-up-to-date output and unchanged executable bytes. Retain evidence even on failure.
 
 The scheduled daily run covers Linux; release and manual runs cover Linux, macOS, and Windows. Historical latest versions through 0.0.10 explicitly skip the new truthful-repeat assertion. The canonical documentation upgrade check remains separate. Matching source and destination releases demonstrate repeated installation, not a previous-version upgrade.
+
+Public smoke first runs a Linux public-inventory job, using the captured selected
+and latest tags and source commits. Public GitHub metadata and asset reads send
+no credentials. Both selected and latest releases must explicitly be public,
+stable, and immutable in GitHub metadata. The current protocol requires exactly `expectedAssets(tag)` from
+`tools/release/candidate.ts`, including all six archives. A source-built read-only
+verifier authenticates the production signature and checks each archive's original
+members without executing foreign binaries. The record and checksum generators
+bind the downloaded bytes, sizes, versions, and immutable URLs. Owned versioned
+and latest record/signature routes must match; immutable signatures do not expire.
+Historical installer verification remains separate and is explicitly reported.
+
+Generated installers must match templates at the corresponding source commit;
+website installers must match captured latest. Both native lanes execute default
+discovery without a version or record override, in temporary homes and install
+roots, and run the real npm quickstart and frozen replay against that executable.
+Selected and latest consumer evidence remains separate even when their tags match.
+A concurrent promotion that changes public latest after capture fails the run.
+
+The website source is maintained outside this repository. Inventory discovers
+release-documentation links under `/docs/releases/` from the public homepage and
+performs bounded reads of those same-origin routes. Missing navigation or an
+unreachable route fails; HTTP success does not substitute for native installation.
+
+Rerun **Public installer smoke** using `release_tag` for an explicit stable tag,
+or leave it empty to capture GitHub latest stable. Reruns only read releases.
+The final **Public smoke report** job runs after failures and requires inventory
+and every required native result. `public-smoke-summary` contains JSON and Markdown
+with run identity, selected/latest commits, asset sizes/digests and public URLs,
+platform outcomes, failures and skips. Missing, malformed, or mismatched artifacts
+fail aggregation. Scheduled evidence is labeled **scheduled Linux only** and does
+not establish cross-platform acceptance. Diagnostic records and existing installer,
+consumer, and upgrade artifacts are retained on failures. These checks do not
+establish complete crates.io publication or fresh hosted evidence by themselves.
 
 Read the job steps and logs. Do not infer real installation from workflow success alone.
 

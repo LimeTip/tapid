@@ -1,0 +1,16 @@
+{
+  "name": "workspace-conflicts-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "npm workspace whose members select conflicting versions of the same dependency.",
+  "license": "MIT",
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "build": "node packages/api/src/index.js && node packages/web/src/index.js",
+    "test": "node --test \"packages/*/test/*.test.js\"",
+    "start": "node packages/web/src/index.js"
+  },
+  "devDependencies": {
+    "semver": "7.6.3"
+  }
+}

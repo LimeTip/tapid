@@ -195,10 +195,18 @@ pub(super) fn can_replay_inspected(
         && online::workspace_matches_lock(workspace, lock))
 }
 
+pub(crate) type ReplayLayout = (
+    NamedLayoutInput,
+    BTreeMap<String, PathBuf>,
+    BTreeMap<String, Vec<NamedDependency>>,
+);
+
 pub(crate) struct ReplayInput {
     pub input: NamedLayoutInput,
     pub trees: BTreeMap<String, PathBuf>,
     pub snapshots: Vec<tapid_store::VerifiedTreeSnapshot>,
+    /// Registry dependencies of each workspace member, by member lock key.
+    pub member_dependencies: BTreeMap<String, Vec<NamedDependency>>,
 }
 
 pub(crate) fn replay_input_with_publication(
@@ -213,7 +221,7 @@ pub(crate) fn replay_input_with_publication(
         OperationalError::from(error).context("cannot recover stale replay snapshots")
     })?;
     let mut snapshots = Vec::new();
-    let (input, trees) = replay_input_with_tree_source(
+    let (input, trees, member_dependencies) = replay_input_with_tree_source(
         lock,
         manifest,
         registry_config,
@@ -237,6 +245,7 @@ pub(crate) fn replay_input_with_publication(
         input,
         trees,
         snapshots,
+        member_dependencies,
     })
 }
 
@@ -250,7 +259,7 @@ pub(crate) fn replay_input_with_tree_source(
         &tapid_lockfile::LockfilePackageKey,
         &tapid_lockfile::LockedPackage,
     ) -> Result<PathBuf, OperationalError>,
-) -> Result<(NamedLayoutInput, BTreeMap<String, PathBuf>), OperationalError> {
+) -> Result<ReplayLayout, OperationalError> {
     let mut instances = Vec::new();
     let mut keys = BTreeMap::new();
     let mut trees = BTreeMap::new();
@@ -334,22 +343,24 @@ pub(crate) fn replay_input_with_tree_source(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut roots = roots;
-    for workspace_package in lock.workspace_packages().values() {
+    let mut member_dependencies = BTreeMap::<String, Vec<NamedDependency>>::new();
+    for (member, workspace_package) in lock.workspace_packages() {
         for (name, target) in workspace_package.dependencies() {
             let target_key = target
                 .parse::<tapid_lockfile::LockfilePackageKey>()
                 .map_err(|error| error.to_string())?;
             if target_key.source.package_source().is_some() {
-                roots.push(NamedDependency {
-                    name: name
-                        .parse()
-                        .map_err(|error: tapid_core::DomainError| error.to_string())?,
-                    child: keys
-                        .get(target)
-                        .cloned()
-                        .ok_or_else(|| format!("missing workspace dependency target {target}"))?,
-                });
+                member_dependencies
+                    .entry(member.clone())
+                    .or_default()
+                    .push(NamedDependency {
+                        name: name
+                            .parse()
+                            .map_err(|error: tapid_core::DomainError| error.to_string())?,
+                        child: keys.get(target).cloned().ok_or_else(|| {
+                            format!("missing workspace dependency target {target}")
+                        })?,
+                    });
             }
         }
     }
@@ -378,6 +389,7 @@ pub(crate) fn replay_input_with_tree_source(
             dependency_edges: edges,
         },
         trees,
+        member_dependencies,
     ))
 }
 

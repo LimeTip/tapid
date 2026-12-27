@@ -51,12 +51,13 @@ pub(crate) fn hydrate_locked(
     config: &crate::registry::RegistryConfig,
     fixture_path: Option<&Path>,
     project: &Path,
+    frozen: bool,
 ) -> Result<Option<StoreTransaction>, OperationalError> {
     let mut transports = BTreeMap::new();
     let allowed_origins = config.configured_origins();
     // Load fixtures only if an archive is actually missing.
     let mut fixture_packages = None;
-    hydrate_with_fetch(lock, store, |key, url| {
+    hydrate_with_fetch(lock, store, frozen, |key, url| {
         if let Some(source) = key.source.copied() {
             return copied::fetch_pinned(project, source, fixture_path);
         }
@@ -109,8 +110,12 @@ pub(crate) fn hydrate_locked(
 fn hydrate_with_fetch(
     lock: &Lockfile,
     store: &Store,
+    frozen: bool,
     mut fetch: impl FnMut(&LockfilePackageKey, &str) -> Result<Vec<u8>, OperationalError>,
 ) -> Result<Option<StoreTransaction>, OperationalError> {
+    if frozen && preflight_jsr_replay(lock, store)? {
+        return Ok(None);
+    }
     let mut transaction = store.transaction();
     let mut staged = BTreeSet::new();
     for (key, package) in lock.packages_typed()? {
@@ -213,6 +218,34 @@ fn hydrate_with_fetch(
     Ok((!staged.is_empty()).then_some(transaction))
 }
 
+// A mixed JSR graph replays as one local unit. Check all trees before a caller
+// can fetch an npm dependency or publish any hydrated content.
+fn preflight_jsr_replay(lock: &Lockfile, store: &Store) -> Result<bool, OperationalError> {
+    let packages = lock.packages_typed()?;
+    if !packages.iter().any(|(key, _)| {
+        key.source
+            .registry()
+            .is_some_and(|origin| origin.as_str() == JSR)
+    }) {
+        return Ok(false);
+    }
+    for (key, package) in packages {
+        let digest: ArtifactDigest =
+            package
+                .tree_digest()
+                .parse()
+                .map_err(|error: tapid_core::DomainError| {
+                    OperationalError::from_source(ErrorKind::Lockfile, error)
+                })?;
+        store.verified_tree_path(&digest).map_err(|error| {
+            OperationalError::from(error)
+                .context("JSR locked replay requires every selected tree locally verified")
+                .for_package((&key).into())
+        })?;
+    }
+    Ok(true)
+}
+
 pub(super) fn locked_records(
     lock: &Lockfile,
     fixture_records: &BTreeMap<PackageRecordKey, PackageRecord>,
@@ -237,7 +270,12 @@ pub(super) fn locked_records(
                 .iter()
                 .map(|(name, target)| {
                     let target: LockfilePackageKey = target.parse()?;
-                    let requirement = if name == target.name.as_str() {
+                    let requirement = if name == target.name.as_str()
+                        || registry.as_str() == JSR
+                            && target.source.registry().is_some_and(|origin| origin.as_str() == JSR)
+                            && tapid_registry_client::jsr_dependency_name(name)?
+                                .as_ref() == Some(&target.name)
+                    {
                         target.version.to_string()
                     } else {
                         format!("npm:{}@{}", target.name, target.version)
@@ -296,6 +334,120 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jsr_mixed_graph_replay_rejects_missing_trees_without_fetching() {
+        let project = tapid_test_support::TempProject::new("jsr-local-replay").unwrap();
+        let store = Store::new(project.path().join("store"));
+        let digest = format!("sha256-{}", "0".repeat(64));
+        let mut lock = Lockfile::new(&digest).unwrap();
+        for (registry, name, url) in [
+            (NPM, "aaa", "https://registry.npmjs.org/aaa/-/aaa-1.0.0.tgz"),
+            (
+                JSR,
+                "@std/path",
+                "https://npm.jsr.io/~/11/@jsr/std__path/1.0.0.tgz",
+            ),
+        ] {
+            let mut package = LockedPackage::new_with_provenance(
+                registry,
+                name,
+                "1.0.0",
+                &integrity(b"archive").to_string(),
+                &digest,
+                RegistryIntegrityProvenance::RegistryDeclared,
+            )
+            .unwrap();
+            package.set_artifact_url(url).unwrap();
+            lock.insert_package(package).unwrap();
+        }
+        lock.set_roots(lock.packages().keys().cloned().collect::<Vec<_>>())
+            .unwrap();
+        let before = lock.to_json().unwrap();
+        let mut fetches = 0;
+        let result = hydrate_with_fetch(&lock, &store, true, |_, _| {
+            fetches += 1;
+            Err(OperationalError::new(
+                ErrorKind::RegistryTransport,
+                "network forbidden",
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            fetches, 0,
+            "mixed JSR replay must preflight before fetching npm"
+        );
+        assert_eq!(lock.to_json().unwrap(), before);
+        // Ordinary online replay retains pinned hydration rather than adopting
+        // the frozen-only local-content restriction.
+        assert!(
+            hydrate_with_fetch(&lock, &store, false, |_, _| {
+                fetches += 1;
+                Err(OperationalError::new(
+                    ErrorKind::RegistryTransport,
+                    "unavailable artifact",
+                ))
+            })
+            .is_err()
+        );
+        assert_eq!(fetches, 1);
+    }
+
+    #[test]
+    fn jsr_warm_replay_and_corrupt_npm_transitive_never_fetch() {
+        let project = tapid_test_support::TempProject::new("jsr-warm-replay").unwrap();
+        let store = Store::new(project.path().join("store"));
+        let mut lock = Lockfile::new(&format!("sha256-{}", "0".repeat(64))).unwrap();
+        let mut npm_tree = None;
+        for (registry, name, directory) in [(NPM, "aaa", "npm"), (JSR, "@std/path", "jsr")] {
+            project
+                .write(format!("{directory}/index.js"), directory.as_bytes())
+                .unwrap();
+            let source = project.path().join(directory);
+            let digest: ArtifactDigest = canonical_tree_digest(&source).unwrap().parse().unwrap();
+            let tree = store.activate_verified_tree(&digest, &source).unwrap();
+            if registry == NPM {
+                npm_tree = Some(tree);
+            }
+            let mut package = LockedPackage::new_with_provenance(
+                registry,
+                name,
+                "1.0.0",
+                &integrity(b"archive").to_string(),
+                digest.as_str(),
+                RegistryIntegrityProvenance::RegistryDeclared,
+            )
+            .unwrap();
+            if registry == JSR {
+                package
+                    .add_dependency("aaa", lock.packages().keys().next().unwrap())
+                    .unwrap();
+            }
+            let root = package.key();
+            lock.insert_package(package).unwrap();
+            if registry == JSR {
+                lock.set_roots([root]).unwrap();
+            }
+        }
+        let before = lock.to_json().unwrap();
+        let mut fetches = 0;
+        let mut fetch = |_: &LockfilePackageKey, _: &str| {
+            fetches += 1;
+            Err(OperationalError::new(
+                ErrorKind::RegistryTransport,
+                "network forbidden",
+            ))
+        };
+        assert!(
+            hydrate_with_fetch(&lock, &store, true, &mut fetch)
+                .unwrap()
+                .is_none()
+        );
+        fs::write(npm_tree.unwrap().join("index.js"), b"tampered").unwrap();
+        assert!(hydrate_with_fetch(&lock, &store, true, &mut fetch).is_err());
+        assert_eq!(fetches, 0);
+        assert_eq!(lock.to_json().unwrap(), before);
+    }
+
+    #[test]
     fn hydration_fetches_a_shared_tree_once_across_locked_contexts() {
         let project = tapid_test_support::TempProject::new("hydrate-shared-contexts").unwrap();
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
@@ -341,7 +493,7 @@ mod tests {
             lock.insert_package(package).unwrap();
         }
         let mut fetches = 0;
-        let transaction = hydrate_with_fetch(&lock, &store, |_, _| {
+        let transaction = hydrate_with_fetch(&lock, &store, true, |_, _| {
             fetches += 1;
             if fetches > 1 {
                 return Err(OperationalError::new(
@@ -441,8 +593,11 @@ pub(crate) struct PreparedLockedInstall {
     pub layout: PreparedLayout,
     pub transaction: StoreTransaction,
     pub snapshots: Vec<tapid_store::VerifiedTreeSnapshot>,
+    /// Registry dependencies of each workspace member, by member lock key.
+    pub member_dependencies: BTreeMap<String, Vec<NamedDependency>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_locked_install(
     lock: &Lockfile,
     manifest: &PackageManifest,
@@ -450,8 +605,11 @@ pub(crate) fn prepare_locked_install(
     registry_config: &crate::registry::RegistryConfig,
     registry_fixture: Option<&Path>,
     project: &Path,
+    frozen: bool,
     report_progress: impl FnMut(usize, usize),
 ) -> LockedInstallOutput {
+    // Only frozen replay is local-only; ordinary online installs reacquire pinned archives.
+    let local_only = frozen && preflight_jsr_replay(lock, store)?;
     store.cleanup_stale_replay_snapshots().map_err(|error| {
         OperationalError::from(error).context("cannot recover stale replay snapshots")
     })?;
@@ -460,142 +618,148 @@ pub(crate) fn prepare_locked_install(
     let mut fixtures = None;
     let mut transports = BTreeMap::new();
     let allowed_origins = registry_config.configured_origins();
-    let (input, trees) = crate::application::replay::replay_input_with_tree_source(
-        lock,
-        manifest,
-        registry_config,
-        report_progress,
-        |key, package| {
-            let tree_digest: ArtifactDigest =
-                package
-                    .tree_digest()
-                    .parse()
-                    .map_err(|error: tapid_core::DomainError| {
-                        OperationalError::from_source(ErrorKind::Lockfile, error)
-                    })?;
-            match store.verified_tree_snapshot(&tree_digest) {
-                Ok(snapshot) => {
-                    let path = snapshot.path().to_owned();
-                    snapshots.push(snapshot);
-                    return Ok(path);
-                }
-                Err(tapid_store::IngestError::TreeMissing(_)) => {}
-                Err(error) => return Err(OperationalError::from(error)),
-            }
-            let registry = key.source.registry();
-            let copied_bytes = key
-                .source
-                .copied()
-                .map(|source| copied::fetch_pinned(project, source, registry_fixture))
-                .transpose()?;
-            let bytes = if let Some(bytes) = copied_bytes {
-                bytes
-            } else {
-                let registry = registry.ok_or_else(|| {
-                    OperationalError::new(
-                        ErrorKind::Lockfile,
-                        "registry package has no registry origin",
-                    )
-                })?;
-                // Identity checks do not retrieve credentials or perform network work.
-                if registry.as_str() != JSR
-                    && registry_config
-                        .origin_for_name(&key.name)
-                        .map_err(|error| {
-                            OperationalError::new(ErrorKind::RegistryConfiguration, error)
-                        })?
-                        != *registry
-                {
-                    return Err(OperationalError::new(
-                        ErrorKind::RegistryConfiguration,
-                        "locked registry identity differs from configured route",
-                    ));
-                }
-                if let Some(path) = registry_fixture {
-                    if fixtures.is_none() {
-                        fixtures = Some(fixture(path).map_err(|error| {
-                            OperationalError::new(ErrorKind::RegistryMetadata, error)
-                        })?);
-                    }
-                    let record = fixtures
-                        .as_ref()
-                        .expect("fixture loaded")
-                        .packages
-                        .iter()
-                        .find(|record| matches_locked_identity(record, key))
-                        .ok_or_else(|| {
-                            OperationalError::new(
-                                ErrorKind::RegistryMetadata,
-                                "fixture lacks exact locked artifact",
-                            )
+    let (input, trees, member_dependencies) =
+        crate::application::replay::replay_input_with_tree_source(
+            lock,
+            manifest,
+            registry_config,
+            report_progress,
+            |key, package| {
+                let tree_digest: ArtifactDigest =
+                    package
+                        .tree_digest()
+                        .parse()
+                        .map_err(|error: tapid_core::DomainError| {
+                            OperationalError::from_source(ErrorKind::Lockfile, error)
                         })?;
-                    if let Some(encoded) = record.artifact.strip_prefix("base64:") {
-                        STANDARD.decode(encoded).map_err(|error| {
-                            OperationalError::from_source(ErrorKind::RegistryMetadata, error)
-                        })?
-                    } else {
-                        fs::read(&record.artifact).map_err(|error| {
-                            OperationalError::from_source(ErrorKind::RegistryTransport, error)
-                        })?
+                match store.verified_tree_snapshot(&tree_digest) {
+                    Ok(snapshot) => {
+                        let path = snapshot.path().to_owned();
+                        snapshots.push(snapshot);
+                        return Ok(path);
                     }
+                    Err(error @ tapid_store::IngestError::TreeMissing(_)) if local_only => {
+                        return Err(OperationalError::from(error).context(
+                            "JSR locked replay requires every selected tree locally verified",
+                        ));
+                    }
+                    Err(tapid_store::IngestError::TreeMissing(_)) => {}
+                    Err(error) => return Err(OperationalError::from(error)),
+                }
+                let registry = key.source.registry();
+                let copied_bytes = key
+                    .source
+                    .copied()
+                    .map(|source| copied::fetch_pinned(project, source, registry_fixture))
+                    .transpose()?;
+                let bytes = if let Some(bytes) = copied_bytes {
+                    bytes
                 } else {
-                    let url = package.artifact_url().ok_or_else(|| OperationalError::new(ErrorKind::Lockfile, "locked artifact URL is missing; regenerate tapid.lock with tapid update before using an empty store"))?;
-                    let transport = artifact_transport_for_package(
-                        &mut transports,
-                        registry_config,
-                        registry,
-                        &key.name,
-                        &allowed_origins,
-                    )?;
-                    let response = NpmRegistry::new(transport, registry.clone())
-                        .download_artifact(url)
-                        .map_err(|error| {
-                            OperationalError::from_source(ErrorKind::RegistryTransport, error)
-                        })?;
-                    response.body
+                    let registry = registry.ok_or_else(|| {
+                        OperationalError::new(
+                            ErrorKind::Lockfile,
+                            "registry package has no registry origin",
+                        )
+                    })?;
+                    // Identity checks do not retrieve credentials or perform network work.
+                    if registry.as_str() != JSR
+                        && registry_config
+                            .origin_for_name(&key.name)
+                            .map_err(|error| {
+                                OperationalError::new(ErrorKind::RegistryConfiguration, error)
+                            })?
+                            != *registry
+                    {
+                        return Err(OperationalError::new(
+                            ErrorKind::RegistryConfiguration,
+                            "locked registry identity differs from configured route",
+                        ));
+                    }
+                    if let Some(path) = registry_fixture {
+                        if fixtures.is_none() {
+                            fixtures = Some(fixture(path).map_err(|error| {
+                                OperationalError::new(ErrorKind::RegistryMetadata, error)
+                            })?);
+                        }
+                        let record = fixtures
+                            .as_ref()
+                            .expect("fixture loaded")
+                            .packages
+                            .iter()
+                            .find(|record| matches_locked_identity(record, key))
+                            .ok_or_else(|| {
+                                OperationalError::new(
+                                    ErrorKind::RegistryMetadata,
+                                    "fixture lacks exact locked artifact",
+                                )
+                            })?;
+                        if let Some(encoded) = record.artifact.strip_prefix("base64:") {
+                            STANDARD.decode(encoded).map_err(|error| {
+                                OperationalError::from_source(ErrorKind::RegistryMetadata, error)
+                            })?
+                        } else {
+                            fs::read(&record.artifact).map_err(|error| {
+                                OperationalError::from_source(ErrorKind::RegistryTransport, error)
+                            })?
+                        }
+                    } else {
+                        let url = package.artifact_url().ok_or_else(|| OperationalError::new(ErrorKind::Lockfile, "locked artifact URL is missing; regenerate tapid.lock with tapid update before using an empty store"))?;
+                        let transport = artifact_transport_for_package(
+                            &mut transports,
+                            registry_config,
+                            registry,
+                            &key.name,
+                            &allowed_origins,
+                        )?;
+                        let response = NpmRegistry::new(transport, registry.clone())
+                            .download_artifact(url)
+                            .map_err(|error| {
+                                OperationalError::from_source(ErrorKind::RegistryTransport, error)
+                            })?;
+                        response.body
+                    }
+                };
+                let expected: PackageIntegrity = package.artifact_integrity().parse().map_err(
+                    |error: tapid_core::DomainError| {
+                        OperationalError::from_source(ErrorKind::Lockfile, error)
+                    },
+                )?;
+                if !integrity_matches(&expected, &integrity(&bytes)) {
+                    return Err(OperationalError::new(
+                        ErrorKind::Integrity,
+                        "locked artifact integrity mismatch",
+                    )
+                    .with_diagnostic(DiagnosticContext::comparison(
+                        "artifact_integrity",
+                        Some("sha512"),
+                        &expected,
+                        integrity(&bytes),
+                    ))
+                    .for_package(key.into()));
                 }
-            };
-            let expected: PackageIntegrity = package.artifact_integrity().parse().map_err(
-                |error: tapid_core::DomainError| {
-                    OperationalError::from_source(ErrorKind::Lockfile, error)
-                },
-            )?;
-            if !integrity_matches(&expected, &integrity(&bytes)) {
-                return Err(OperationalError::new(
-                    ErrorKind::Integrity,
-                    "locked artifact integrity mismatch",
-                )
-                .with_diagnostic(DiagnosticContext::comparison(
-                    "artifact_integrity",
-                    Some("sha512"),
-                    &expected,
-                    integrity(&bytes),
-                ))
-                .for_package(key.into()));
-            }
-            let temp_id = NEXT_TEMP_TREE_ID.fetch_add(1, Ordering::Relaxed);
-            let temporary = TemporaryTree(
-                store
-                    .root()
-                    .join(format!(".ci-tree-{}-{temp_id}", std::process::id())),
-            );
-            extract_to(
-                &bytes,
-                copied::archive_format(
-                    &key.source
-                        .package_source()
-                        .ok_or("expected artifact source")?,
+                let temp_id = NEXT_TEMP_TREE_ID.fetch_add(1, Ordering::Relaxed);
+                let temporary = TemporaryTree(
+                    store
+                        .root()
+                        .join(format!(".ci-tree-{}-{temp_id}", std::process::id())),
+                );
+                extract_to(
                     &bytes,
-                ),
-                &temporary.0,
-                ArchiveLimits::default(),
-            )
-            .map_err(|error| OperationalError::from_source(ErrorKind::Archive, error))?;
-            transaction
-                .stage_verified_tree(&tree_digest, &temporary.0)
-                .map_err(OperationalError::from)
-        },
-    )?;
+                    copied::archive_format(
+                        &key.source
+                            .package_source()
+                            .ok_or("expected artifact source")?,
+                        &bytes,
+                    ),
+                    &temporary.0,
+                    ArchiveLimits::default(),
+                )
+                .map_err(|error| OperationalError::from_source(ErrorKind::Archive, error))?;
+                transaction
+                    .stage_verified_tree(&tree_digest, &temporary.0)
+                    .map_err(OperationalError::from)
+            },
+        )?;
     Ok(PreparedLockedInstall {
         layout: PreparedLayout {
             input,
@@ -604,12 +768,66 @@ pub(crate) fn prepare_locked_install(
         },
         transaction,
         snapshots,
+        member_dependencies,
     })
 }
 
 #[cfg(test)]
 mod ci_tests {
     use super::*;
+
+    #[test]
+    fn only_frozen_prepared_replay_requires_local_jsr_trees() {
+        let project = tapid_test_support::TempProject::new("jsr-online-prepare").unwrap();
+        let manifest = PackageManifest::parse(
+            r#"{"name":"app","version":"1.0.0","dependencies":{"jsr:@std/path":"1.0.0"}}"#,
+        )
+        .unwrap();
+        let store = Store::new(project.path().join("store"));
+        let digest = format!("sha256-{}", "0".repeat(64));
+        let mut lock = Lockfile::new(&digest).unwrap();
+        let mut package = LockedPackage::new_with_provenance(
+            JSR,
+            "@std/path",
+            "1.0.0",
+            &integrity(b"archive").to_string(),
+            &digest,
+            RegistryIntegrityProvenance::RegistryDeclared,
+        )
+        .unwrap();
+        package
+            .set_artifact_url("https://npm.jsr.io/~/11/@jsr/std__path/1.0.0.tgz")
+            .unwrap();
+        let key = package.key();
+        lock.insert_package(package).unwrap();
+        lock.set_roots([key]).unwrap();
+        // A missing fixture makes reacquisition fail without network access.
+        let fixture = project.path().join("missing-fixture.json");
+        let prepare = |frozen| {
+            prepare_locked_install(
+                &lock,
+                &manifest,
+                &store,
+                &crate::registry::RegistryConfig::default(),
+                Some(&fixture),
+                project.path(),
+                frozen,
+                |_, _| {},
+            )
+            .err()
+            .expect("missing tree cannot be prepared")
+            .to_string()
+        };
+        assert!(prepare(true).contains("JSR locked replay requires every selected tree"));
+        // Online replay skips the local-only preflight and reaches pinned acquisition,
+        // which fails here only because the fixture is absent.
+        let online = prepare(false);
+        assert!(
+            !online.contains("JSR locked replay requires every selected tree")
+                && online.contains("tree unavailable"),
+            "ordinary online replay must reacquire pinned archives: {online}"
+        );
+    }
 
     #[test]
     fn cached_locked_trees_retain_snapshots_without_transaction_copies() {
@@ -648,6 +866,7 @@ mod ci_tests {
                 layout: PreparedLayout { input, trees, .. },
                 transaction,
                 snapshots,
+                ..
             } = prepare_locked_install(
                 &lock,
                 &manifest,
@@ -655,6 +874,7 @@ mod ci_tests {
                 &crate::registry::RegistryConfig::default(),
                 None,
                 store.root(),
+                false,
                 |_, _| {},
             )
             .unwrap();
@@ -713,6 +933,7 @@ mod ci_tests {
                     &crate::registry::RegistryConfig::default(),
                     None,
                     store.root(),
+                    false,
                     |_, _| {}
                 )
                 .is_err()

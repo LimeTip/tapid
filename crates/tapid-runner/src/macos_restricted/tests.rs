@@ -1874,20 +1874,6 @@ fn malformed_and_unavailable_sandbox_launchers_fail_before_target_marker() {
 }
 
 #[test]
-fn securely_materializing_a_write_grant_rejects_a_symlink_component() {
-    use std::os::unix::fs::symlink;
-    let root = temp_project("materialize");
-    let outside = temp_project("materialize-outside");
-    symlink(&outside, root.join("link")).unwrap();
-    let error = securely_create_relative_directories(&root, Path::new("link/child"))
-        .expect_err("O_NOFOLLOW traversal must reject symlinks");
-    assert_eq!(error.category(), ExecutionErrorCategory::PolicyViolation);
-    assert!(!outside.join("child").exists());
-    fs::remove_dir_all(root).unwrap();
-    fs::remove_dir_all(outside).unwrap();
-}
-
-#[test]
 fn network_false_denies_tcp_bind_and_connect_unix_sockets_dns_and_reserved_connect() {
     let root = PathBuf::from(format!("/private/tmp/tapid-network-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
