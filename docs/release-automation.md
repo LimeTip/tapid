@@ -124,6 +124,12 @@ After approval, the workflow signs and creates the draft, downloads and verifies
 
 The signed draft adds the detached signature to those ten unsigned files, producing eleven assets. The final report links the release and verification evidence and lists confirmed package versions. Treat a queued approval, skipped job, failed public smoke, or partial registry publication as incomplete. A green build alone is not a completed release.
 
+## Release from chat
+
+A maintainer who is away from a computer can have an assistant session run the same flow ([ADR 0012](adr/0012-maintainer-self-approved-releases.md)). The maintainer asks for a release of a named version. The assistant runs "Prepare release", waits for required checks, merges the release PR, and reads the candidate summary. It submits the single `stable-release` approval only after the maintainer's message names that version and the summary matches the reviewed PR. It then follows the run to the final evidence ledger and reports the result. The maintainer's message is not reusable; each candidate and each recovery run needs its own.
+
+For one approval to be enough, `crates-io-release` must have no required reviewer (setup step 4). Otherwise the run stops a second time before crates publication.
+
 ## Recover a failed run
 
 Start with the failed run's summary and preserve its evidence. Retry only after understanding the failing prerequisite. Use the coordinator's manual dispatch from `main` with its optional `release_tag` when a particular existing release must be recovered. The workflow resolves its commit and release ID itself. Each new recovery run enters the `stable-release` approval again, including a crates-only remainder; there is no unapproved registry-publication shortcut. A retry must select the same reviewed candidate and pass its identity checks; a workflow fix on newer `main` must still build and publish the original immutable source when recovering that release.
