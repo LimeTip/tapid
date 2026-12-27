@@ -1398,3 +1398,295 @@ fn refreshed_alias_roots_keep_same_package_transitive_preferences() {
         );
     }
 }
+
+fn npm_id(name: &str, version: &str) -> RegistryPackageId {
+    RegistryPackageId::new(
+        "https://registry.npmjs.org".parse().unwrap(),
+        name.parse().unwrap(),
+        version.parse().unwrap(),
+    )
+}
+
+fn with_peers(mut value: PackageVersionMetadata, peers: &[(&str, &str)]) -> PackageVersionMetadata {
+    value.peer_dependencies = peers
+        .iter()
+        .map(|(name, range)| (name.parse().unwrap(), req(range)))
+        .collect();
+    value
+}
+
+fn resolve_npm(
+    roots: &[(&str, &str)],
+    packages: Vec<PackageVersionMetadata>,
+) -> Result<Resolution, ResolveError> {
+    let roots: Vec<_> = roots
+        .iter()
+        .map(|(name, range)| dep("https://registry.npmjs.org", name, range))
+        .collect();
+    resolve_graph(
+        &roots,
+        &[registry("https://registry.npmjs.org", packages)],
+        Default::default(),
+    )
+}
+
+fn has_edge(result: &Resolution, parent: &RegistryPackageId, child: &RegistryPackageId) -> bool {
+    result
+        .dependencies
+        .iter()
+        .any(|edge| &edge.parent == parent && &edge.child == child)
+}
+
+#[test]
+fn peers_bind_to_the_sibling_provider_the_parent_depends_on() {
+    // framework depends on both react and plugin; plugin peers on react.
+    let result = resolve_npm(
+        &[("framework", "1.0.0")],
+        vec![
+            package(
+                "framework",
+                "1.0.0",
+                &[("react", "^18"), ("plugin", "1.0.0")],
+            ),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+        ],
+    )
+    .unwrap();
+
+    let (plugin, react) = (npm_id("plugin", "1.0.0"), npm_id("react", "18.2.0"));
+    assert_eq!(
+        result.peer_contexts[&plugin],
+        PeerContext::default().with("react".parse().unwrap(), "18.2.0".parse().unwrap())
+    );
+    assert!(
+        has_edge(&result, &plugin, &react),
+        "peer provider is linked"
+    );
+    assert_eq!(result.roots.len(), 1, "the peer does not become a root");
+}
+
+#[test]
+fn peers_bind_to_the_requiring_packages_own_ancestor() {
+    // core depends on helper, and helper peers on core (@babel/core shape).
+    let result = resolve_npm(
+        &[("app", "1.0.0")],
+        vec![
+            package("app", "1.0.0", &[("core", "^7")]),
+            package("core", "7.1.0", &[("helper", "^7")]),
+            with_peers(package("helper", "7.2.0", &[]), &[("core", "^7.0.0")]),
+        ],
+    )
+    .unwrap();
+
+    let (core, helper) = (npm_id("core", "7.1.0"), npm_id("helper", "7.2.0"));
+    assert_eq!(
+        result.peer_contexts[&helper],
+        PeerContext::default().with("core".parse().unwrap(), "7.1.0".parse().unwrap())
+    );
+    assert!(has_edge(&result, &helper, &core));
+}
+
+#[test]
+fn root_providers_keep_precedence_over_nearby_providers() {
+    let result = resolve_npm(
+        &[("framework", "1.0.0"), ("react", "18.3.0")],
+        vec![
+            package(
+                "framework",
+                "1.0.0",
+                &[("react", "^18.0.0"), ("plugin", "1.0.0")],
+            ),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+            package("react", "18.3.0", &[]),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        result.peer_contexts[&npm_id("plugin", "1.0.0")],
+        PeerContext::default().with("react".parse().unwrap(), "18.3.0".parse().unwrap())
+    );
+}
+
+#[test]
+fn nearby_peer_provider_must_satisfy_the_peer_range() {
+    let error = resolve_npm(
+        &[("framework", "1.0.0")],
+        vec![
+            package(
+                "framework",
+                "1.0.0",
+                &[("react", "^17"), ("plugin", "1.0.0")],
+            ),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "17.0.2", &[]),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(error, ResolveError::PeerDependency { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn one_package_reached_through_parents_with_different_peer_providers_is_rejected() {
+    let error = resolve_npm(
+        &[("left", "1.0.0"), ("right", "1.0.0")],
+        vec![
+            package("left", "1.0.0", &[("react", "18.2.0"), ("plugin", "1.0.0")]),
+            package(
+                "right",
+                "1.0.0",
+                &[("react", "18.3.0"), ("plugin", "1.0.0")],
+            ),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+            package("react", "18.3.0", &[]),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("ambiguous peer provider"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_peer_with_no_provider_anywhere_still_fails() {
+    let error = resolve_npm(
+        &[("framework", "1.0.0")],
+        vec![
+            package("framework", "1.0.0", &[("plugin", "1.0.0")]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("peer dependency unresolved"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_peer_supplied_under_only_one_parent_is_rejected() {
+    let error = resolve_npm(
+        &[("left", "1.0.0"), ("right", "1.0.0")],
+        vec![
+            package("left", "1.0.0", &[("react", "18.2.0"), ("plugin", "1.0.0")]),
+            package("right", "1.0.0", &[("plugin", "1.0.0")]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("ambiguous peer provider"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_nearest_provider_in_a_parent_wins_over_the_parent_itself() {
+    // host@2 depends on host@1 and on plugin, which peers on host ^1.
+    let result = resolve_npm(
+        &[("app", "1.0.0")],
+        vec![
+            package("app", "1.0.0", &[("host", "2.0.0")]),
+            package("host", "2.0.0", &[("host", "1.0.0"), ("plugin", "1.0.0")]),
+            package("host", "1.0.0", &[]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("host", "^1.0.0")]),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        result.peer_contexts[&npm_id("plugin", "1.0.0")],
+        PeerContext::default().with("host".parse().unwrap(), "1.0.0".parse().unwrap())
+    );
+}
+
+fn scoped(scope: &str, name: &str, range: &str) -> Dependency {
+    dep("https://registry.npmjs.org", name, range).in_scope(scope)
+}
+
+fn resolve_scoped(roots: Vec<Dependency>) -> Result<Resolution, ResolveError> {
+    resolve_graph(
+        &roots,
+        &[registry(
+            "https://registry.npmjs.org",
+            vec![
+                package("semver", "5.7.2", &[]),
+                package("semver", "6.3.1", &[]),
+                package("semver", "7.6.3", &[]),
+                package("other", "1.0.0", &[]),
+            ],
+        )],
+        Default::default(),
+    )
+}
+
+fn local_binding(name: &str) -> (PackageSource, PackageName) {
+    (
+        "https://registry.npmjs.org".parse().unwrap(),
+        name.parse().unwrap(),
+    )
+}
+
+#[test]
+fn scopes_select_different_versions_of_one_package() {
+    let result = resolve_scoped(vec![
+        dep("https://registry.npmjs.org", "semver", "7.6.3"),
+        scoped("api", "semver", "5.7.2"),
+        scoped("web", "semver", "6.3.1"),
+    ])
+    .unwrap();
+
+    let semver = |scope: &str| {
+        let (registry, name) = local_binding("semver");
+        result.scoped_bindings[&(scope.to_owned(), registry, name)].clone()
+    };
+    assert_eq!(semver("api"), npm_id("semver", "5.7.2"));
+    assert_eq!(semver("web"), npm_id("semver", "6.3.1"));
+    assert_eq!(
+        result.root_bindings[&local_binding("semver")],
+        npm_id("semver", "7.6.3"),
+        "the unscoped root binding is not displaced"
+    );
+    assert_eq!(result.selected.len(), 3);
+}
+
+#[test]
+fn conflicting_scopes_without_a_root_declaration_leave_no_root_binding() {
+    let result = resolve_scoped(vec![
+        scoped("api", "semver", "5.7.2"),
+        scoped("web", "semver", "6.3.1"),
+        scoped("web", "other", "1.0.0"),
+        scoped("api", "other", "1.0.0"),
+    ])
+    .unwrap();
+
+    assert!(!result.root_bindings.contains_key(&local_binding("semver")));
+    assert_eq!(
+        result.root_bindings[&local_binding("other")],
+        npm_id("other", "1.0.0"),
+        "agreeing scopes keep today's single binding"
+    );
+}
+
+#[test]
+fn one_scope_still_rejects_incompatible_requirements() {
+    let error = resolve_scoped(vec![
+        scoped("api", "semver", "5.7.2"),
+        scoped("api", "semver", "6.3.1"),
+    ])
+    .unwrap_err();
+
+    assert!(matches!(error, ResolveError::Conflict { .. }), "{error}");
+}

@@ -66,6 +66,8 @@ pub struct Dependency {
     pub name: PackageName,
     /// Supported version requirement for the package.
     pub requirement: Requirement,
+    /// Independent requirement scope, such as one workspace member. `None` is the project root.
+    pub scope: Option<String>,
 }
 impl Dependency {
     /// Creates a registry-qualified dependency constraint.
@@ -74,7 +76,15 @@ impl Dependency {
             registry,
             name,
             requirement,
+            scope: None,
         }
+    }
+
+    /// Resolves this constraint independently of every other scope, so scopes may select
+    /// different versions of one package. Scoped bindings are reported separately.
+    pub fn in_scope(mut self, scope: impl Into<String>) -> Self {
+        self.scope = Some(scope.into());
+        self
     }
 }
 
@@ -543,7 +553,12 @@ pub struct Resolution {
     /// Exact identities selected for direct manifest dependencies.
     pub roots: Vec<RegistryPackageId>,
     /// Local root names bound to exact actual package identities.
+    ///
+    /// Scoped dependencies appear here only when they do not conflict: the unscoped
+    /// binding wins, otherwise a name bound to one identity by every scope that declares it.
     pub root_bindings: BTreeMap<(PackageSource, PackageName), RegistryPackageId>,
+    /// Local names bound to exact identities by each scope. Unscoped roots are not repeated.
+    pub scoped_bindings: BTreeMap<(String, PackageSource, PackageName), RegistryPackageId>,
     /// Exact dependency edges used by lockfile and linker construction.
     pub dependencies: Vec<ResolvedDependency>,
     /// Peer providers bound to each selected package identity.
@@ -675,6 +690,27 @@ pub fn resolve_graph_with_preferences<F>(
 where
     F: FnMut(&PackageSource, &PackageName) -> Result<PackageSource, String>,
 {
+    resolve_graph_with_targets(
+        ds,
+        metadata,
+        options,
+        |parent, name| registry_for_dependency(parent, name).map(|source| (source, name.clone())),
+        preferred,
+    )
+}
+
+/// Resolves source-qualified targets while preserving each declared runtime binding.
+/// Adapters may map generated transport names to logical package identities.
+pub fn resolve_graph_with_targets<F>(
+    ds: &[Dependency],
+    metadata: &[RegistryMetadata],
+    options: ResolutionOptions,
+    mut target_for_dependency: F,
+    preferred: &ResolutionPreferences,
+) -> Result<Resolution, ResolveError>
+where
+    F: FnMut(&PackageSource, &PackageName) -> Result<(PackageSource, PackageName), String>,
+{
     if options.frozen {
         return Err(ResolveError::UnsupportedMode(
             "frozen resolution requires a lockfile replay input",
@@ -704,12 +740,13 @@ where
     }
     let candidate_index = candidate_index(metadata);
     let mut root_constraints: BTreeMap<
-        (PackageSource, PackageName, PackageName),
+        (Option<String>, PackageSource, PackageName, PackageName),
         BTreeSet<Requirement>,
     > = BTreeMap::new();
     for dependency in ds {
         root_constraints
             .entry((
+                dependency.scope.clone(),
                 dependency.registry.clone(),
                 dependency.name.clone(),
                 dependency
@@ -724,11 +761,12 @@ where
     let mut selected = BTreeSet::new();
     let mut selected_packages = BTreeMap::new();
     let mut roots = Vec::new();
-    let mut root_bindings = BTreeMap::new();
+    let mut unscoped_bindings = BTreeMap::new();
+    let mut scoped_bindings = BTreeMap::new();
     let mut queue = Vec::new();
     let mut missing_metadata = BTreeSet::new();
     let fresh = ResolutionPreferences::default();
-    for ((registry, local_name, name), requirements) in root_constraints {
+    for ((scope, registry, local_name, name), requirements) in root_constraints {
         let preferred = if preferred.refresh_roots.contains(&(
             registry.clone(),
             local_name.clone(),
@@ -765,11 +803,16 @@ where
         selected.insert(id.clone());
         selected_packages.insert(id.clone(), package);
         roots.push(id.clone());
-        if let Some(previous) = root_bindings.insert((registry, local_name.clone()), id.clone())
-            && previous != id
-        {
+        let bound = match scope {
+            Some(scope) => {
+                scoped_bindings.insert((scope, registry.clone(), local_name.clone()), id.clone())
+            }
+            None => unscoped_bindings.insert((registry.clone(), local_name.clone()), id.clone()),
+        };
+        // One local name may not mean different packages, but scopes may pick versions.
+        if let Some(previous) = bound.filter(|previous| previous != &id) {
             return Err(ResolveError::RegistryRouting(format!(
-                "conflicting root binding for {local_name}"
+                "conflicting root binding for {local_name}: {previous} and {id}"
             )));
         }
         queue.push(id);
@@ -788,7 +831,7 @@ where
             .clone();
         for (dependency, requirement) in package_dependencies {
             let actual_name = requirement.package_name(&dependency).clone();
-            let registry = registry_for_dependency(&parent.registry, &actual_name)
+            let (registry, actual_name) = target_for_dependency(&parent.registry, &actual_name)
                 .map_err(ResolveError::RegistryRouting)?;
             let requirements = BTreeSet::from([requirement]);
             let child_package = match select_package(
@@ -837,6 +880,33 @@ where
 
     roots.sort();
     roots.dedup();
+    let mut root_bindings = unscoped_bindings.clone();
+    let mut scoped_ids: BTreeMap<(PackageSource, PackageName), BTreeSet<RegistryPackageId>> =
+        BTreeMap::new();
+    for ((_, registry, local_name), id) in &scoped_bindings {
+        scoped_ids
+            .entry((registry.clone(), local_name.clone()))
+            .or_default()
+            .insert(id.clone());
+    }
+    for ((registry, local_name), ids) in scoped_ids {
+        let actual = unscoped_bindings
+            .get(&(registry.clone(), local_name.clone()))
+            .into_iter()
+            .chain(&ids)
+            .map(|id| id.name.clone())
+            .collect::<BTreeSet<_>>();
+        if actual.len() > 1 {
+            return Err(ResolveError::RegistryRouting(format!(
+                "conflicting root binding for {local_name}"
+            )));
+        }
+        if !unscoped_bindings.contains_key(&(registry.clone(), local_name.clone()))
+            && ids.len() == 1
+        {
+            root_bindings.insert((registry, local_name), ids.into_iter().next().unwrap());
+        }
+    }
     let mut root_providers: BTreeMap<PackageName, Vec<&RegistryPackageId>> = BTreeMap::new();
     for ((_, local_name), root) in &root_bindings {
         root_providers
@@ -844,23 +914,40 @@ where
             .or_default()
             .push(root);
     }
+    let mut parents_of: BTreeMap<&RegistryPackageId, BTreeSet<&RegistryPackageId>> =
+        BTreeMap::new();
+    let mut children_of: BTreeMap<&RegistryPackageId, Vec<(&PackageName, &RegistryPackageId)>> =
+        BTreeMap::new();
+    for edge in &dependencies {
+        parents_of
+            .entry(&edge.child)
+            .or_default()
+            .insert(&edge.parent);
+        children_of
+            .entry(&edge.parent)
+            .or_default()
+            .push((&edge.dependency, &edge.child));
+    }
     let mut peer_contexts = BTreeMap::new();
+    let mut peer_edges = Vec::new();
     for (id, package) in &selected_packages {
         let mut context = PeerContext::default();
         for (peer, requirement) in &package.peer_dependencies {
             let candidates = root_providers.get(peer);
             let mut provider = None;
+            let mut provider_target = None;
             for candidate in candidates.into_iter().flatten() {
                 let actual_name = if requirement.is_alias() {
                     requirement.package_name(peer)
                 } else {
                     &candidate.name
                 };
-                let peer_registry = registry_for_dependency(&id.registry, actual_name)
+                let (peer_registry, peer_name) = target_for_dependency(&id.registry, actual_name)
                     .map_err(ResolveError::RegistryRouting)?;
                 if candidate.registry != peer_registry {
                     continue;
                 }
+                provider_target = Some(peer_name);
                 if provider.replace(*candidate).is_some() {
                     return Err(ResolveError::RegistryRouting(format!(
                         "ambiguous root peer binding for {peer}"
@@ -869,8 +956,53 @@ where
             }
             if candidates.is_none() {
                 // Preserve route validation even when no local provider exists.
-                registry_for_dependency(&id.registry, requirement.package_name(peer))
+                target_for_dependency(&id.registry, requirement.package_name(peer))
                     .map_err(ResolveError::RegistryRouting)?;
+            }
+            // Without a direct root provider, npm resolves a peer from the
+            // requiring package's own parents: the parent itself or a sibling
+            // dependency. Every parent must agree, because one package identity
+            // carries a single peer context.
+            let mut nearby = false;
+            if provider.is_none() {
+                // Each parent supplies its nearest provider: its own dependency of that
+                // name first, then the parent itself. A parent with none contributes
+                // `None`, so parents that disagree, or only some supply one, are rejected.
+                let mut found = BTreeSet::new();
+                for parent in parents_of.get(id).into_iter().flatten() {
+                    let siblings = children_of
+                        .get(parent)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(name, _)| *name == peer)
+                        .map(|(_, child)| *child);
+                    let mut nearest = None;
+                    for candidate in siblings.chain((&parent.name == peer).then_some(*parent)) {
+                        let actual_name = if requirement.is_alias() {
+                            requirement.package_name(peer)
+                        } else {
+                            &candidate.name
+                        };
+                        let (peer_registry, peer_name) =
+                            target_for_dependency(&id.registry, actual_name)
+                                .map_err(ResolveError::RegistryRouting)?;
+                        if candidate.registry == peer_registry && candidate.name == peer_name {
+                            nearest = Some(candidate);
+                            break;
+                        }
+                    }
+                    found.insert(nearest);
+                }
+                if found.len() > 1 {
+                    return Err(ResolveError::RegistryRouting(format!(
+                        "ambiguous peer provider for {peer} required by {id}: its parents select different providers"
+                    )));
+                }
+                if let Some(candidate) = found.into_iter().next().flatten() {
+                    provider = Some(candidate);
+                    provider_target = Some(candidate.name.clone());
+                    nearby = true;
+                }
             }
             if provider.is_none() && package.optional_peer_dependencies.contains(peer) {
                 continue;
@@ -879,7 +1011,7 @@ where
             if !provider.is_some_and(|provider| {
                 selected_packages.get(provider).is_some_and(|metadata| {
                     requirement.matches_tagged_version(&provider.version, &metadata.dist_tags)
-                }) && (!requirement.is_alias() || requirement.package_name(peer) == &provider.name)
+                }) && provider_target.as_ref() == Some(&provider.name)
             }) {
                 return Err(ResolveError::PeerDependency {
                     package: Box::new(id.clone()),
@@ -888,21 +1020,26 @@ where
                     provider: provider.cloned().map(Box::new),
                 });
             }
-            context = context.with(
-                peer.clone(),
-                provider
-                    .expect("validated root peer provider")
-                    .version
-                    .clone(),
-            );
+            let provider = provider.expect("validated peer provider");
+            if nearby {
+                // Link the provider where the requiring package can resolve it.
+                peer_edges.push(ResolvedDependency {
+                    parent: id.clone(),
+                    dependency: peer.clone(),
+                    child: provider.clone(),
+                });
+            }
+            context = context.with(peer.clone(), provider.version.clone());
         }
         peer_contexts.insert(id.clone(), context);
     }
+    dependencies.extend(peer_edges);
 
     Ok(Resolution {
         selected: selected.into_iter().collect(),
         roots,
         root_bindings,
+        scoped_bindings,
         dependencies: dependencies.into_iter().collect(),
         peer_contexts,
     })

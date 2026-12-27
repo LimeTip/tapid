@@ -193,7 +193,7 @@ jobs:
           - runner: macos-15-intel
             archive: x86_64-apple-darwin
             binary: tapid
-          - runner: macos-14
+          - runner: macos-15
             archive: aarch64-apple-darwin
             binary: tapid
           - runner: windows-latest

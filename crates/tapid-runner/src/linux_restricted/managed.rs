@@ -20,40 +20,106 @@ const LIMITATIONS: &[&str] = &[
     "host administrators and concurrent host filesystem mutation remain outside the containment boundary",
 ];
 
+/// The parent of this process's cgroup v2 group, where each managed child group is created.
+fn delegated_parent() -> Result<PathBuf, ExecutionError> {
+    let membership = fs::read_to_string("/proc/self/cgroup")
+        .map_err(|e| unsupported(&format!("cannot read cgroup membership: {e}")))?;
+    let membership = membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .ok_or_else(|| unsupported("cgroup v2 membership is unavailable"))?;
+    let relative = Path::new(membership)
+        .strip_prefix("/")
+        .map_err(|_| unsupported("invalid cgroup membership"))?;
+    if relative
+        .components()
+        .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(unsupported("noncanonical cgroup membership"));
+    }
+    let root = fs::canonicalize("/sys/fs/cgroup")
+        .map_err(|e| unsupported(&format!("cannot resolve cgroup v2 mount: {e}")))?;
+    let current = root.join(relative);
+    let parent = if current == root {
+        root.clone()
+    } else {
+        current.parent().unwrap().to_path_buf()
+    };
+    let parent = fs::canonicalize(parent)
+        .map_err(|e| unsupported(&format!("cannot resolve delegated cgroup parent: {e}")))?;
+    if !parent.starts_with(&root) {
+        return Err(unsupported("delegated cgroup parent escapes cgroup mount"));
+    }
+    Ok(parent)
+}
+
+/// Observable cgroup prerequisites for creating a managed child group, without creating one.
+pub(super) enum CgroupProbe {
+    Delegated,
+    NotCgroupV2,
+    NotDelegated,
+}
+
+pub(super) fn probe_cgroup_delegation() -> CgroupProbe {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(parent) = delegated_parent() else {
+        return CgroupProbe::NotCgroupV2;
+    };
+    let Ok(path) = std::ffi::CString::new(parent.as_os_str().as_bytes()) else {
+        return CgroupProbe::NotCgroupV2;
+    };
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut stat) } != 0
+        || stat.f_type != libc::CGROUP2_SUPER_MAGIC as libc::c_long
+    {
+        return CgroupProbe::NotCgroupV2;
+    }
+    // ManagedTree rejects set-id callers first, so real and effective IDs agree here.
+    cgroup_delegation(&CgroupInterfaces {
+        writable: unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0,
+        subtree_control: fs::read_to_string(parent.join("cgroup.subtree_control"))
+            .unwrap_or_default(),
+        // Only the hierarchy root lacks cgroup.type.
+        hierarchy_root: !parent.join("cgroup.type").exists(),
+        kill: parent.join("cgroup.kill").exists(),
+    })
+}
+
+/// What the parent group exposes to an unprivileged reader.
+pub(super) struct CgroupInterfaces {
+    pub(super) writable: bool,
+    pub(super) subtree_control: String,
+    pub(super) hierarchy_root: bool,
+    pub(super) kill: bool,
+}
+
+/// The kernel omits cgroup.kill only on the hierarchy root; elsewhere its absence means the
+/// kernel cannot kill the managed child group, which opens its own interface.
+pub(super) fn cgroup_delegation(parent: &CgroupInterfaces) -> CgroupProbe {
+    let enabled = |name: &str| {
+        parent
+            .subtree_control
+            .split_whitespace()
+            .any(|item| item == name)
+    };
+    if parent.writable
+        && enabled("memory")
+        && enabled("pids")
+        && (parent.kill || parent.hierarchy_root)
+    {
+        CgroupProbe::Delegated
+    } else {
+        CgroupProbe::NotDelegated
+    }
+}
+
 struct Cgroup {
     path: PathBuf,
     directory: File,
 }
 impl Cgroup {
     fn prepare(limits: &ExecutionLimits) -> Result<Self, ExecutionError> {
-        let membership = fs::read_to_string("/proc/self/cgroup")
-            .map_err(|e| unsupported(&format!("cannot read cgroup membership: {e}")))?;
-        let membership = membership
-            .lines()
-            .find_map(|line| line.strip_prefix("0::"))
-            .ok_or_else(|| unsupported("cgroup v2 membership is unavailable"))?;
-        let relative = Path::new(membership)
-            .strip_prefix("/")
-            .map_err(|_| unsupported("invalid cgroup membership"))?;
-        if relative
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-        {
-            return Err(unsupported("noncanonical cgroup membership"));
-        }
-        let root = fs::canonicalize("/sys/fs/cgroup")
-            .map_err(|e| unsupported(&format!("cannot resolve cgroup v2 mount: {e}")))?;
-        let current = root.join(relative);
-        let parent = if current == root {
-            root.clone()
-        } else {
-            current.parent().unwrap().to_path_buf()
-        };
-        let parent = fs::canonicalize(parent)
-            .map_err(|e| unsupported(&format!("cannot resolve delegated cgroup parent: {e}")))?;
-        if !parent.starts_with(&root) {
-            return Err(unsupported("delegated cgroup parent escapes cgroup mount"));
-        }
+        let parent = delegated_parent()?;
         let mut random = [0u8; 16];
         File::open("/dev/urandom")
             .and_then(|mut file| file.read_exact(&mut random))
@@ -198,42 +264,72 @@ fn identity() -> BackendIdentity {
 }
 pub(super) fn containment_support(request: &ExecutionRequest) -> ContainmentSupport {
     let requested = EnforcementDimensions::requested_by(request.policy());
+    use crate::host::ContainmentUnavailableReason as Reason;
     let probe = || -> Result<(), ExecutionError> {
         if unsafe { libc::getuid() != libc::geteuid() || libc::getgid() != libc::getegid() } {
-            return Err(unsupported(
-                "ManagedTree does not accept set-id caller credentials",
-            ));
+            return Err(
+                unsupported("ManagedTree does not accept set-id caller credentials")
+                    .because(Reason::SetIdCredentials),
+            );
         }
-        if landlock_abi().is_none_or(|abi| abi < 3) {
-            return Err(unsupported("Landlock ABI 3 is required"));
+        match landlock_abi() {
+            None => {
+                return Err(
+                    unsupported("Landlock ABI 3 is required").because(Reason::LandlockUnavailable)
+                );
+            }
+            Some(abi) if abi < 3 => {
+                return Err(
+                    unsupported("Landlock ABI 3 is required").because(Reason::LandlockAbiTooOld)
+                );
+            }
+            Some(_) => {}
         }
         if request.private_launcher_executable().is_none() {
             return Err(unsupported("private launcher was not initialized"));
         }
-        locate_unshare()?;
+        locate_unshare().map_err(|error| error.because(Reason::NamespaceToolMissing))?;
         let limits = request.policy().limits();
         if limits.timeout_seconds().is_none()
             || limits
                 .max_output_bytes()
                 .is_none_or(|value| value > 16 * 1024 * 1024)
+            || limits.max_processes().is_none()
+            || limits.max_memory_bytes().is_none()
         {
             return Err(unsupported(
-                "Linux ManagedTree requires a timeout and max-output-bytes no greater than 16 MiB",
-            ));
+                "Linux ManagedTree requires a timeout, max-output-bytes no greater than 16 MiB, max-processes, and max-memory-bytes",
+            )
+            .because(Reason::RequiredLimitsMissing));
         }
-        filter(request.policy().network(), request.policy().subprocess())?;
-        Cgroup::prepare(limits)?;
+        filter(request.policy().network(), request.policy().subprocess())
+            .map_err(|error| error.because(Reason::SeccompUnavailable))?;
+        match probe_cgroup_delegation() {
+            CgroupProbe::NotCgroupV2 => {
+                return Err(unsupported("cgroup v2 membership is unavailable")
+                    .because(Reason::CgroupV2Unavailable));
+            }
+            CgroupProbe::NotDelegated | CgroupProbe::Delegated => {}
+        }
+        Cgroup::prepare(limits)
+            .map_err(|error| error.because(Reason::CgroupDelegationUnavailable))?;
         Ok(())
     };
     match probe() {
-        Err(error) => ContainmentSupport::unsupported(
-            identity(),
-            "linux",
-            error.to_string(),
-            requested,
-            EnforcementDimensions::none(),
-            EnforcementDimensions::none(),
-        ),
+        Err(error) => {
+            let code = error
+                .containment_unavailable_reason()
+                .unwrap_or(Reason::Unclassified);
+            ContainmentSupport::unsupported(
+                identity(),
+                "linux",
+                error.to_string(),
+                requested,
+                EnforcementDimensions::none(),
+                EnforcementDimensions::none(),
+            )
+            .because(code)
+        }
         Ok(()) => {
             let evidence = evidence_for_dimensions(
                 &requested,

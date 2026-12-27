@@ -33,7 +33,8 @@ impl HttpsProvider {
         let deadline = Instant::now()
             .checked_add(collection_timeout)
             .ok_or(RetrievalError::Unavailable)?;
-        let client = client_builder(request_timeout)
+        let client = tapid_registry_client::with_extra_roots(client_builder(request_timeout))
+            .map_err(|_| RetrievalError::Unavailable)?
             .build()
             .map_err(|_| RetrievalError::Unavailable)?;
         let endpoint = format!("{}/v1/security/evidence/query", config.origin.as_str());

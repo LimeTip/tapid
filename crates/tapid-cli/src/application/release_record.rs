@@ -6,6 +6,10 @@ use tapid_signatures::{KeyRing, TrustEnvelope, digest};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub(super) const DEFAULT_URL: &str = "https://tapid.dev/releases/v1/latest.tsv";
+/// The same signed record published as a GitHub release asset. Used only when
+/// `DEFAULT_URL` is unreachable; the signature check is identical.
+pub(super) const FALLBACK_URL: &str =
+    "https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv";
 pub(super) const MAX_BYTES: usize = 256 * 1024;
 pub(super) const SIGNATURE_SUBJECT: &str = "tapid-release-v1";
 pub(super) const SIGNATURE_SCHEMA: &str = "tapid-release-v1-immutable-signature";

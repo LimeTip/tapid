@@ -595,9 +595,11 @@ fn cli_receipt_reports_assurance_authority_and_completion_without_duplicate_outp
             .arg(&project)
             .arg("--node-runtime")
             .arg(&runtime);
-        if machine {
-            command.arg("--receipt-json");
-        }
+        command.arg(if machine {
+            "--receipt-json"
+        } else {
+            "--verbose"
+        });
         let output = command.output().unwrap();
         assert!(
             output.status.success(),

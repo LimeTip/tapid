@@ -111,6 +111,16 @@ mod tests {
     }
 
     #[test]
+    fn dependency_manifests_ignore_nested_overrides_that_only_roots_honor() {
+        let input = r#"{"name":"rollup","version":"4.0.0","bin":{"rollup":"dist/bin/rollup"},"overrides":{"glob":{"path-scurry":"^1.10.1"}}}"#;
+
+        assert!(PackageManifest::parse(input).is_err());
+        let manifest = PackageManifest::parse_dependency(input).unwrap();
+        assert!(manifest.overrides().is_empty());
+        assert_eq!(manifest.bin().unwrap().targets().len(), 1);
+    }
+
+    #[test]
     fn discovers_workspace_members_in_deterministic_order() {
         let root_project = tapid_test_support::TempProject::new("workspace-array").unwrap();
         let root = root_project.path();
@@ -427,6 +437,22 @@ mod tests {
         assert_eq!(value["customMetadata"], serde_json::json!(["kept", 42]));
         assert_eq!(value["dependencies"]["kleur"], "^4.1.5");
         assert_eq!(value["dependencies"]["chalk"], "^5.3.0");
+    }
+
+    #[test]
+    fn accepts_private_manifest_without_version_and_keeps_it_absent_when_serialized() {
+        let manifest =
+            PackageManifest::parse(r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#)
+                .unwrap();
+        assert_eq!(manifest.version().to_string(), "0.0.0");
+        assert!(!manifest.to_json().contains("\"version\""));
+    }
+
+    #[test]
+    fn requires_version_for_non_private_manifests() {
+        assert!(PackageManifest::parse(r#"{"name":"app"}"#).is_err());
+        assert!(PackageManifest::parse(r#"{"name":"app","private":false}"#).is_err());
+        assert!(PackageManifest::parse(r#"{"name":"app","private":true,"version":1}"#).is_err());
     }
 
     #[test]

@@ -1,0 +1,21 @@
+{
+  "name": "express-service-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ordinary Express service with common middleware, used for Tapid real-project evaluation.",
+  "license": "MIT",
+  "main": "src/app.js",
+  "scripts": {
+    "build": "node --check src/app.js && node --check src/server.js",
+    "test": "node --test \"test/*.test.js\"",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "body-parser": "1.20.3",
+    "compression": "1.7.5",
+    "cookie-parser": "1.4.7",
+    "cors": "2.8.5",
+    "express": "4.21.2",
+    "morgan": "1.10.0"
+  }
+}

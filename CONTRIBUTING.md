@@ -29,7 +29,7 @@ Integration tests must use `tapid-test-support` temporary projects and homes. Do
 
 Every visible CLI command and nested subcommand needs a help description. Add a doc comment or `#[command(about = "...")]` to its Clap definition. The CLI documentation workflow discovers commands automatically and reports any missing or blank descriptions. Hidden commands are excluded. Run the same check locally with `node --experimental-strip-types scripts/dev.ts test -p tapid --lib --locked commands::documentation::`.
 
-Use [the testing workflow](docs/testing.md) as the single source for local verification commands. Start with the focused test for the changed behavior, run the affected crate checks before handoff, and use the full local lane for cross-cutting changes. CI retains its cross-platform, security, coverage, compatibility, and packaging gates.
+Use [the testing workflow](docs/testing.md) as the single source for local verification commands. Start with the focused test for the changed behavior, run the affected crate checks before handoff, and use the full local lane for cross-cutting changes. CI retains its cross-platform, security, coverage, compatibility, and packaging gates. Pull request CI runs only the platform lanes your changed files need, and `CI gate` is the required result. To run every lane, label the pull request `full-ci` before pushing, or start CI manually with `gh workflow run ci.yml --ref <branch>`.
 
 Run Cargo through `node --experimental-strip-types scripts/dev.ts` to reuse build artifacts across this repository's worktrees. Git, Rust with rustfmt and Clippy, and Node.js 22.7.0 or later are the development prerequisites. Optional CI tools do not need to be installed for an ordinary local change.
 

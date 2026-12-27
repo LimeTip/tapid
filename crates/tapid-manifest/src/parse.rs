@@ -10,11 +10,32 @@ use tapid_core::PackageName;
 impl PackageManifest {
     /// Parses and validates a UTF-8 `package.json` document.
     pub fn parse(input: &str) -> Result<Self, ManifestError> {
+        Self::parse_with(input, true)
+    }
+
+    /// Parses the `package.json` of an installed dependency.
+    ///
+    /// npm honors `overrides` only in the root project, and published packages
+    /// may carry nested override objects (rollup does). Such fields are ignored
+    /// here instead of being validated as a root override map.
+    pub fn parse_dependency(input: &str) -> Result<Self, ManifestError> {
+        Self::parse_with(input, false)
+    }
+
+    fn parse_with(input: &str, root_project: bool) -> Result<Self, ManifestError> {
         let value: Value = serde_json::from_str(input).map_err(ManifestError::InvalidJson)?;
         let object = value.as_object().ok_or(ManifestError::RootMustBeObject)?;
         let name = required_string(object, "name")?;
-        let version = required_string(object, "version")?;
-        let mut manifest = Self::new(name, version, optional_bool(object, "private")?)?;
+        let private = optional_bool(object, "private")?;
+        // npm, yarn and pnpm accept a private manifest (typically a workspace
+        // root) with no version. Use a placeholder in memory and omit it again
+        // on serialization. Public manifests still require a version.
+        let declared_version = match object.get("version") {
+            None if private => None,
+            _ => Some(required_string(object, "version")?),
+        };
+        let mut manifest = Self::new(name, declared_version.unwrap_or("0.0.0"), private)?;
+        manifest.version_declared = declared_version.is_some();
         manifest.description = optional_string(object, "description")?;
         manifest.license = optional_string(object, "license")?;
         if let Some(value) = object.get("dependencies") {
@@ -29,7 +50,7 @@ impl PackageManifest {
         if let Some(value) = object.get("peerDependencies") {
             manifest.peer_dependencies = parse_string_map(value, "peerDependencies", true)?;
         }
-        if let Some(value) = object.get("overrides") {
+        if root_project && let Some(value) = object.get("overrides") {
             manifest.overrides = parse_string_map(value, "overrides", false)?;
         }
         if let Some(value) = object.get("scripts") {

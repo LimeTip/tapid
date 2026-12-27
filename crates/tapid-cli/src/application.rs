@@ -29,6 +29,16 @@ pub(crate) fn run() -> ExitCode {
         .skip(1)
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--json");
+    if crate::output::json::exit_code_mode().is_err() {
+        if json_requested {
+            return crate::output::json::protocol_error("parse", "ARGUMENT_INVALID", 2);
+        }
+        eprintln!(
+            "error: {} must be 'classes' or 'default'",
+            crate::output::json::EXIT_CODES_VARIABLE
+        );
+        return ExitCode::from(2);
+    }
     let parsed = if json_requested {
         Cli::command()
             .color(clap::ColorChoice::Never)

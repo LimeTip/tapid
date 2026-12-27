@@ -184,7 +184,9 @@ Pull requests run only the CI lanes their changed files need, because hosted run
 | `scripts/*.ps1`, `tools/release/ci_binary.ts` | Windows |
 | `scripts/install.sh`, `scripts/uninstall.sh` | Linux and macOS |
 | `examples/news-site-consumer/` | Linux |
-| Markdown, other `docs/`, other `tools/`, `.agents/`, `.claude/` | None |
+| Markdown, other `docs/`, other `tools/`, `.agents/`, `.claude/`, `tests/real-projects/`, `.github/workflows/real-projects.yml` | None |
+
+`tests/real-projects/` is the networked real-project evaluation described in [production-adoption.md](production-adoption.md#real-project-evaluation-lane). Its own workflow runs nightly, on demand, and on pull requests that change it, so it adds no cost to other pull requests.
 
 The Ubuntu `Test` leg (formatting, the node-semver oracle, Clippy, tests and documentation checks), dependency security checks and release workflow contracts run on every pull request. The Ubuntu Rust lanes are the Rust 1.88 minimum, nextest, coverage and packaging; the Windows MSVC compile check runs with either Rust or Windows. A platform lane adds that platform's `Test` leg, native consumer validation and published-binary regression; Linux also adds the news-site fixture; Linux or Windows adds both ARM release targets; Windows adds the Windows installer contract. Draft pull requests run only the Ubuntu `Test` leg, the Rust 1.88 minimum, the MSVC check and the always-run jobs until `ready_for_review`. Main pushes, manual runs (`gh workflow run ci.yml --ref <branch>` or the Actions tab) and pull requests labelled `full-ci` when pushed run every lane. `CI gate` is the single required CI result: it fails when lane selection fails or any job fails or is cancelled, and accepts a job only when it succeeded or was not selected. A new push to a pull request cancels its superseded run; main runs are grouped per commit and never cancel each other, so release automation always finds exact-SHA main-push CI. The native consumer aggregate does not start for a cancelled run.
 
@@ -301,3 +303,51 @@ durable completion records are therefore deferred pending evidence of a required
 workflow needing that attribution, rather than adding cross-agent coordination
 for isolated worktrees. Native locking behavior remains subject to the existing
 Linux, macOS, and Windows CI matrix.
+
+## Live JSR integration
+
+The explicitly requested JSR acceptance lane is an exception to ordinary
+network-free tests. `jsr_live` is gated by `live-jsr`; default workspace and nested
+integration commands do not enable it. Explicit invocation fails on missing
+Node, CLI, network, versions, integrity, exports, or replay prerequisites.
+
+Build the CLI through the development wrapper and obtain its executable from the
+`compiler-artifact` record's `executable` field, rather than assuming a target
+path:
+
+```text
+node --experimental-strip-types scripts/dev.ts build -p tapid --locked --message-format=json
+```
+
+Set `TAPID_TEST_BINARY` to that absolute executable and `TAPID_TEST_NODE` to an
+absolute Node executable. Optionally set `TAPID_JSR_LIVE_RECEIPT` to a receipt
+output file. Then run:
+
+```text
+node --experimental-strip-types scripts/dev.ts test --manifest-path tests/integration/Cargo.toml --features live-jsr --test jsr_live --locked -- --nocapture
+```
+
+The Rust test uses isolated temporary projects/homes, public official metadata,
+independent Node SHA-512 calculations, and generated-manifest validation. It
+installs pinned `@std/path@1.1.6` and `@std/internal@1.0.14`, checks the real
+transitive binding and logical lock identities, executes Node exports, and
+compares selected artifact pins/tree digests with the acquired evidence. A local
+rejecting CONNECT proxy counts a cold-install control, then must observe zero
+requests during offline and frozen replay. Lock bytes must stay unchanged.
+No real credentials or user configuration are passed to the CLI. The test uses
+loopback for the proxy and public HTTPS for acquisition; an environment that
+blocks either cannot establish this lane. Native containment verification remains
+separate. See [JSR behavior and retained evidence](jsr.md).
+
+## Workers consumer
+
+The `workers-consumer` Ubuntu 24.04 lane pins Node 22.23.3 and npm 11.12.1 and runs
+`tests/workers*_test.ts` plus the shared graph tests. Set
+`TAPID_WORKERS_FIXTURE_BINARY` to a source-built CLI for the native pin probe;
+CI requires it. The full `scripts/check-workers-consumer.ts` harness requires
+`--binary`, `--npm-cli` and `--artifacts`; see the
+[fixture instructions](../examples/workers-consumer/README.md). It tests cold
+native installation, npm v3 migration, reconstructed frozen/offline replay,
+empty-store failure, strict npm comparison, type-check, dry-run bundle and
+loopback workerd response. The lane always retains evidence. No deployment or
+Cloudflare credentials are used.

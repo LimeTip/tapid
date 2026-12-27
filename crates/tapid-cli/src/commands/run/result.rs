@@ -53,13 +53,21 @@ pub(super) fn write(
             } else {
                 "prelaunch_failure"
             },
-            json!({
-                "code": failure.code(),
-                "completion": match failure {
-                    RunFailure::Execution(error) => error.completion().map(super::completion_value),
+            {
+                let reason = match failure {
+                    RunFailure::Execution(error) => error.containment_unavailable_reason(),
                     _ => None,
-                },
-            }),
+                };
+                json!({
+                    "code": failure.code(),
+                    "reason": reason.map(|reason| reason.code()),
+                    "remediation": reason.map(|reason| reason.remediation()),
+                    "completion": match failure {
+                        RunFailure::Execution(error) => error.completion().map(super::completion_value),
+                        _ => None,
+                    },
+                })
+            },
             Value::Null,
         ),
     };

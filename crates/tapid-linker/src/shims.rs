@@ -139,8 +139,8 @@ pub fn plan_shims(
         if !managed_root.contains(&package.bin_dir) {
             return Err(PlanError::PathOutsideManagedRoot(package.bin_dir));
         }
-        let manifest =
-            tapid_manifest::PackageManifest::parse(&package.package_json).map_err(|error| {
+        let manifest = tapid_manifest::PackageManifest::parse_dependency(&package.package_json)
+            .map_err(|error| {
                 PlanError::InvalidPackageMetadata(format!(
                     "{}: {error}",
                     package.tree_root.display()
@@ -228,8 +228,8 @@ pub fn plan_shims_with_workspace_packages(
         {
             return Err(PlanError::PathOutsideManagedRoot(package.link_root));
         }
-        let manifest =
-            tapid_manifest::PackageManifest::parse(&package.package_json).map_err(|error| {
+        let manifest = tapid_manifest::PackageManifest::parse_dependency(&package.package_json)
+            .map_err(|error| {
                 PlanError::InvalidPackageMetadata(format!(
                     "{}: {error}",
                     package.tree_root.display()
@@ -522,6 +522,23 @@ mod tests {
             p1.entries[0].strategy,
             ShimStrategy::WindowsCmdAndPowerShell
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn installed_packages_with_nested_overrides_still_plan_shims() {
+        let root = test_root("nested-overrides");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut package = shim_package(&root, "rollup", r#""cli.js""#, "rollup");
+        package.package_json = r#"{"name":"rollup","version":"4.0.0","bin":"cli.js","overrides":{"glob":{"path-scurry":"^1.10.1"}}}"#.to_owned();
+        let plan = plan_shims(
+            ManagedRoot::new(&root).unwrap(),
+            vec![package],
+            Platform::Unix,
+        )
+        .unwrap();
+        assert_eq!(plan.entries.len(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 
