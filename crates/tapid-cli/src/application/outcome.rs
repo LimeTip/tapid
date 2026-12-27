@@ -44,6 +44,34 @@ pub(crate) enum ErrorKind {
 }
 
 impl ErrorKind {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 24] = [
+        Self::InvalidRequest,
+        Self::Project,
+        Self::ProjectChanged,
+        Self::Manifest,
+        Self::Lockfile,
+        Self::LockfileMissing,
+        Self::LockManifestMismatch,
+        Self::RegistryConfiguration,
+        Self::RegistryCredentialMissing,
+        Self::RegistryMetadata,
+        Self::RegistryMetadataUnavailable,
+        Self::RegistryTransport,
+        Self::Resolution,
+        Self::PeerDependency,
+        Self::Integrity,
+        Self::Archive,
+        Self::Store,
+        Self::StoreUnavailable,
+        Self::StoreBusy,
+        Self::ProjectBusy,
+        Self::Materialization,
+        Self::Transaction,
+        Self::Recovery,
+        Self::InvalidData,
+    ];
+
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::InvalidRequest => "INVALID_REQUEST",

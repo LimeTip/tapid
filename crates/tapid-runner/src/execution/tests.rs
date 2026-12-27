@@ -878,7 +878,56 @@ fn unsupported_preflight_makes_zero_prepare_attempts() {
         error.category(),
         ExecutionErrorCategory::UnsupportedContainment
     );
+    assert_eq!(
+        error.containment_unavailable_reason(),
+        Some(crate::ContainmentUnavailableReason::Unclassified)
+    );
     assert_eq!(backend.prepare_attempts.get(), 0);
+}
+
+#[test]
+fn classified_unsupported_preflight_carries_its_reason_to_the_error() {
+    struct Backend;
+    impl ExecutionBackend for Backend {
+        fn containment_support(&self, request: &ExecutionRequest) -> ContainmentSupport {
+            ContainmentSupport::unsupported(
+                BackendIdentity {
+                    name: "test/unsupported".into(),
+                    version: "1".into(),
+                    deprecation: None,
+                },
+                "test",
+                "no delegated cgroup",
+                EnforcementDimensions::requested_by(request.policy()),
+                EnforcementDimensions::none(),
+                EnforcementDimensions::none(),
+            )
+            .because(crate::ContainmentUnavailableReason::CgroupDelegationUnavailable)
+        }
+        fn prepare<'a>(
+            &'a self,
+            _request: &ExecutionRequest,
+            _preflight: &'a ValidatedPreflight,
+        ) -> Result<OwnedExecutionAttempt<'a>, PreparationError> {
+            unreachable!("unsupported preflight must not prepare")
+        }
+    }
+    let request = ExecutionRequest::builder("node")
+        .policy(required_policy())
+        .build()
+        .unwrap();
+    let error = execute_with_backend(&request, &Backend).unwrap_err();
+    assert_eq!(
+        error.containment_unavailable_reason(),
+        Some(crate::ContainmentUnavailableReason::CgroupDelegationUnavailable)
+    );
+}
+
+#[test]
+fn only_unsupported_containment_errors_carry_a_containment_reason() {
+    let error = ExecutionError::new(ExecutionErrorCategory::Spawn, "spawn failed")
+        .because(crate::ContainmentUnavailableReason::LandlockUnavailable);
+    assert_eq!(error.containment_unavailable_reason(), None);
 }
 
 #[test]

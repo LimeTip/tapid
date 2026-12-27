@@ -1,0 +1,10 @@
+{
+  "name": "@fixture/web",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/index.js",
+  "dependencies": {
+    "@fixture/api": "1.0.0",
+    "semver": "6.3.1"
+  }
+}

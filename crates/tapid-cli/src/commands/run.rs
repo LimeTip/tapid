@@ -28,6 +28,9 @@ pub(crate) struct Args {
     /// Emit the versioned receipt as one JSON line on stderr after child output.
     #[arg(long)]
     pub(crate) receipt_json: bool,
+    /// Print the human-readable sandbox receipt after a successful run; failed runs always print it.
+    #[arg(long, short = 'v', conflicts_with_all = ["receipt_json", "result_file"])]
+    pub(crate) verbose: bool,
     /// Write a trusted JSON result to a new file outside the project; preserves child streams.
     #[arg(long, value_name = "PATH", conflicts_with = "receipt_json")]
     pub(crate) result_file: Option<PathBuf>,
@@ -74,6 +77,7 @@ pub(crate) fn run(args: Args) -> ExitCode {
         Ok(outcome) => render_outcome(
             &outcome,
             result_file.is_none().then_some(args.receipt_json),
+            args.verbose,
             args.permissions
                 .enabled()
                 .then_some(policy_inputs)
@@ -177,7 +181,7 @@ fn execute(
                 Vec::new()
             } else {
                 if error.kind() == std::io::ErrorKind::NotFound {
-                    eprintln!("error: required run configuration is missing: tapid.toml");
+                    eprintln!("{}", missing_configuration_message(&args.script));
                 } else {
                     eprintln!("error: cannot read run configuration 'tapid.toml': {error}");
                 }
@@ -288,9 +292,11 @@ fn execute(
     match crate::run::execute_checked(&prepared) {
         Ok(outcome) => Ok(outcome),
         Err(error) => {
-            if error.category() == tapid_runner::ExecutionErrorCategory::UnsupportedContainment {
+            if let Some(reason) = error.containment_unavailable_reason() {
                 eprintln!(
-                    "error: sandbox execution failed (unsupported-containment): {error}; no enforcement receipt was issued"
+                    "error: sandbox execution failed (unsupported-containment): {error}; no enforcement receipt was issued\nreason: {}\nnext step: {} Run tapid capabilities to see this host's containment prerequisites.",
+                    reason.code(),
+                    reason.remediation()
                 );
             } else {
                 eprintln!(
@@ -301,6 +307,16 @@ fn execute(
             Err(RunFailure::Execution(error))
         }
     }
+}
+
+fn missing_configuration_message(script: &str) -> String {
+    format!(
+        "error: required run configuration is missing: tapid.toml\n\
+         next step: add a profile for this script to tapid.toml, for example:\n\
+         \n    [run.scripts.{script}]\n    read = [\".\"]\n    write = [\"dist\"]\n\n\
+         or grant access for one invocation: tapid run {script} --allow-read . --allow-write dist\n\
+         Adjust the paths to what the script reads and writes; see the tapid run documentation for network, environment, and subprocess grants."
+    )
 }
 
 fn read_run_config(path: &std::path::Path) -> Result<Vec<u8>, ReadError> {
@@ -411,6 +427,7 @@ fn forward_child_output_for_cli(
 fn render_outcome(
     outcome: &tapid_runner::ExecutionOutcome,
     machine: Option<bool>,
+    verbose: bool,
     provenance: Option<serde_json::Value>,
 ) -> ExitCode {
     let output_error = forward_child_output_for_cli(
@@ -426,7 +443,9 @@ fn render_outcome(
     }
     if machine == Some(true) {
         eprintln!("\n{value}");
-    } else if machine == Some(false) {
+    } else if machine == Some(false)
+        && (verbose || !matches!(outcome.termination(), tapid_runner::Termination::Exited(0)))
+    {
         eprintln!(
             "\nsandbox receipt: {}",
             serde_json::to_string_pretty(&value).expect("receipt JSON values are serializable")

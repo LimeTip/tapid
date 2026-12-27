@@ -25,6 +25,7 @@ fn command(project: &TempProject, home: &TempHome, args: &[&str]) -> Command {
         .env("XDG_CACHE_HOME", home.path())
         .env("LOCALAPPDATA", home.path())
         .env_remove("TAPID_NPM_TOKEN")
+        .env_remove("TAPID_EXIT_CODES")
         .env_remove("TAPID_TEST_LOCKFILE_RENAME_FAILURE")
         .current_dir(project.path())
         .args(args);
@@ -124,6 +125,12 @@ fn json_manifest_failure_identifies_field_without_echoing_contents() {
     let (output, result) = invoke(&project, &["install", "--json", "--store-dir", "store"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(result["errors"][0]["code"], "MANIFEST_INVALID");
+    // The message is fixed per code and never echoes manifest contents.
+    assert_eq!(
+        result["errors"][0]["message"],
+        "package.json is missing or invalid."
+    );
+    assert!(!result.to_string().contains("fixture-secret"));
     let context = &result["errors"][0]["context"];
     assert_eq!(
         context["declaration"]["pointer"],
@@ -358,7 +365,9 @@ fn json_lock_mismatch_retains_comparison_in_install_and_why() {
 }
 
 #[test]
-fn json_workspace_conflict_locates_each_declaring_member() {
+fn json_workspace_conflict_locates_each_declaration_within_one_member() {
+    // Members may select different versions of a package; one member's own
+    // incompatible declarations still fail and are located precisely.
     let project = TempProject::new("json-workspace-conflict").unwrap();
     project
         .write(
@@ -366,9 +375,7 @@ fn json_workspace_conflict_locates_each_declaring_member() {
             br#"{"name":"app","version":"1.0.0","workspaces":["packages/*"]}"#,
         )
         .unwrap();
-    for (member, requirement) in [("a", "^1"), ("b", "^2")] {
-        project.write(format!("packages/{member}/package.json"), serde_json::json!({"name":member,"version":"1.0.0","dependencies":{"h3":requirement},"peerDependencies":{"h3":requirement}}).to_string().as_bytes()).unwrap();
-    }
+    project.write("packages/a/package.json", serde_json::json!({"name":"a","version":"1.0.0","dependencies":{"h3":"^1"},"devDependencies":{"h3":"^2"}}).to_string().as_bytes()).unwrap();
     project
         .write("registry.json", include_bytes!("fixtures/npm-aliases.json"))
         .unwrap();
@@ -388,19 +395,19 @@ fn json_workspace_conflict_locates_each_declaring_member() {
         .as_array()
         .unwrap();
     assert_eq!(requirements.len(), 2);
-    for (member, requirement) in [("a", "^1"), ("b", "^2")] {
+    for (pointer, requirement) in [("/dependencies/h3", "^1"), ("/devDependencies/h3", "^2")] {
         let declaration = &requirements
             .iter()
             .find(|entry| entry["requirement"] == requirement)
             .unwrap()["declaration"];
         assert_eq!(declaration["origin"], "manifest");
-        assert_eq!(declaration["workspace"], member);
-        assert_eq!(declaration["pointer"], "/dependencies/h3");
+        assert_eq!(declaration["workspace"], "a");
+        assert_eq!(declaration["pointer"], pointer);
         assert_eq!(
             declaration["manifest_path"]["value"],
             fs::canonicalize(project.path())
                 .unwrap()
-                .join(format!("packages/{member}/package.json"))
+                .join("packages/a/package.json")
                 .to_str()
                 .unwrap()
         );
@@ -1488,4 +1495,44 @@ fn terminal_candidate_exclusions_are_structured_in_json() {
             );
         }
     }
+}
+
+/// ADR 0012: the class mode is opt-in, changes only the status, and rejects unknown values.
+#[test]
+fn exit_code_classes_are_opt_in_and_leave_the_envelope_unchanged() {
+    let project = TempProject::new("json-exit-classes").unwrap();
+    let home = TempHome::new("json-exit-classes").unwrap();
+    // A missing lock is an input problem: retry after correction.
+    let default = command(&project, &home, &["--json", "lock", "verify"])
+        .output()
+        .unwrap();
+    let classes = command(&project, &home, &["--json", "lock", "verify"])
+        .env("TAPID_EXIT_CODES", "classes")
+        .output()
+        .unwrap();
+    assert_eq!(default.status.code(), Some(1));
+    assert_eq!(classes.status.code(), Some(3));
+    assert_eq!(default.stdout, classes.stdout);
+    let result: serde_json::Value = serde_json::from_slice(&classes.stdout).unwrap();
+    assert_eq!(result["retry"], "after_correction");
+
+    let explicit_default = command(&project, &home, &["--json", "lock", "verify"])
+        .env("TAPID_EXIT_CODES", "default")
+        .output()
+        .unwrap();
+    assert_eq!(explicit_default.status.code(), Some(1));
+
+    for args in [&["--json", "lock", "verify"][..], &["lock", "verify"][..]] {
+        let invalid = command(&project, &home, args)
+            .env("TAPID_EXIT_CODES", "clases")
+            .output()
+            .unwrap();
+        assert_eq!(invalid.status.code(), Some(2));
+    }
+
+    let success = command(&project, &home, &["--json", "--version"])
+        .env("TAPID_EXIT_CODES", "classes")
+        .output()
+        .unwrap();
+    assert_eq!(success.status.code(), Some(0));
 }

@@ -583,6 +583,62 @@ fn run_result_file_reports_unsupported_containment_without_fallback() {
     assert!(result["receipt"].is_null());
 }
 
+/// An unsupported-containment refusal names a stable reason and a next step, in both the
+/// trusted result file and human stderr. A ManagedTree profile without limits never runs.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn unsupported_containment_reports_a_typed_reason_and_remediation() {
+    let project = project();
+    project
+        .write("tapid.toml", b"[run.scripts.probe]\nread=['.']\n")
+        .unwrap();
+    let runtime_home = tapid_test_support::TempProject::new("run-reason-runtime").unwrap();
+    let runtime = runtime_home.path().join("node");
+    fs::copy(env!("CARGO_BIN_EXE_tapid"), &runtime).unwrap();
+    let results = tapid_test_support::TempProject::new("run-result-reason").unwrap();
+    let path = results.path().join("result.json");
+    let output = invoke(
+        project.path(),
+        &[
+            "run",
+            "probe",
+            "--result-file",
+            path.to_str().unwrap(),
+            "--node-runtime",
+            runtime.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let result: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(result["outcome"], "execution_failure");
+    assert_eq!(result["error"]["code"], "unsupported-containment");
+    let reason = result["error"]["reason"].as_str().unwrap();
+    assert_ne!(
+        reason, "CONTAINMENT_UNAVAILABLE",
+        "refusal must be classified"
+    );
+    assert!(
+        reason
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    );
+    let remediation = result["error"]["remediation"].as_str().unwrap();
+    assert!(!remediation.is_empty());
+    #[cfg(target_os = "macos")]
+    assert_eq!(reason, "ASSURANCE_LEVEL_UNSUPPORTED");
+    assert!(result["receipt"].is_null());
+
+    let output = invoke(
+        project.path(),
+        &["run", "probe", "--node-runtime", runtime.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains(&format!("reason: {reason}")), "{stderr}");
+    assert!(stderr.contains(remediation), "{stderr}");
+    assert!(stderr.contains("tapid capabilities"), "{stderr}");
+}
+
 #[test]
 fn run_result_file_covers_project_manifest_and_workspace_failures() {
     let project = project();

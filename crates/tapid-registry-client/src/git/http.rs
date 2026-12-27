@@ -12,12 +12,15 @@ pub(super) struct FetchedPack {
 }
 
 pub(super) fn fetch(spec: &GitDependency) -> Result<FetchedPack, String> {
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|_| "cannot initialize Git HTTPS transport")?;
+    let client = crate::tls::with_extra_roots(
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(120)),
+    )
+    .map_err(|error| error.to_string())?
+    .build()
+    .map_err(|_| "cannot initialize Git HTTPS transport")?;
     let base = spec.repository().as_str().trim_end_matches('/');
     fetch_with(
         spec,
@@ -41,7 +44,16 @@ pub(super) fn fetch(spec: &GitDependency) -> Result<FetchedPack, String> {
             let response = request
                 .header(reqwest::header::ACCEPT, expected)
                 .send()
-                .map_err(|_| "Git HTTPS request failed")?;
+                .map_err(|error| {
+                    if crate::tls::is_certificate_failure(&crate::tls::cause_chain(&error)) {
+                        format!(
+                            "Git HTTPS TLS certificate failure. {}",
+                            crate::tls::CERTIFICATE_HINT
+                        )
+                    } else {
+                        "Git HTTPS request failed".to_owned()
+                    }
+                })?;
             if response.status() != reqwest::StatusCode::OK
                 || response
                     .headers()
