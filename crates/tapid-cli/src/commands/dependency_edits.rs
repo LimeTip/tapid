@@ -75,33 +75,6 @@ fn read(path: &Path) -> Result<Request, InputError> {
     Ok(request)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tapid_test_support::TempProject;
-
-    #[test]
-    fn strict_request_rejects_duplicate_fields_before_touching_pending_state() {
-        let project = TempProject::new("edit-request-duplicates").unwrap();
-        let journal = b"pending recovery";
-        project
-            .write(".tapid-lifecycle-journal.json", journal)
-            .unwrap();
-        for input in [
-            r#"{"version":1,"version":1,"edits":[{"op":"remove","section":"dependencies","name":"old"}]}"#,
-            r#"{"version":1,"edits":[{"op":"remove","op":"remove","section":"dependencies","name":"old"}]}"#,
-            r#"{"version":1,"edits":[{"op":"remove","section":"dependencies","name":"old","name":"new"}]}"#,
-        ] {
-            let path = project.write("request.json", input.as_bytes()).unwrap();
-            assert!(read(&path).unwrap_err().message.contains("duplicate"));
-            assert_eq!(
-                std::fs::read(project.path().join(".tapid-lifecycle-journal.json")).unwrap(),
-                journal
-            );
-        }
-    }
-}
-
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
     /// Regular version-1 JSON file; at most 1 MiB and 256 edits.
@@ -292,5 +265,32 @@ impl<'de> serde::de::Visitor<'de> for EditsSeed<'_> {
         }
         self.0.set(None);
         Ok(edits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tapid_test_support::TempProject;
+
+    #[test]
+    fn strict_request_rejects_duplicate_fields_before_touching_pending_state() {
+        let project = TempProject::new("edit-request-duplicates").unwrap();
+        let journal = b"pending recovery";
+        project
+            .write(".tapid-lifecycle-journal.json", journal)
+            .unwrap();
+        for input in [
+            r#"{"version":1,"version":1,"edits":[{"op":"remove","section":"dependencies","name":"old"}]}"#,
+            r#"{"version":1,"edits":[{"op":"remove","op":"remove","section":"dependencies","name":"old"}]}"#,
+            r#"{"version":1,"edits":[{"op":"remove","section":"dependencies","name":"old","name":"new"}]}"#,
+        ] {
+            let path = project.write("request.json", input.as_bytes()).unwrap();
+            assert!(read(&path).unwrap_err().message.contains("duplicate"));
+            assert_eq!(
+                std::fs::read(project.path().join(".tapid-lifecycle-journal.json")).unwrap(),
+                journal
+            );
+        }
     }
 }
