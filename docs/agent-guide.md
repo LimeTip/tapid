@@ -36,7 +36,6 @@ tapid --json add extra@npm:shared@1.0.0 --registry-fixture registry.json --store
 tapid --json remove extra --registry-fixture registry.json --store-dir "$PWD/store"
 tapid --json outdated --offline
 tapid --json why parent
-tapid sbom --format spdx > bom.spdx.json
 tapid --json ci --offline --registry-fixture registry.json --store-dir "$PWD/store"
 ```
 
@@ -47,9 +46,6 @@ Manifest/ranges stay unchanged absent save policy or `--latest` (out-of-range
 versions, caret save by default).
 Outdated is read-only; partial metadata cannot prove freshness. Why reads local
 files; confirmed absence exits 1 with `data.not_found` true.
-`sbom` prints a CycloneDX 1.6 (default) or SPDX 2.3 JSON document for the locked
-graph; it reads only `package.json` and `tapid.lock`, never changes them, and is
-deterministic. Licenses are unasserted because the lock does not record them.
 
 Compare saved before/after locks:
 `tapid --json lock compare before.lock after.lock --limit 1`.
