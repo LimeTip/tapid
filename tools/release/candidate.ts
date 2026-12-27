@@ -102,7 +102,7 @@ export function validateCandidate(value: unknown): Candidate {
   if(typeof value.tag_object!=='string' || !/^[a-f0-9]{40}$/.test(value.tag_object) || value.title!==value.tag) throw Error('invalid candidate tag object or title');
   numeric(value.release_id as number);
   for(const name of ['notes_sha256','plan_sha256']) if(typeof value[name]!=='string' || !/^[a-f0-9]{64}$/.test(value[name] as string)) throw Error('invalid candidate digest');
-  if(!Array.isArray(value.assets) || value.assets.length!==11) throw Error('invalid candidate asset set');
+  if(!Array.isArray(value.assets) || value.assets.length!==10) throw Error('invalid candidate asset set');
   const ids=new Set<number>();
   for(const asset of value.assets) {
     keys(asset,['id','name','size','sha256']); numeric(asset.id as number);
@@ -215,7 +215,7 @@ export async function createDraftCandidate(api:ReleaseAdapter,directory:string,n
     if(!names.includes(asset.name) || seen.has(asset.name)) throw Error('unexpected existing release assets');seen.add(asset.name);numeric(asset.id);
     if(ids.has(asset.id)||!Number.isSafeInteger(asset.size)||asset.size<=0||asset.size>limit(asset.name))throw Error('invalid existing release asset');ids.add(asset.id);
   }
-  if(!state.draft && (state.immutable!==true || state.assets.length!==11)) throw Error('existing public release must be complete and immutable');
+  if(!state.draft && (state.immutable!==true || state.assets.length!==10)) throw Error('existing public release must be complete and immutable');
   const downloaded=await mkdtemp(join(tmpdir(),'tapid-draft-readback-'));
   try {
     // Check every existing asset before the first upload. Never overwrite bytes.
@@ -246,7 +246,7 @@ export async function attestCandidate(api: ReleaseAdapter,directory: string,note
   const body=await smallFile(notes);
   if(state.id!==releaseId || state.tag_name!==tag || state.name!==tag || state.prerelease || state.body!==body || typeof state.draft!=='boolean') throw Error('reviewed release identity or notes mismatch');
   const names=expectedAssets(tag);
-  if(JSON.stringify([...state.assets].map(a=>a.name).sort())!==JSON.stringify(names)) throw Error('expected exactly eleven release assets');
+  if(JSON.stringify([...state.assets].map(a=>a.name).sort())!==JSON.stringify(names)) throw Error('expected exactly ten release assets');
   const local=(await readdir(directory)).sort();
   if(JSON.stringify(local)!==JSON.stringify(names)) throw Error('unexpected files in candidate asset directory');
   const ids=new Set<number>();const assets: Candidate['assets']=[];

@@ -99,11 +99,10 @@ jobs:
             "tapid-$VERSION-aarch64-apple-darwin.tar.gz" \
             "tapid-$VERSION-aarch64-pc-windows-msvc.tar.gz" \
             "tapid-$VERSION-aarch64-unknown-linux-gnu.tar.gz" \
-            "tapid-$VERSION-x86_64-apple-darwin.tar.gz" \
             "tapid-$VERSION-x86_64-pc-windows-msvc.tar.gz" \
             "tapid-$VERSION-x86_64-unknown-linux-gnu.tar.gz" SHA256SUMS tapid-release-v1.tsv tapid-release-v1.tsv.sig install.sh install.ps1 | LC_ALL=C sort > "$expected_assets_file"
           jq -r '.assets[] | [.name, .id, .size] | @tsv' "$release_json" | LC_ALL=C sort -k1,1 > "$RUNNER_TEMP/assets.tsv"
-          test "$(wc -l < "$RUNNER_TEMP/assets.tsv" | tr -d ' ')" = 11 || { echo "expected exactly eleven draft assets" >&2; exit 1; }
+          test "$(wc -l < "$RUNNER_TEMP/assets.tsv" | tr -d ' ')" = 10 || { echo "expected exactly ten draft assets" >&2; exit 1; }
           cut -f1 "$RUNNER_TEMP/assets.tsv" | diff -u "$expected_assets_file" - || { echo "unexpected draft asset" >&2; exit 1; }
 
           mkdir -p "$RUNNER_TEMP/assets"
@@ -119,7 +118,6 @@ jobs:
             "tapid-$VERSION-aarch64-apple-darwin.tar.gz" \
             "tapid-$VERSION-aarch64-pc-windows-msvc.tar.gz" \
             "tapid-$VERSION-aarch64-unknown-linux-gnu.tar.gz" \
-            "tapid-$VERSION-x86_64-apple-darwin.tar.gz" \
             "tapid-$VERSION-x86_64-pc-windows-msvc.tar.gz" \
             "tapid-$VERSION-x86_64-unknown-linux-gnu.tar.gz" | LC_ALL=C sort > "$expected_checksum_file"
           actual_checksum_file="$RUNNER_TEMP/actual-checksum-names"
@@ -189,9 +187,6 @@ jobs:
             binary: tapid
           - runner: ubuntu-24.04-arm
             archive: aarch64-unknown-linux-gnu
-            binary: tapid
-          - runner: macos-15-intel
-            archive: x86_64-apple-darwin
             binary: tapid
           - runner: macos-15
             archive: aarch64-apple-darwin

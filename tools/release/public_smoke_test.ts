@@ -141,7 +141,7 @@ test('public inventory binds generated records, checksums, discovery and install
     const metadata = release();
     metadata.assets = metadata.assets.map(asset => ({ ...asset, size: bytes.get(`${base}/${asset.name}`)!.length }));
     const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux'] }, transport(metadata).fetch);
-    const scenarios: (string | undefined)[] = [undefined, `${base}/SHA256SUMS`, `${base}/tapid-release-v1.tsv`, `${base}/tapid-1.2.3-x86_64-apple-darwin.tar.gz`,
+    const scenarios: (string | undefined)[] = [undefined, `${base}/SHA256SUMS`, `${base}/tapid-release-v1.tsv`, `${base}/tapid-1.2.3-aarch64-apple-darwin.tar.gz`,
       'https://tapid.dev/releases/v1/latest.tsv', 'https://tapid.dev/releases/v1/latest.tsv.sig',
       `${base}/install.ps1`, 'https://tapid.dev/install.sh', 'https://tapid.dev/', 'https://tapid.dev/docs/releases/latest/'];
     for (const corrupt of scenarios) {
@@ -157,7 +157,7 @@ test('public inventory binds generated records, checksums, discovery and install
           verifyRecord: async () => {}, verifyArchive: async () => {}, templates: async () => templates,
         });
         if (corrupt) await rejects(operation);
-        else strictEqual((await operation).length, 11);
+        else strictEqual((await operation).length, 10);
       } finally { await rm(output, { recursive: true, force: true }); }
     }
   } finally { await rm(fixture, { recursive: true, force: true }); }

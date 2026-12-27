@@ -594,7 +594,7 @@ fi
 
 case "$(uname -s):$(uname -m)" in
   Darwin:arm64|Darwin:aarch64) target="aarch64-apple-darwin" ;;
-  Darwin:x86_64) target="x86_64-apple-darwin" ;;
+  Darwin:x86_64) fail "Intel macOS is no longer supported; the last release with an Intel macOS build is 0.0.15" ;;
   Linux:x86_64|Linux:amd64) target="x86_64-unknown-linux-gnu" ;;
   Linux:arm64|Linux:aarch64) target="aarch64-unknown-linux-gnu" ;;
   *) fail "unsupported platform: $(uname -s) $(uname -m)" ;;

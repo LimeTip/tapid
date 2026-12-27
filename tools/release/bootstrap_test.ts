@@ -24,7 +24,7 @@ test('binary installers use authenticated native verification without a language
 
 test('release CI generates literal platform pins from exact archive bytes', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'tapid-bootstrap-generation-'));
-  const targets = ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-unknown-linux-gnu', 'aarch64-pc-windows-msvc', 'x86_64-pc-windows-msvc'];
+  const targets = ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-unknown-linux-gnu', 'aarch64-pc-windows-msvc', 'x86_64-pc-windows-msvc'];
   try {
     for (const target of targets) await writeFile(join(directory, `tapid-1.2.3-${target}.tar.gz`), `archive ${target}`);
     await renderInstallers(directory, '1.2.3', 'https://github.com/LimeTip/tapid/releases/download/v1.2.3');
@@ -37,7 +37,7 @@ test('release CI generates literal platform pins from exact archive bytes', asyn
       }
     }
     await rejects(() => renderInstallers(directory, '1.2.3', 'https://example.test/$(touch-bad)'), /safe literal/);
-    await rm(join(directory, 'tapid-1.2.3-x86_64-apple-darwin.tar.gz'));
+    await rm(join(directory, 'tapid-1.2.3-aarch64-apple-darwin.tar.gz'));
     await rejects(() => renderInstallers(directory, '1.2.3', 'https://example.test/v1.2.3'), /exactly these archives/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
@@ -54,7 +54,7 @@ test('publication and draft verification automate bootstrap pin generation and r
   match(draft, /tools\/release\/bootstrap.ts/);
   match(draft, /cmp "\$generated\/install.sh"/);
   match(draft, /cmp "\$generated\/install.ps1"/);
-  match(draft, /exactly eleven draft assets/);
+  match(draft, /exactly ten draft assets/);
   match(draft, /__verify-release-record/);
 });
 
@@ -101,7 +101,7 @@ test('recovery generation and attestation use the same tagged templates after ma
     await git('commit', '-am', 'change main templates');
     const assets = join(directory, 'release');
     await mkdir(assets);
-    const targets = ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-unknown-linux-gnu', 'aarch64-pc-windows-msvc', 'x86_64-pc-windows-msvc'];
+    const targets = ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-unknown-linux-gnu', 'aarch64-pc-windows-msvc', 'x86_64-pc-windows-msvc'];
     for (const target of targets) await writeFile(join(assets, `tapid-1.2.3-${target}.tar.gz`), `archive ${target}`);
     const base = 'https://github.com/LimeTip/tapid/releases/download/v1.2.3';
     await writeFile(join(assets, 'SHA256SUMS'), await checksumLines(assets, '1.2.3'));
@@ -119,7 +119,7 @@ test('recovery generation and attestation use the same tagged templates after ma
     for (const name of ['install.sh', 'install.ps1']) {
       strictEqual((await readFile(join(assets, name), 'utf8')).startsWith('# tagged template\n'), true);
     }
-    strictEqual(JSON.parse((await attest()).stdout).candidate.assets.length, 10);
+    strictEqual(JSON.parse((await attest()).stdout).candidate.assets.length, 9);
     await rejects(node(bootstrap, assets, '1.2.3', base, 'main'), /invalid template source commit/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

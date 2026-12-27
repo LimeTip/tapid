@@ -29,11 +29,11 @@ test("release tag must be stable semver and match tapid", () => {
   assertThrows(() => releaseVersion("v18446744073709551616.2.3", "18446744073709551616.2.3"));
 });
 
-test("release metadata binds all six archives to actual bytes and provider-neutral URLs", async () => {
+test("release metadata binds all five archives to actual bytes and provider-neutral URLs", async () => {
   const directory = await mkdtemp(join(tmpdir(), "tapid-release-record-"));
   const targets = [
     "aarch64-apple-darwin", "aarch64-pc-windows-msvc", "aarch64-unknown-linux-gnu",
-    "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
   ];
   try {
     const version = "2.3.4";
@@ -49,7 +49,7 @@ test("release metadata binds all six archives to actual bytes and provider-neutr
       const rows = record.split("\n");
       assertEquals(rows.shift(), "tapid-release-v1\t2.3.4");
       assertEquals(rows.pop(), "", "record ends with a newline");
-      assertEquals(rows.length, 6);
+      assertEquals(rows.length, 5);
       for (const [index, row] of rows.entries()) {
         const [target, name, size, digest, url, extra] = row.split("\t");
         assertEquals(extra, undefined);
@@ -91,7 +91,7 @@ test("metadata CLI writes the record beside checksums without replacing existing
   try {
     for (const target of [
       "aarch64-apple-darwin", "aarch64-pc-windows-msvc", "aarch64-unknown-linux-gnu",
-      "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
+      "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
     ]) await writeFile(join(directory, `tapid-1.2.3-${target}.tar.gz`), target);
     const checksums = await checksumLines(directory, "1.2.3");
     await writeFile(join(directory, "SHA256SUMS"), checksums);
@@ -104,14 +104,13 @@ test("metadata CLI writes the record beside checksums without replacing existing
   }
 });
 
-test("checksum output requires exactly six release archives", async () => {
+test("checksum output requires exactly five release archives", async () => {
   const directory = await mkdtemp(join(tmpdir(), "tapid-release-"));
   try {
     const targets = [
       "aarch64-apple-darwin",
       "aarch64-pc-windows-msvc",
       "aarch64-unknown-linux-gnu",
-      "x86_64-apple-darwin",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
     ];
@@ -119,7 +118,7 @@ test("checksum output requires exactly six release archives", async () => {
       await writeFile(join(directory, `tapid-1.2.3-${target}.tar.gz`), target);
     }
     const output = await checksumLines(directory, "1.2.3");
-    assertEquals(output.trimEnd().split("\n").length, 6);
+    assertEquals(output.trimEnd().split("\n").length, 5);
     assertMatch(output, /^[0-9a-f]{64}  tapid-1\.2\.3-aarch64-apple-darwin\.tar\.gz/m);
     await writeFile(join(directory, "unexpected.tar.gz"), "unexpected");
     await assertRejects(() => checksumLines(directory, "1.2.3"));
@@ -140,7 +139,7 @@ test("binary release builds the exact source and gates one complete candidate", 
   const coordinator = await text(".github/workflows/crates-publication.yml");
   for (const target of [
     "aarch64-apple-darwin", "aarch64-pc-windows-msvc", "aarch64-unknown-linux-gnu",
-    "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
   ]) assert(workflow.includes(`target: ${target}`));
   assert(workflow.includes("workflow_call:"));
   assert(!workflow.includes("\n  push:"));
@@ -177,12 +176,11 @@ test("binary release builds the exact source and gates one complete candidate", 
   assert(coordinator.includes("needs: [preflight, candidate, verify]"));
 });
 
-test("release runbook documents the workflow's eleven-asset contract", async () => {
+test("release runbook documents the workflow's ten-asset contract", async () => {
   const workflow = await text(".github/workflows/release-publication.yml");
   const runbook = await text("docs/release-distribution.md");
   const assets = [
     "tapid-<version>-aarch64-apple-darwin.tar.gz",
-    "tapid-<version>-x86_64-apple-darwin.tar.gz",
     "tapid-<version>-aarch64-unknown-linux-gnu.tar.gz",
     "tapid-<version>-x86_64-unknown-linux-gnu.tar.gz",
     "tapid-<version>-aarch64-pc-windows-msvc.tar.gz",
@@ -194,11 +192,11 @@ test("release runbook documents the workflow's eleven-asset contract", async () 
     "install.ps1",
   ];
   for (const asset of assets) assert(runbook.includes(`\`${asset}\``), `runbook omits ${asset}`);
-  assert(runbook.includes("upload and read back the exact eleven-asset set"));
-  assert(runbook.includes("This is eleven assets for the new release flow."));
-  assert(runbook.includes("Require exactly eleven assets and no unexpected names for a new release."));
-  assert(runbook.includes("the exact eleven assets remain present for the new release"));
-  assert(runbook.includes("Use eleven assets for the new flow or seven for a historical tagged workflow."));
+  assert(runbook.includes("upload and read back the exact ten-asset set"));
+  assert(runbook.includes("This is ten assets for the new release flow."));
+  assert(runbook.includes("Require exactly ten assets and no unexpected names for a new release."));
+  assert(runbook.includes("the exact ten assets remain present for the new release"));
+  assert(runbook.includes("Use ten assets for the new flow or seven for a historical tagged workflow."));
   assert(!runbook.includes("exact seven-asset set"));
   assert(!runbook.includes("Require exactly seven assets and no unexpected names"));
   assert(workflow.includes("tools/release/candidate.ts create-draft release"));
@@ -623,7 +621,7 @@ test("Unix installer preserves a valid install when an unsafe archive is rejecte
   const fakeBin = join(fixture, "bin");
   const version = "1.2.3";
   const target = platform === "darwin"
-    ? (arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin")
+    ? "aarch64-apple-darwin"
     : (arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu");
   const archive = `tapid-${version}-${target}.tar.gz`;
   try {
