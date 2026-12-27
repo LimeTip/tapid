@@ -14,7 +14,7 @@
     "manifest_lock_agreement": {"type": "string"},
     "recovery": {"type": "string"},
     "recovery_guidance": {"type": ["string", "null"]},
-    "registries": {"type": "object", "required": ["credentials", "default_origin", "origins", "routes"], "properties": {"credentials": {"const": "not_read"}, "credential_environment_names": {"type": "array", "items": {"type": "string"}}, "default_origin": {"type": "string"}, "origins": {"type": "array"}, "routes": {"type": "array"}}},
+    "registries": {"type": ["object", "null"], "description": "Null when registry configuration could not be loaded; the blocker is REGISTRY_CONFIGURATION_INVALID.", "required": ["credentials", "default_origin", "origins", "routes"], "properties": {"credentials": {"const": "not_read"}, "credential_environment_names": {"type": "array", "items": {"type": "string"}}, "default_origin": {"type": "string"}, "origins": {"type": "array"}, "routes": {"type": "array"}}},
     "snapshot": {"type": "object", "required": ["changes_detected", "consistency", "files"], "properties": {"changes_detected": {"type": "boolean"}, "consistency": {"type": "string"}, "files": {"type": "array", "items": {"type": "object", "required": ["path", "identity"], "properties": {"path": {"type": "string"}, "identity": {"type": "string"}, "changed_on_recheck": {"type": "boolean"}}}}}},
     "truncated": {"type": "boolean"},
     "verification_depth": {"type": "string"},

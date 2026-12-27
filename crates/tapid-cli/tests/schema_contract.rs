@@ -276,6 +276,12 @@ fn real_results_conform_to_the_published_schemas() {
     project
         .write("registry.json", include_bytes!("fixtures/npm-aliases.json"))
         .unwrap();
+    project
+        .write(
+            "edits.json",
+            br#"{"version":1,"edits":[{"op":"add","section":"dependencies","spec":"h3@^1.0.0"}]}"#,
+        )
+        .unwrap();
     let home = TempHome::new("schema-contract").unwrap();
     let store = project.path().join("store");
     let store = store.to_str().unwrap();
@@ -312,6 +318,17 @@ fn real_results_conform_to_the_published_schemas() {
         ),
         ("tool", with(&["--json", "tool", "list"], &[])),
         ("outdated", with(&["--json", "outdated"], &fixture)),
+        (
+            "outdated",
+            with(&["--json", "outdated", "--offline"], &fixture),
+        ),
+        (
+            "edit-dependencies",
+            with(
+                &["--json", "edit-dependencies", "--file", "edits.json"],
+                &fixture,
+            ),
+        ),
         ("install", with(&["--json", "prune"], &fixture)),
     ];
     let mut seen = std::collections::BTreeSet::new();
@@ -334,15 +351,17 @@ fn real_results_conform_to_the_published_schemas() {
             "{args:?}: operation {} not cataloged for {id}",
             result["operation"]
         );
-        if !result["data"].is_null() {
-            let errors = check(entry["data"].as_str().unwrap(), &result["data"]);
-            assert!(
-                errors.is_empty(),
-                "{args:?} data ({id}, exit {status}): {errors:?}\n{}",
-                result["data"]
-            );
-            seen.insert(id);
-        }
+        assert!(
+            !result["data"].is_null(),
+            "{args:?} (exit {status}) returned no data: {result}"
+        );
+        let errors = check(entry["data"].as_str().unwrap(), &result["data"]);
+        assert!(
+            errors.is_empty(),
+            "{args:?} data ({id}, exit {status}): {errors:?}\n{}",
+            result["data"]
+        );
+        seen.insert(id);
     }
     for needed in [
         "version",
@@ -357,6 +376,7 @@ fn real_results_conform_to_the_published_schemas() {
         "cache",
         "tool",
         "outdated",
+        "edit-dependencies",
     ] {
         assert!(seen.contains(needed), "no real {needed} data was validated");
     }
@@ -392,4 +412,20 @@ fn init_and_unsupported_commands_conform() {
         );
         assert!(result["data"].is_null());
     }
+}
+
+#[test]
+fn status_with_unreadable_registry_configuration_conforms() {
+    let project = TempProject::new("schema-status-registry").unwrap();
+    project
+        .write("package.json", br#"{"name":"app","version":"1.0.0"}"#)
+        .unwrap();
+    project.write("tapid.toml", b"[registries\n").unwrap();
+    let home = TempHome::new("schema-status-registry").unwrap();
+    let (status, result) = run(&project, &home, &["--json", "status"]);
+    assert_eq!(status, 1, "{result}");
+    assert!(result["data"]["registries"].is_null(), "{result}");
+    assert!(check("envelope.v1.schema.json", &result).is_empty());
+    let errors = check("status.data.v1.schema.json", &result["data"]);
+    assert!(errors.is_empty(), "{errors:?}");
 }

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/edit-dependencies.data.v1.schema.json",
+  "title": "`data` of `edit-dependencies`",
+  "description": "`disposition` is `committed`, `not_committed` or `unknown` (recovery required). `graph.omitted` is null when no graph changes were reported.",
+  "type": "object",
+  "required": ["edits", "graph"],
+  "properties": {
+    "edits": {"type": "array", "items": {"type": "object", "required": ["index", "disposition"], "properties": {"index": {"type": "integer", "minimum": 0}, "disposition": {"enum": ["committed", "not_committed", "unknown"]}}}},
+    "graph": {"type": "object", "required": ["complete", "changes", "omitted"], "properties": {"complete": {"type": "boolean"}, "changes": {"type": "array"}, "omitted": {"type": ["integer", "null"], "minimum": 0}}}
+  }
+}

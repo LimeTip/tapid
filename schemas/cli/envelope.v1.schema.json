@@ -32,9 +32,10 @@
   },
   "$defs": {
     "native_path": {
+      "description": "A path over 128 KiB has `value: null` and `unavailable: capacity_exceeded`.",
       "type": "object",
       "required": ["encoding", "value"],
-      "properties": {"encoding": {"type": "string"}, "value": {"type": "string"}}
+      "properties": {"encoding": {"type": "string"}, "value": {"type": ["string", "null"]}, "unavailable": {"const": "capacity_exceeded"}}
     },
     "error": {
       "type": "object",

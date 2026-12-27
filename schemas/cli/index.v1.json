@@ -9,6 +9,7 @@
     {"id": "status", "operations": ["status"], "data": "status.data.v1.schema.json"},
     {"id": "validation", "operations": ["manifest", "lock"], "data": "validation.data.v1.schema.json"},
     {"id": "install", "operations": ["install", "ci", "add", "remove", "update", "prune"], "data": "install.data.v1.schema.json"},
+    {"id": "edit-dependencies", "operations": ["edit-dependencies"], "data": "edit-dependencies.data.v1.schema.json"},
     {"id": "preview", "operations": ["install", "add", "remove", "update"], "data": "preview.data.v1.schema.json", "when": "--dry-run"},
     {"id": "import-package-lock", "operations": ["import-package-lock"], "data": "import-package-lock.data.v1.schema.json"},
     {"id": "init", "operations": ["init"], "data": "init.data.v1.schema.json"},
