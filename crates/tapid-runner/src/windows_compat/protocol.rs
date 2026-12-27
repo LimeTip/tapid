@@ -58,7 +58,6 @@ impl Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn rejects_malformed_capability_frames() {
         let mut setup = Setup::empty();
