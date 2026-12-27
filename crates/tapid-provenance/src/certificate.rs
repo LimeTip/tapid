@@ -59,8 +59,8 @@ pub(crate) fn verify_leaf(
             .iter()
             .find(|candidate| {
                 same_name(
-                    &candidate.tbs_certificate().subject(),
-                    &current.tbs_certificate().issuer(),
+                    candidate.tbs_certificate().subject(),
+                    current.tbs_certificate().issuer(),
                 ) && signed_by(current, candidate)
             })
             .ok_or_else(|| untrusted("issuer is not in the pinned chain"))?;
@@ -68,8 +68,8 @@ pub(crate) fn verify_leaf(
             return Err(untrusted("pinned issuer not valid at log time"));
         }
         if same_name(
-            &issuer.tbs_certificate().subject(),
-            &issuer.tbs_certificate().issuer(),
+            issuer.tbs_certificate().subject(),
+            issuer.tbs_certificate().issuer(),
         ) && signed_by(issuer, issuer)
         {
             return identity(leaf);
