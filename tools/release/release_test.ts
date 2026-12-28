@@ -14,7 +14,8 @@ import { arch, platform } from "node:process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { checksumLines, releaseTargets, releaseRecord, releaseVersion } from "./release.ts";
+import { deepEqual } from "node:assert/strict";
+import { OMITTED_TARGETS, OPTIONAL_TARGETS, TARGET_RUNNERS, buildMatrix, checksumLines, releaseTargets, releaseRecord, releaseVersion } from "./release.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const text = (path: string) => readFile(join(root, path), "utf8");
@@ -137,10 +138,13 @@ test("checksum generation streams archives sequentially", async () => {
 test("binary release builds the exact source and gates one complete candidate", async () => {
   const workflow = await text(".github/workflows/release-publication.yml");
   const coordinator = await text(".github/workflows/crates-publication.yml");
-  for (const target of [
-    "aarch64-apple-darwin", "aarch64-pc-windows-msvc", "aarch64-unknown-linux-gnu",
-    "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
-  ]) assert(workflow.includes(`target: ${target}`));
+  // The build matrix comes from the release helper, so a release builds exactly the archives it declares.
+  assert(workflow.includes('include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}'));
+  assert(workflow.includes('tools/release/release.ts" build-matrix "$version"'));
+  deepEqual(buildMatrix('0.0.16').map((row) => row.target), [
+    'aarch64-apple-darwin', 'aarch64-pc-windows-msvc', 'aarch64-unknown-linux-gnu',
+    'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu',
+  ]);
   assert(workflow.includes("workflow_call:"));
   assert(!workflow.includes("\n  push:"));
   assert(!workflow.includes("softprops/action-gh-release"));
@@ -216,8 +220,8 @@ test("release workflow uses Node.js 24 actions and the Visual Studio 2026 ARM ru
     "actions/upload-artifact@v4",
     "actions/download-artifact@v4",
   ]) assert(!workflow.includes(legacyAction));
-  assert(workflow.includes("runner: windows-11-vs2026-arm"));
-  assert(!workflow.includes("runner: windows-11-arm"));
+  assertEquals(TARGET_RUNNERS["aarch64-pc-windows-msvc"].runner, "windows-11-vs2026-arm");
+  assert(!(await text("tools/release/release.ts")).includes("windows-11-arm"));
 });
 
 test("repository workflows avoid the deprecated Node.js 20 action majors", async () => {
@@ -749,4 +753,32 @@ test("release targets keep Intel macOS only for releases through 0.0.15", () => 
     assertEquals(releaseTargets(version).length, 5);
     assert(!releaseTargets(version).includes(intel));
   }
+});
+
+test("a release may ship without the Apple Silicon archive and nothing else", () => {
+  const mac = "aarch64-apple-darwin";
+  const without = releaseTargets("9.9.9", { "9.9.9": [mac] });
+  assertEquals(without.length, 4);
+  assert(!without.includes(mac));
+  assert(releaseTargets("9.9.9", { "9.9.8": [mac] }).includes(mac));
+  for (const target of ["x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc"]) {
+    assertThrows(() => releaseTargets("9.9.9", { "9.9.9": [target] }), /cannot be omitted/);
+  }
+});
+
+test("recorded omissions are valid versions of optional targets", () => {
+  for (const [version, targets] of Object.entries(OMITTED_TARGETS)) {
+    releaseVersion(`v${version}`, version);
+    for (const target of targets) assert((OPTIONAL_TARGETS as readonly string[]).includes(target));
+  }
+});
+
+test("build matrix has a runner for every shipped target", () => {
+  for (const version of ["0.0.15", "0.0.16"]) {
+    const matrix = buildMatrix(version);
+    assertEquals(matrix.map((row) => row.target).join(), releaseTargets(version).join());
+    for (const row of matrix) assertEquals(row.runner, TARGET_RUNNERS[row.target].runner);
+  }
+  assert(buildMatrix("0.0.15").some((row) => row.runner === "macos-15-intel"));
+  assert(buildMatrix("0.0.16").every((row) => row.binary === (row.target.includes("windows") ? "tapid.exe" : "tapid")));
 });

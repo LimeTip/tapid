@@ -32,6 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      build_matrix: ${{ steps.version.outputs.build_matrix }}
       release_tag: ${{ inputs.release_tag }}
       tag_commit: ${{ steps.version.outputs.tag_commit }}
       release_id: ${{ inputs.release_id }}
@@ -56,7 +57,9 @@ jobs:
           git worktree add --detach "$source_dir" "$verified_commit"
           # Execute the trusted workflow's helper against the verified source.
           version="$(cd "$source_dir" && node --experimental-strip-types "$GITHUB_WORKSPACE/tools/release/release.ts" check-tag "$TAG")"
-          printf 'version=%s\ntag_commit=%s\n' "$version" "$verified_commit" >> "$GITHUB_OUTPUT"
+          # Targets come from the trusted workflow's helper: a release ships exactly the archives it declares.
+          build_matrix="$(node --experimental-strip-types "$GITHUB_WORKSPACE/tools/release/release.ts" build-matrix "$version")"
+          printf 'version=%s\ntag_commit=%s\nbuild_matrix=%s\n' "$version" "$verified_commit" "$build_matrix" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
@@ -68,22 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            binary: tapid
-          - runner: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            binary: tapid
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            binary: tapid
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            binary: tapid.exe
-          - runner: windows-11-vs2026-arm
-            target: aarch64-pc-windows-msvc
-            binary: tapid.exe
+        include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

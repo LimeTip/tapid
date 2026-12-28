@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { collectAuthorization } from './evidence.ts';
+import { collectAuthorization, platformJobs } from './evidence.ts';
 import { expectedAssets, type UnsignedCandidate } from './candidate.ts';
 
 const candidate: UnsignedCandidate = {
@@ -88,7 +88,7 @@ test('complete ledger binds signed assets, authorization, plan, platforms and re
   // Use the canonical release asset order, independent of host collation.
   signed.assets.sort((a, b) => expectedAssets(unsigned.tag).indexOf(a.name) - expectedAssets(unsigned.tag).indexOf(b.name));
   const needs = Object.fromEntries(['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke', 'publish'].map(stage => [stage, { result: 'success' }]));
-  const names = [ ...['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15', 'windows-latest', 'windows-11-vs2026-arm'].map(runner => `verify / Install and execute (${runner})`), 'smoke / Unix installer (ubuntu-latest)', 'smoke / Unix installer (macos-latest)', 'smoke / Windows installer' ];
+  const names = platformJobs(unsigned.tag);
   const jobs = names.map((name, i) => ({ ...job, id: i + 1, name, conclusion: 'success' }));
   const files = {
     preparation_pr: 115,
@@ -185,4 +185,12 @@ test('summary renders missing-evidence reasons as text and links failed stage lo
   assert.match(summary, /job\/99/);
   assert(!summary.includes('<script>'));
   assert(!summary.includes('[click](https://example.invalid)'));
+});
+
+test('platform jobs follow the targets a release ships', async () => {
+  const { platformJobs } = await import('./evidence.ts');
+  const jobs = platformJobs('v0.0.16');
+  assert.ok(jobs.includes('verify / Install and execute (macos-15)'));
+  assert.ok(jobs.includes('smoke / Unix installer (macos-latest)'));
+  assert.ok(platformJobs('v0.0.15').includes('verify / Install and execute (macos-15-intel)'));
 });

@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { candidateFingerprint, validateUnsignedCandidate, validateCandidate, validateReleaseIntent, type UnsignedCandidate } from './candidate.ts';
 import { isPublished, type Package } from './publish.ts';
 import { githubAdapter } from './candidate_github.ts';
+import { TARGETS, TARGET_RUNNERS, releaseTargets } from './release.ts';
 
 export type RunContext = { repository: string; run_id: number; attempt: number; workflow_sha: string };
 export type Authorization = RunContext & {
@@ -76,10 +77,15 @@ export async function collectAuthorization(context: RunContext, input: UnsignedC
 }
 
 const stages = ['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke', 'publish'] as const;
-const platformJobs = [
-  ...['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15', 'windows-latest', 'windows-11-vs2026-arm'].map(runner => `verify / Install and execute (${runner})`),
-  'smoke / Unix installer (ubuntu-latest)', 'smoke / Unix installer (macos-latest)', 'smoke / Windows installer',
-];
+/** Native jobs a release must pass: one per shipped target, plus the public smoke installers. */
+export function platformJobs(tag?: string): string[] {
+  const targets = tag ? releaseTargets(tag.slice(1)) : TARGETS;
+  const hasMacos = targets.includes('aarch64-apple-darwin');
+  return [
+    ...[...new Set(targets.map(target => TARGET_RUNNERS[target].runner))].map(runner => `verify / Install and execute (${runner})`),
+    'smoke / Unix installer (ubuntu-latest)', ...(hasMacos ? ['smoke / Unix installer (macos-latest)'] : []), 'smoke / Windows installer',
+  ];
+}
 type JobRecord = { id: number; run_id: number; run_attempt?: number; head_sha: string; name: string; conclusion: string | null };
 type EvidenceFiles = {
   unsigned?: unknown; signed?: unknown; authorization?: unknown; intent?: string; clean_install?: unknown;
@@ -103,7 +109,9 @@ export function completionLedger(context: RunContext, needs: Record<string, { re
     if (jobId) positive(jobId);
     return { stage, result: ['success', 'failure', 'skipped', 'cancelled'].includes(result) ? result : 'unavailable', job_id: jobId, url: jobId ? `https://github.com/${context.repository}/actions/runs/${context.run_id}/job/${jobId}` : run_url };
   });
-  const platforms = platformJobs.map(name => {
+  const unsigned = files.unsigned ? validateUnsignedCandidate(files.unsigned) : null;
+  const signed = files.signed ? validateCandidate(files.signed) : null;
+  const platforms = platformJobs((signed ?? unsigned)?.tag).map(name => {
     const matches = jobs.filter(job => job.name === name && job.run_id === context.run_id && (job.run_attempt === undefined || job.run_attempt === context.attempt) && job.head_sha === context.workflow_sha);
     const job = matches.length === 1 ? matches[0] : null;
     if (job) positive(job.id);
@@ -111,8 +119,6 @@ export function completionLedger(context: RunContext, needs: Record<string, { re
     if (result !== 'success') missing.push(`${name}: unsuccessful or unavailable`);
     return { name, result, job_id: job?.id ?? null, url: job ? `https://github.com/${context.repository}/actions/runs/${context.run_id}/job/${job.id}` : run_url };
   });
-  const unsigned = files.unsigned ? validateUnsignedCandidate(files.unsigned) : null;
-  const signed = files.signed ? validateCandidate(files.signed) : null;
   if (!unsigned) missing.push('unsigned candidate unavailable');
   if (!signed) missing.push('signed candidate unavailable');
   if (unsigned && unsigned.repository !== context.repository) throw Error('ledger repository mismatch');

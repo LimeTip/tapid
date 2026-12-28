@@ -266,6 +266,18 @@ The expected asset set is exactly:
 
 This is ten assets for the new release flow. Releases through 0.0.15 also include an Intel macOS archive (`x86_64-apple-darwin`), for six archives and eleven assets; it is no longer built because Intel Macs are end of life, and tooling selects the archive set from the release version. Historical releases through 0.0.10 have seven assets and no release record. Public smoke uses those releases' original installer scripts pinned to their resolved commit SHA. New releases use the generated installer assets; the same distinction applies when comparing the public website installer with latest. Recovery must use the asset contract of the original tagged workflow; never add metadata to a published historical release.
 
+### Releasing without the Apple Silicon archive
+
+GitHub's hosted Apple Silicon runners can be unavailable for days, and a release must not wait for them. The Apple Silicon archive (`aarch64-apple-darwin`) is the only optional target. To ship a version without it, add `"X.Y.Z": ["aarch64-apple-darwin"]` to `OMITTED_TARGETS` in `tools/release/release.ts` in a reviewed change on main before preparing that release. Entries are never removed.
+
+A release listed there has four archives and nine assets. Every stage then derives its expectations from the same function: the build matrix, the candidate asset list, the signed record and `SHA256SUMS`, the generated installer pins, the draft install matrix, the public smoke inventory, and the completion ledger's required platform jobs. The macOS public smoke leg runs only when the selected, latest, and previous releases all ship the archive. Nothing infers the set from what happened to upload. The record states the archives that exist, and the approved candidate lists them, so a missing Linux or Windows archive still fails.
+
+On a Mac with no archive, `install.sh` and `tapid upgrade` stop with a message that points to `brew install limetip/tapid/tapid` (builds from source) or `cargo install tapid --locked`. Add the archive back by omitting the version from the table in the next release once a runner is available. A published release is immutable and is never amended.
+
+### Homebrew source formula
+
+`node --experimental-strip-types tools/release/homebrew.ts vX.Y.Z <full-commit-sha> Formula/tapid.rb` renders a formula that builds the tag from source with the locked dependency graph. It pins the tag and its commit, so a moved tag is rejected by Homebrew. It needs no archive from GitHub, so it works for releases without the Apple Silicon build. A source build downloads Rust and compiles, which takes minutes. Publish the generated file to the tap repository `LimeTip/homebrew-tapid`.
+
 Before publication:
 
 1. Require `draft=true`, `prerelease=false`, the exact tag, and the expected release ID.

@@ -20,10 +20,46 @@ export const TARGETS = [
 /** Last release that published an Intel macOS archive. Later releases do not. */
 export const LAST_INTEL_MACOS_VERSION = "0.0.15";
 
-export function releaseTargets(version: string): string[] {
+/**
+ * Targets a release may ship without. Hosted Apple Silicon runners can be
+ * unavailable for days; Linux and Windows archives must not wait for them.
+ * Only the Apple Silicon archive is optional, and only for versions listed in
+ * OMITTED_TARGETS. A release that ships without it is still fully verified
+ * against its own, smaller, set.
+ */
+export const OPTIONAL_TARGETS = ["aarch64-apple-darwin"] as const;
+
+/**
+ * Versions whose release deliberately has no archive for an optional target.
+ * Adding a version here is a reviewed change on main made before the release
+ * is prepared. Entries are never removed, so recovery and public smoke of an
+ * older release keep checking the set it actually shipped.
+ */
+export const OMITTED_TARGETS: Readonly<Record<string, readonly string[]>> = {};
+
+/** Runner and executable name used to build and verify each target. */
+export const TARGET_RUNNERS: Readonly<Record<string, { runner: string; binary: string }>> = {
+  "x86_64-apple-darwin": { runner: "macos-15-intel", binary: "tapid" },
+  "aarch64-apple-darwin": { runner: "macos-15", binary: "tapid" },
+  "x86_64-unknown-linux-gnu": { runner: "ubuntu-latest", binary: "tapid" },
+  "aarch64-unknown-linux-gnu": { runner: "ubuntu-24.04-arm", binary: "tapid" },
+  "x86_64-pc-windows-msvc": { runner: "windows-latest", binary: "tapid.exe" },
+  "aarch64-pc-windows-msvc": { runner: "windows-11-vs2026-arm", binary: "tapid.exe" },
+};
+
+export function releaseTargets(version: string, omitted: Readonly<Record<string, readonly string[]>> = OMITTED_TARGETS): string[] {
   const legacy = compareStableVersions(version, LAST_INTEL_MACOS_VERSION);
-  if (legacy === undefined || legacy > 0) return [...TARGETS];
-  return [...TARGETS, "x86_64-apple-darwin"].sort();
+  const targets: string[] = legacy === undefined || legacy > 0 ? [...TARGETS] : [...TARGETS, "x86_64-apple-darwin"];
+  const skipped = omitted[version] ?? [];
+  for (const target of skipped) {
+    if (!(OPTIONAL_TARGETS as readonly string[]).includes(target)) throw new Error(`target cannot be omitted from a release: ${target}`);
+  }
+  return targets.filter((target) => !skipped.includes(target)).sort();
+}
+
+/** Build matrix rows for the targets a release ships, in archive order. */
+export function buildMatrix(version: string): { runner: string; target: string; binary: string }[] {
+  return releaseTargets(version).map((target) => ({ target, ...TARGET_RUNNERS[target] }));
 }
 
 export function releaseVersion(tag: string, cargoVersion: string): string {
@@ -124,6 +160,10 @@ if (isMain) {
   const [command, ...args] = process.argv.slice(2);
   if (command === "check-tag" && args.length === 1) {
     await checkTag(args[0]);
+  } else if (command === "targets" && args.length === 1) {
+    console.log(releaseTargets(args[0]).join("\n"));
+  } else if (command === "build-matrix" && args.length === 1) {
+    console.log(JSON.stringify(buildMatrix(args[0])));
   } else if (command === "current-version" && args.length === 0) {
     console.log(await tapidVersion());
   } else if (command === "checksums" && args.length === 2) {
@@ -133,7 +173,7 @@ if (isMain) {
     const content = await releaseRecord(args[0], args[1], args[2]);
     await writeFile(join(args[0], "tapid-release-v1.tsv"), content);
   } else {
-    console.error("usage: release.ts check-tag TAG | current-version | checksums DIRECTORY VERSION | metadata DIRECTORY VERSION BASE_URL");
+    console.error("usage: release.ts check-tag TAG | targets VERSION | build-matrix VERSION | current-version | checksums DIRECTORY VERSION | metadata DIRECTORY VERSION BASE_URL");
     process.exitCode = 2;
   }
 }
