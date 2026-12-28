@@ -62,7 +62,7 @@ static TEST_LAUNCHER_INIT_LINUX: extern "C" fn() = {
 pub mod config;
 mod host;
 mod lifecycle;
-pub use execution::dependency_toolchain_identity;
+pub use execution::{PreparedDependencyAuthority, dependency_toolchain_identity};
 #[cfg(windows)]
 pub use execution::prepare_private_dependency_write_tree;
 pub use host::{
