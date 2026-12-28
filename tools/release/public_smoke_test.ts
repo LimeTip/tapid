@@ -111,6 +111,12 @@ test('aggregation fails for absent, unsuccessful or mismatched platform evidence
     { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'skipped' }, '123/1', true);
   strictEqual(scheduled.status, 'passed');
   strictEqual(scheduled.coverage, 'scheduled Linux only');
+  // A release published without the Apple Silicon archive is covered without macOS; one that has it is not.
+  const noMac = { ...identity, platforms: ['Linux', 'Windows'] };
+  const noMacReports = [{ ...report('Linux'), identity: noMac }, { ...report('Windows'), identity: noMac }];
+  const jobs = { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' };
+  strictEqual(aggregateSmoke({ ...inventory, identity: noMac, assets: inventory.assets.filter((asset: any) => !asset.name.includes('aarch64-apple-darwin')) }, noMacReports, jobs, '123/1').status, 'passed');
+  strictEqual(aggregateSmoke({ ...inventory, identity: noMac }, noMacReports, jobs, '123/1').status, 'failed');
   strictEqual(aggregateSmoke({ ...inventory, identity: { ...identity, platforms: [] } }, [],
     { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'skipped' }, '123/1').status, 'failed');
 });

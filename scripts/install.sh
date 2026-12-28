@@ -35,8 +35,9 @@ bootstrap_sha256() {
 
 # A release can ship without its Apple Silicon archive while hosted macOS runners are unavailable.
 missing_platform_fail() {
-  case "$target" in
-    *-apple-darwin) fail "this release has no prebuilt binary for $target; install from source with 'brew install limetip/tapid/tapid' or 'cargo install tapid --locked'" ;;
+  case "$BOOTSTRAP_VERSION:$target" in
+    @*) ;;
+    *:*-apple-darwin) fail "this release has no prebuilt binary for $target; install from source with 'brew install limetip/tapid/tapid' or 'cargo install tapid --locked'" ;;
   esac
   fail "installer bootstrap pins are missing; use a published release installer"
 }

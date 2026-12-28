@@ -239,7 +239,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       expectedLatest: { tag: process.env.LATEST_TAG!, commit: process.env.LATEST_SHA! },
       releaseId: process.env.EXPECTED_RELEASE_ID || undefined, commit: process.env.EXPECTED_SOURCE_SHA || undefined,
       runnerSha: process.env.RUNNER_SHA!, run: `${process.env.GITHUB_RUN_ID}/${process.env.GITHUB_RUN_ATTEMPT}`,
-      platforms: process.env.EVENT_NAME === 'schedule' ? ['Linux'] : ['Linux', 'macOS', 'Windows'] });
+      platforms: smokePlatforms(process.env.EVENT_NAME === 'schedule', process.env.SMOKE_MACOS !== 'false') });
     report.identity = identity;
     await writeFile(join(directory, 'identity.json'), JSON.stringify(identity, null, 2));
     const run = promisify(execFile);
@@ -263,6 +263,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   } finally { await writeFile(reportPath, JSON.stringify(report, null, 2)); }
 }
 
+/** Coverage the smoke run must report. macOS is dropped only for releases published without an Apple Silicon archive. */
+function smokePlatforms(scheduled: boolean, macos: boolean): string[] {
+  return scheduled ? ['Linux'] : macos ? ['Linux', 'macOS', 'Windows'] : ['Linux', 'Windows'];
+}
+
 export function aggregateSmoke(inventory: any, reports: any[], jobs: Record<string, string>, run: string, scheduled = false) {
   const failures: string[] = [];
   let identity = inventory?.identity as SmokeIdentity | undefined;
@@ -274,7 +279,12 @@ export function aggregateSmoke(inventory: any, reports: any[], jobs: Record<stri
       const protocol = releaseProtocol(release.tag);
       if (!Number.isSafeInteger(release.releaseId) || release.releaseId <= 0 || release.protocol !== protocol) throw Error('invalid release');
     }
-    if (JSON.stringify(identity.platforms) !== JSON.stringify(scheduled ? ['Linux'] : ['Linux', 'macOS', 'Windows'])) throw Error('incorrect platform coverage');
+    // The inventory records the archives that the signed record verified. macOS may be missing only when
+    // neither the selected nor the latest release has an Apple Silicon archive in that verified inventory.
+    const shipsAppleSilicon = [identity.selected, identity.latest].some(release => release.protocol !== 'legacy' && Array.isArray(inventory.assets) &&
+      inventory.assets.some((asset: any) => asset?.tag === release.tag && asset?.name === `tapid-${release.tag.slice(1)}-aarch64-apple-darwin.tar.gz`));
+    if (JSON.stringify(identity.platforms) !== JSON.stringify(smokePlatforms(scheduled, !scheduled && (shipsAppleSilicon || identity.platforms.includes('macOS'))))) throw Error('incorrect platform coverage');
+    if (!scheduled && !identity.platforms.includes('macOS') && shipsAppleSilicon) throw Error('macOS coverage dropped for a release with an Apple Silicon archive');
   } catch { identity = undefined; failures.push('malformed smoke identity or incorrect coverage'); }
   if (inventory?.schema !== 'tapid-public-smoke-inventory-v1' || inventory.status !== 'passed' || identity?.schema !== 'tapid-public-smoke-identity-v1' || identity.run !== run) failures.push('missing or failed inventory identity');
   for (const name of ['resolve', 'public-readback', 'unix']) if (jobs[name] !== 'success') failures.push(`required job failed: ${name}`);
