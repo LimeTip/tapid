@@ -82,8 +82,12 @@ test("windows commands quote words that cmd.exe would split or expand", () => {
   assert.equal(windowsCommand(["C:\\a\\tapid.exe", "install"]), "C:\\a\\tapid.exe install");
 });
 
-test("prepending a tool directory reuses the platform's spelling of PATH", () => {
-  assert.deepEqual(prependPath({ Path: "C:\\bin" }, "D:\\tools"), { Path: `D:\\tools${delimiter}C:\\bin` });
-  assert.deepEqual(prependPath({ PATH: "/bin" }, "/tools"), { PATH: `/tools${delimiter}/bin` });
-  assert.deepEqual(prependPath({}, "/tools"), { PATH: `/tools${delimiter}` });
+test("prepending a tool directory selects the PATH spelling the platform uses", () => {
+  assert.deepEqual(prependPath({ Path: "C:\\bin" }, "D:\\tools", true), { Path: `D:\\tools${delimiter}C:\\bin` });
+  assert.deepEqual(prependPath({ Path: "/a", PATH: "/b" }, "/tools", true), { Path: `/tools${delimiter}/a` });
+  assert.deepEqual(prependPath({ Path: "/decoy", PATH: "/bin" }, "/tools", false), {
+    Path: "/decoy",
+    PATH: `/tools${delimiter}/bin`,
+  });
+  assert.deepEqual(prependPath({}, "/tools", false), { PATH: `/tools${delimiter}` });
 });

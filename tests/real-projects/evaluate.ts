@@ -55,10 +55,18 @@ export function windowsCommand(argv: string[]): string {
   return argv.map((word) => (/^[\w.:\\/=@+-]+$/.test(word) ? word : `"${word}"`)).join(" ");
 }
 
-// Environment variable names are case-insensitive on Windows (`Path`), so find the real key.
-export function prependPath(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
-  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
-  return { ...env, [key]: `${dir}${delimiter}${env[key] ?? ""}` };
+// Windows matches environment names case-insensitively (`Path`) and Node uses the first match,
+// so collapse every spelling into one key. POSIX names are exact, so only `PATH` counts there.
+export function prependPath(
+  env: NodeJS.ProcessEnv,
+  dir: string,
+  windows = platform() === "win32",
+): NodeJS.ProcessEnv {
+  const isPath = (name: string) => (windows ? name.toUpperCase() === "PATH" : name === "PATH");
+  const keys = Object.keys(env).filter(isPath);
+  const current = keys.map((name) => env[name]).find((value) => value !== undefined) ?? "";
+  const rest = Object.fromEntries(Object.entries(env).filter(([name]) => !isPath(name)));
+  return { ...rest, [keys[0] ?? "PATH"]: `${dir}${delimiter}${current}` };
 }
 
 function exec(
