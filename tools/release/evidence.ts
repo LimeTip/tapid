@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { candidateFingerprint, validateUnsignedCandidate, validateCandidate, validateReleaseIntent, type UnsignedCandidate } from './candidate.ts';
 import { isPublished, type Package } from './publish.ts';
 import { githubAdapter } from './candidate_github.ts';
-import { TARGETS, TARGET_RUNNERS, releaseTargets } from './release.ts';
+import { TARGETS, TARGET_RUNNERS, omittedFromNames, releaseTargets } from './release.ts';
 
 export type RunContext = { repository: string; run_id: number; attempt: number; workflow_sha: string };
 export type Authorization = RunContext & {
@@ -78,8 +78,8 @@ export async function collectAuthorization(context: RunContext, input: UnsignedC
 
 const stages = ['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke', 'publish'] as const;
 /** Native jobs a release must pass: one per shipped target, plus the public smoke installers. */
-export function platformJobs(tag?: string): string[] {
-  const targets = tag ? releaseTargets(tag.slice(1)) : TARGETS;
+export function platformJobs(tag?: string, assetNames: readonly string[] = []): string[] {
+  const targets: readonly string[] = tag ? releaseTargets(tag.slice(1), omittedFromNames(tag.slice(1), assetNames)) : TARGETS;
   const hasMacos = targets.includes('aarch64-apple-darwin');
   return [
     ...[...new Set(targets.map(target => TARGET_RUNNERS[target].runner))].map(runner => `verify / Install and execute (${runner})`),
@@ -111,7 +111,7 @@ export function completionLedger(context: RunContext, needs: Record<string, { re
   });
   const unsigned = files.unsigned ? validateUnsignedCandidate(files.unsigned) : null;
   const signed = files.signed ? validateCandidate(files.signed) : null;
-  const platforms = platformJobs((signed ?? unsigned)?.tag).map(name => {
+  const platforms = platformJobs((signed ?? unsigned)?.tag, (signed ?? unsigned)?.assets.map(asset => asset.name)).map(name => {
     const matches = jobs.filter(job => job.name === name && job.run_id === context.run_id && (job.run_attempt === undefined || job.run_attempt === context.attempt) && job.head_sha === context.workflow_sha);
     const job = matches.length === 1 ? matches[0] : null;
     if (job) positive(job.id);

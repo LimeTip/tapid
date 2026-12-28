@@ -27,6 +27,11 @@ on:
       commit_sha:
         required: true
         type: string
+      omitted_targets:
+        description: Comma-separated optional targets this release deliberately ships without
+        required: false
+        default: ''
+        type: string
       allow_public:
         default: false
         type: boolean
@@ -43,6 +48,7 @@ env:
   RELEASE_TAG: ${{ inputs.release_tag }}
   RELEASE_ID: ${{ inputs.release_id }}
   COMMIT_SHA: ${{ inputs.commit_sha }}
+  OMITTED_TARGETS: ${{ inputs.omitted_targets }}
 
 jobs:
   resolve-and-verify:
@@ -106,10 +112,10 @@ jobs:
           VERSION="${RELEASE_TAG#v}"
           expected_assets_file="$RUNNER_TEMP/expected-assets"
           # The archive set is the one this release declares; it is never inferred from what was uploaded.
-          mapfile -t release_targets < <(node --experimental-strip-types tools/release/release.ts targets "$VERSION")
+          mapfile -t release_targets < <(node --experimental-strip-types tools/release/release.ts targets "$VERSION" "$OMITTED_TARGETS")
           archives=()
           for release_target in "${release_targets[@]}"; do archives+=("tapid-$VERSION-$release_target.tar.gz"); done
-          printf 'install_matrix=%s\n' "$(node --experimental-strip-types tools/release/release.ts build-matrix "$VERSION" | jq -c '[.[] | {runner, archive: .target, binary}]')" >> "$GITHUB_OUTPUT"
+          printf 'install_matrix=%s\n' "$(node --experimental-strip-types tools/release/release.ts build-matrix "$VERSION" "$OMITTED_TARGETS" | jq -c '[.[] | {runner, archive: .target, binary}]')" >> "$GITHUB_OUTPUT"
           expected_asset_count=$(( ${#archives[@]} + 5 ))
           printf '%s\n' "${archives[@]}" SHA256SUMS tapid-release-v1.tsv tapid-release-v1.tsv.sig install.sh install.ps1 | LC_ALL=C sort > "$expected_assets_file"
           jq -r '.assets[] | [.name, .id, .size] | @tsv' "$release_json" | LC_ALL=C sort -k1,1 > "$RUNNER_TEMP/assets.tsv"
@@ -161,7 +167,7 @@ jobs:
           generated="$RUNNER_TEMP/generated-installers"
           mkdir "$generated"
           cp "$RUNNER_TEMP/assets/"*.tar.gz "$generated/"
-          node --experimental-strip-types tools/release/bootstrap.ts "$generated" "$VERSION" "https://github.com/$REPOSITORY/releases/download/$RELEASE_TAG" "$COMMIT_SHA"
+          node --experimental-strip-types tools/release/bootstrap.ts "$generated" "$VERSION" "https://github.com/$REPOSITORY/releases/download/$RELEASE_TAG" "$COMMIT_SHA" "$OMITTED_TARGETS"
           cmp "$generated/install.sh" "$RUNNER_TEMP/assets/install.sh"
           cmp "$generated/install.ps1" "$RUNNER_TEMP/assets/install.ps1"
       - name: Publish exact verified assets for platform jobs

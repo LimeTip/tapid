@@ -15,6 +15,11 @@ on:
       tag_object:
         required: true
         type: string
+      omitted_targets:
+        description: Comma-separated optional targets this release deliberately ships without
+        required: false
+        default: ''
+        type: string
     outputs:
       release_id:
         value: ${{ jobs.draft-release.outputs.release_id }}
@@ -50,6 +55,7 @@ jobs:
           TAG: ${{ inputs.release_tag }}
           TAG_COMMIT: ${{ inputs.commit_sha }}
           TAG_OBJECT: ${{ inputs.tag_object }}
+          OMITTED_TARGETS: ${{ inputs.omitted_targets }}
         run: |
           set -euo pipefail
           verified_commit="$(bash tools/release/verify-source.sh "$TAG" "$TAG_COMMIT" "$TAG_OBJECT")"
@@ -58,7 +64,7 @@ jobs:
           # Execute the trusted workflow's helper against the verified source.
           version="$(cd "$source_dir" && node --experimental-strip-types "$GITHUB_WORKSPACE/tools/release/release.ts" check-tag "$TAG")"
           # Targets come from the trusted workflow's helper: a release ships exactly the archives it declares.
-          build_matrix="$(node --experimental-strip-types "$GITHUB_WORKSPACE/tools/release/release.ts" build-matrix "$version")"
+          build_matrix="$(node --experimental-strip-types "$GITHUB_WORKSPACE/tools/release/release.ts" build-matrix "$version" "$OMITTED_TARGETS")"
           printf 'version=%s\ntag_commit=%s\nbuild_matrix=%s\n' "$version" "$verified_commit" "$build_matrix" >> "$GITHUB_OUTPUT"
 
   build:
@@ -143,6 +149,7 @@ jobs:
           TAG: ${{ inputs.release_tag }}
           SOURCE_SHA: ${{ inputs.commit_sha }}
           TAG_OBJECT: ${{ inputs.tag_object }}
+          OMITTED_TARGETS: ${{ inputs.omitted_targets }}
         run: |
           set -euo pipefail
           mkdir -p candidate release
@@ -151,13 +158,13 @@ jobs:
           git show "$SOURCE_SHA:$NOTES" > candidate/notes.md
           VERSION="${TAG#v}"
           if test -n "$RELEASE_ID"; then
-            node --experimental-strip-types tools/release/candidate.ts download "$RELEASE_ID" release "$TAG" "$SOURCE_SHA"
+            node --experimental-strip-types tools/release/candidate.ts download "$RELEASE_ID" release "$TAG" "$SOURCE_SHA" "$OMITTED_TARGETS"
           else
-            node --experimental-strip-types tools/release/release.ts checksums release "$VERSION"
-            node --experimental-strip-types tools/release/release.ts metadata release "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
-            node --experimental-strip-types tools/release/bootstrap.ts release "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" "$SOURCE_SHA"
+            node --experimental-strip-types tools/release/release.ts checksums release "$VERSION" "$OMITTED_TARGETS"
+            node --experimental-strip-types tools/release/release.ts metadata release "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" "$OMITTED_TARGETS"
+            node --experimental-strip-types tools/release/bootstrap.ts release "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" "$SOURCE_SHA" "$OMITTED_TARGETS"
           fi
-          node --experimental-strip-types tools/release/candidate.ts unsigned release candidate/notes.md candidate/intent.json "$TAG" "$SOURCE_SHA" "$TAG_OBJECT" > candidate/unsigned-result.json
+          node --experimental-strip-types tools/release/candidate.ts unsigned release candidate/notes.md candidate/intent.json "$TAG" "$SOURCE_SHA" "$TAG_OBJECT" "$OMITTED_TARGETS" > candidate/unsigned-result.json
           jq .candidate candidate/unsigned-result.json > candidate/unsigned.json
           mkdir -p candidate/assets
           cp -R release/. candidate/assets/

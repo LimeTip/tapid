@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { releaseTargets, checksumLines, releaseRecord, releaseVersion } from './release.ts';
+import { releaseTargets, checksumLines, releaseRecord, releaseVersion, omittedFromNames, parseOmittedTargets } from './release.ts';
 import { renderInstallers, templatesForCommit, type InstallerTemplates } from './bootstrap.ts';
 
 export type Asset = { id: number; name: string; size: number };
@@ -69,9 +69,11 @@ export function validateReleaseIntent(input: unknown): ReleaseIntent {
   if(!tapid || tapid.version!==input.version || input.packages.at(-1)?.name!=='tapid') throw Error('tapid must be last at product version');
   return input as ReleaseIntent;
 }
-export function expectedAssets(tag: string): string[] {
+/** Optional targets an approved candidate or release leaves out. Only the optional archive can be absent; any other gap fails the exact-set checks. */
+export function omittedAssets(tag: string, names: readonly string[]): string[] { return omittedFromNames(tag.slice(1),names); }
+export function expectedAssets(tag: string, omitted: readonly string[] = []): string[] {
   source(tag,'0'.repeat(40));
-  return [...releaseTargets(tag.slice(1)).map(t=>`tapid-${tag.slice(1)}-${t}.tar.gz`),'SHA256SUMS','tapid-release-v1.tsv','tapid-release-v1.tsv.sig','install.sh','install.ps1'].sort();
+  return [...releaseTargets(tag.slice(1),omitted).map(t=>`tapid-${tag.slice(1)}-${t}.tar.gz`),'SHA256SUMS','tapid-release-v1.tsv','tapid-release-v1.tsv.sig','install.sh','install.ps1'].sort();
 }
 export async function selectCandidate(api: ReleaseAdapter, tag: string, commit: string) {
   source(tag,commit); repository(api.repository);
@@ -102,7 +104,9 @@ export function validateCandidate(value: unknown): Candidate {
   if(typeof value.tag_object!=='string' || !/^[a-f0-9]{40}$/.test(value.tag_object) || value.title!==value.tag) throw Error('invalid candidate tag object or title');
   numeric(value.release_id as number);
   for(const name of ['notes_sha256','plan_sha256']) if(typeof value[name]!=='string' || !/^[a-f0-9]{64}$/.test(value[name] as string)) throw Error('invalid candidate digest');
-  if(!Array.isArray(value.assets) || value.assets.length!==expectedAssets(value.tag).length) throw Error('invalid candidate asset set');
+  if(!Array.isArray(value.assets) || value.assets.some(asset=>!asset || typeof asset.name!=='string')) throw Error('invalid candidate asset set');
+  const expected=expectedAssets(value.tag,omittedAssets(value.tag,value.assets.map(a=>a.name as string)));
+  if(value.assets.length!==expected.length) throw Error('invalid candidate asset set');
   const ids=new Set<number>();
   for(const asset of value.assets) {
     keys(asset,['id','name','size','sha256']); numeric(asset.id as number);
@@ -110,7 +114,7 @@ export function validateCandidate(value: unknown): Candidate {
     if(typeof asset.name!=='string' || typeof asset.sha256!=='string' || !/^[a-f0-9]{64}$/.test(asset.sha256)) throw Error('invalid asset digest');
     if(!Number.isSafeInteger(asset.size) || (asset.size as number)<=0 || (asset.size as number)>limit(asset.name)) throw Error('invalid asset size');
   }
-  if(JSON.stringify(value.assets.map(a=>a.name))!==JSON.stringify(expectedAssets(value.tag))) throw Error('invalid candidate asset names or order');
+  if(JSON.stringify(value.assets.map(a=>a.name))!==JSON.stringify(expected)) throw Error('invalid candidate asset names or order');
   return value as Candidate;
 }
 function limit(name: string): number { return name.endsWith('.tar.gz') ? 512*1024*1024 : 256*1024; }
@@ -148,41 +152,41 @@ export function validateUnsignedCandidate(value: unknown): UnsignedCandidate {
   const synthetic=value.assets.map((asset,index)=>{
     keys(asset,['name','size','sha256']); return {...asset,id:index+1};
   });
-  synthetic.push({name:'tapid-release-v1.tsv.sig',size:1,sha256:'0'.repeat(64),id:11});
+  synthetic.push({name:'tapid-release-v1.tsv.sig',size:1,sha256:'0'.repeat(64),id:value.assets.length+1});
   synthetic.sort((a,b)=>String(a.name)<String(b.name)?-1:1);
   validateCandidate({...value,schema:'tapid-release-candidate-v1',release_id:1,assets:synthetic});
   return value as UnsignedCandidate;
 }
-export async function attestUnsignedCandidate(directory:string,notes:string,plan:string,repo:string,tag:string,commit:string,tagObject:string,templates?:InstallerTemplates):Promise<UnsignedCandidate> {
+export async function attestUnsignedCandidate(directory:string,notes:string,plan:string,repo:string,tag:string,commit:string,tagObject:string,templates?:InstallerTemplates,omitted:readonly string[]=[]):Promise<UnsignedCandidate> {
   source(tag,commit);repository(repo);
-  const names=expectedAssets(tag).filter(name=>!name.endsWith('.sig'));
+  const names=expectedAssets(tag,omitted).filter(name=>!name.endsWith('.sig'));
   const local=(await readdir(directory)).filter(name=>name!=='tapid-release-v1.tsv.sig').sort();
-  if(JSON.stringify(local)!==JSON.stringify(names)) throw Error('unsigned candidate must contain exactly ten files');
+  if(JSON.stringify(local)!==JSON.stringify(names)) throw Error('unsigned candidate must contain exactly the declared release files');
   const assets=[];
   for(const name of names) assets.push({name,...await fileDigest(join(directory,name),limit(name))});
   const base=`https://github.com/${repo}/releases/download/${tag}`;
-  if(await smallFile(join(directory,'SHA256SUMS'))!==await checksumLines(directory,tag.slice(1))) throw Error('archive checksum mismatch');
-  if(await smallFile(join(directory,'tapid-release-v1.tsv'))!==await releaseRecord(directory,tag.slice(1),base)) throw Error('release record mismatch');
+  if(await smallFile(join(directory,'SHA256SUMS'))!==await checksumLines(directory,tag.slice(1),omitted)) throw Error('archive checksum mismatch');
+  if(await smallFile(join(directory,'tapid-release-v1.tsv'))!==await releaseRecord(directory,tag.slice(1),base,omitted)) throw Error('release record mismatch');
   const regenerated=await mkdtemp(join(tmpdir(),'tapid-installers-'));
   try {
     for(const name of names.filter(n=>n.endsWith('.tar.gz'))) await copyFile(join(directory,name),join(regenerated,name));
-    await renderInstallers(regenerated,tag.slice(1),base,templates);
+    await renderInstallers(regenerated,tag.slice(1),base,templates,omitted);
     for(const name of ['install.sh','install.ps1']) if(await smallFile(join(directory,name))!==await smallFile(join(regenerated,name))) throw Error('generated installer mismatch');
   }finally{await rm(regenerated,{recursive:true,force:true});}
   return validateUnsignedCandidate({schema:'tapid-release-unsigned-candidate-v1',repository:repo,tag,commit,tag_object:tagObject,title:tag,notes_sha256:digest(await smallFile(notes)),plan_sha256:digest(await smallFile(plan)),assets});
 }
 export async function validateUnsignedFiles(directory:string,notes:string,plan:string,input:UnsignedCandidate,templates?:InstallerTemplates):Promise<string> {
   const candidate=validateUnsignedCandidate(input);
-  const actual=await attestUnsignedCandidate(directory,notes,plan,candidate.repository,candidate.tag,candidate.commit,candidate.tag_object,templates);
+  const actual=await attestUnsignedCandidate(directory,notes,plan,candidate.repository,candidate.tag,candidate.commit,candidate.tag_object,templates,omittedAssets(candidate.tag,candidate.assets.map(a=>a.name)));
   if(candidateFingerprint(candidate)!==candidateFingerprint(actual)) throw Error('unsigned candidate changed after approval');
   return candidateFingerprint(actual);
 }
-export async function downloadCandidate(api:ReleaseAdapter,id:number,directory:string,tag:string,commit:string):Promise<void> {
+export async function downloadCandidate(api:ReleaseAdapter,id:number,directory:string,tag:string,commit:string,omitted:readonly string[]=[]):Promise<void> {
   const selected=await selectCandidate({...api,createTag:async()=>{throw Error('release tag is missing');}},tag,commit);
   if(selected.release_id!==id) throw Error('numeric release identity mismatch');
   const state=await api.release(id);
   if(state.id!==id || state.tag_name!==tag || state.name!==tag || state.prerelease || (!state.draft && !state.immutable)) throw Error('release identity or immutability mismatch');
-  if(JSON.stringify(state.assets.map(asset=>asset.name).sort())!==JSON.stringify(expectedAssets(tag))) throw Error('incomplete release: rerun the failed upload job using its original retained build artifacts');
+  if(JSON.stringify(state.assets.map(asset=>asset.name).sort())!==JSON.stringify(expectedAssets(tag,omitted))) throw Error('incomplete release: rerun the failed upload job using its original retained build artifacts');
   if((await readdir(directory)).length!==0) throw Error('download destination must be empty');
   const ids=new Set<number>();
   for(const asset of state.assets){numeric(asset.id);if(ids.has(asset.id))throw Error('duplicate asset ID');ids.add(asset.id);if(!Number.isSafeInteger(asset.size)||asset.size<=0||asset.size>limit(asset.name))throw Error('invalid asset size');}
@@ -209,7 +213,7 @@ export async function createDraftCandidate(api:ReleaseAdapter,directory:string,n
   }
   const state=await api.release(id);
   if(state.id!==id || state.tag_name!==candidate.tag || state.name!==candidate.tag || state.prerelease || state.body!==await smallFile(notes)) throw Error('existing draft identity or notes mismatch');
-  const names=expectedAssets(candidate.tag);
+  const names=expectedAssets(candidate.tag,omittedAssets(candidate.tag,candidate.assets.map(a=>a.name)));
   const seen=new Set<string>(),ids=new Set<number>();
   for(const asset of state.assets) {
     if(!names.includes(asset.name) || seen.has(asset.name)) throw Error('unexpected existing release assets');seen.add(asset.name);numeric(asset.id);
@@ -245,7 +249,7 @@ export async function attestCandidate(api: ReleaseAdapter,directory: string,note
   const state=await api.release(releaseId);
   const body=await smallFile(notes);
   if(state.id!==releaseId || state.tag_name!==tag || state.name!==tag || state.prerelease || state.body!==body || typeof state.draft!=='boolean') throw Error('reviewed release identity or notes mismatch');
-  const names=expectedAssets(tag);
+  const names=expectedAssets(tag,omittedAssets(tag,await readdir(directory)));
   if(JSON.stringify([...state.assets].map(a=>a.name).sort())!==JSON.stringify(names)) throw Error('expected exactly the release asset set');
   const local=(await readdir(directory)).sort();
   if(JSON.stringify(local)!==JSON.stringify(names)) throw Error('unexpected files in candidate asset directory');
@@ -258,12 +262,12 @@ export async function attestCandidate(api: ReleaseAdapter,directory: string,note
     assets.push({id:asset.id,name,size:bytes.size,sha256:bytes.sha256});
   }
   const base=`https://github.com/${api.repository}/releases/download/${tag}`;
-  if(await smallFile(join(directory,'SHA256SUMS'))!==await checksumLines(directory,tag.slice(1))) throw Error('archive checksum mismatch');
-  if(await smallFile(join(directory,'tapid-release-v1.tsv'))!==await releaseRecord(directory,tag.slice(1),base)) throw Error('release record mismatch');
+  if(await smallFile(join(directory,'SHA256SUMS'))!==await checksumLines(directory,tag.slice(1),omittedAssets(tag,names))) throw Error('archive checksum mismatch');
+  if(await smallFile(join(directory,'tapid-release-v1.tsv'))!==await releaseRecord(directory,tag.slice(1),base,omittedAssets(tag,names))) throw Error('release record mismatch');
   const regenerated=await mkdtemp(join(tmpdir(),'tapid-installers-'));
   try {
     for(const name of names.filter(n=>n.endsWith('.tar.gz'))) await copyFile(join(directory,name),join(regenerated,name));
-    await renderInstallers(regenerated,tag.slice(1),base,templates);
+    await renderInstallers(regenerated,tag.slice(1),base,templates,omittedAssets(tag,names));
     for(const name of ['install.sh','install.ps1']) if(await smallFile(join(directory,name))!==await smallFile(join(regenerated,name))) throw Error('generated installer mismatch');
   } finally {await rm(regenerated,{recursive:true,force:true});}
   const candidate: Candidate={schema:'tapid-release-candidate-v1',repository:api.repository,tag,commit,tag_object:selected.tag_object,release_id:releaseId,title:tag,notes_sha256:digest(body),plan_sha256:digest(await smallFile(plan)),assets};
@@ -275,7 +279,7 @@ export async function publishCandidate(api: ReleaseAdapter,input: Candidate,note
   const directory=await mkdtemp(join(tmpdir(),'tapid-promotion-'));
   try {
     const state=await api.release(candidate.release_id);
-    if(JSON.stringify(state.assets.map(a=>a.name).sort())!==JSON.stringify(expectedAssets(candidate.tag))) throw Error('release assets changed');
+    if(JSON.stringify(state.assets.map(a=>a.name).sort())!==JSON.stringify(expectedAssets(candidate.tag,omittedAssets(candidate.tag,candidate.assets.map(a=>a.name))))) throw Error('release assets changed');
     for(const asset of candidate.assets) await api.download(asset,join(directory,asset.name));
     const actual=await attestCandidate(api,directory,notes,plan,candidate.tag,candidate.commit,candidate.release_id,templates);
     if(candidateFingerprint(candidate)!==candidateFingerprint(actual)) throw Error('release candidate changed after approval');
@@ -302,11 +306,11 @@ if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta
   let result: unknown;
   if(command==='select' && args.length===2) result=await selectCandidate(api,args[0],args[1]);
   else if(command==='intent' && args.length===1) result=validateReleaseIntent(JSON.parse(await smallFile(args[0])));
-  else if(command==='download' && args.length===4) {
-    await downloadCandidate(api,Number(args[0]),args[1],args[2],args[3]);result={release_id:Number(args[0]),downloaded:true};
-  } else if(command==='unsigned' && args.length===6) {
+  else if(command==='download' && (args.length===4 || args.length===5)) {
+    await downloadCandidate(api,Number(args[0]),args[1],args[2],args[3],parseOmittedTargets(args[4] ?? ''));result={release_id:Number(args[0]),downloaded:true};
+  } else if(command==='unsigned' && (args.length===6 || args.length===7)) {
     source(args[3],args[4]);
-    const candidate=await attestUnsignedCandidate(args[0],args[1],args[2],api.repository,args[3],args[4],args[5],await templatesForCommit(args[4]));
+    const candidate=await attestUnsignedCandidate(args[0],args[1],args[2],api.repository,args[3],args[4],args[5],await templatesForCommit(args[4]),parseOmittedTargets(args[6] ?? ''));
     result={candidate,candidate_sha256:candidateFingerprint(candidate)};
   } else if(command==='validate-unsigned' && args.length===4) {
     const candidate=validateUnsignedCandidate(unwrapCandidate(JSON.parse(await smallFile(args[3]))));
@@ -321,6 +325,6 @@ if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta
   } else if(command==='publish' && args.length===3) {
     const candidate=validateCandidate(unwrapCandidate(JSON.parse(await smallFile(args[0]))));
     result=await publishCandidate(api,candidate,args[1],args[2],await templatesForCommit(candidate.commit));
-  } else throw Error('usage: candidate.ts select TAG SHA | intent FILE | download RELEASE_ID DIR TAG SHA | unsigned DIR NOTES PLAN TAG SHA TAG_OBJECT | validate-unsigned DIR NOTES PLAN CANDIDATE | create-draft DIR NOTES PLAN UNSIGNED_CANDIDATE | attest DIR NOTES PLAN TAG SHA RELEASE_ID | publish CANDIDATE NOTES PLAN');
+  } else throw Error('usage: candidate.ts select TAG SHA | intent FILE | download RELEASE_ID DIR TAG SHA [OMITTED] | unsigned DIR NOTES PLAN TAG SHA TAG_OBJECT [OMITTED] | validate-unsigned DIR NOTES PLAN CANDIDATE | create-draft DIR NOTES PLAN UNSIGNED_CANDIDATE | attest DIR NOTES PLAN TAG SHA RELEASE_ID | publish CANDIDATE NOTES PLAN');
   process.stdout.write(JSON.stringify(result)+'\n');
 }

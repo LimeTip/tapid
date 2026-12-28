@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { deepEqual } from "node:assert/strict";
-import { OMITTED_TARGETS, OPTIONAL_TARGETS, TARGET_RUNNERS, buildMatrix, checksumLines, releaseTargets, releaseRecord, releaseVersion } from "./release.ts";
+import { TARGET_RUNNERS, buildMatrix, checksumLines, omittedFromNames, parseOmittedTargets, releaseTargets, releaseRecord, releaseVersion } from "./release.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const text = (path: string) => readFile(join(root, path), "utf8");
@@ -757,19 +757,40 @@ test("release targets keep Intel macOS only for releases through 0.0.15", () => 
 
 test("a release may ship without the Apple Silicon archive and nothing else", () => {
   const mac = "aarch64-apple-darwin";
-  const without = releaseTargets("9.9.9", { "9.9.9": [mac] });
+  const without = releaseTargets("9.9.9", [mac]);
   assertEquals(without.length, 4);
   assert(!without.includes(mac));
-  assert(releaseTargets("9.9.9", { "9.9.8": [mac] }).includes(mac));
-  for (const target of ["x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc"]) {
-    assertThrows(() => releaseTargets("9.9.9", { "9.9.9": [target] }), /cannot be omitted/);
+  assert(releaseTargets("9.9.9").includes(mac));
+  for (const target of ["x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc", "x86_64-apple-darwin"]) {
+    assertThrows(() => releaseTargets("9.9.9", [target]), /cannot be omitted/);
   }
+  assertThrows(() => parseOmittedTargets(`${mac},${mac}`), /duplicate/);
+  assertEquals(parseOmittedTargets("").length, 0);
 });
 
-test("recorded omissions are valid versions of optional targets", () => {
-  for (const [version, targets] of Object.entries(OMITTED_TARGETS)) {
-    releaseVersion(`v${version}`, version);
-    for (const target of targets) assert((OPTIONAL_TARGETS as readonly string[]).includes(target));
+test("omission is read only from an authenticated archive list, and only for the optional target", () => {
+  const names = (targets: string[]) => targets.map((target) => `tapid-9.9.9-${target}.tar.gz`);
+  assertEquals(omittedFromNames("9.9.9", names(releaseTargets("9.9.9"))).length, 0);
+  assertEquals(omittedFromNames("9.9.9", names(releaseTargets("9.9.9", ["aarch64-apple-darwin"]))).join(), "aarch64-apple-darwin");
+  // A missing required archive is not an omission, so exact-set checks still reject it.
+  const missingLinux = names(releaseTargets("9.9.9")).filter((name) => !name.includes("x86_64-unknown-linux-gnu"));
+  assertEquals(omittedFromNames("9.9.9", missingLinux).length, 0);
+});
+
+test("record and checksums for an omitted release cover exactly the shipped archives", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "tapid-release-omitted-"));
+  try {
+    const omitted = ["aarch64-apple-darwin"];
+    for (const target of releaseTargets("2.3.4", omitted)) await writeFile(join(directory, `tapid-2.3.4-${target}.tar.gz`), target);
+    const record = await releaseRecord(directory, "2.3.4", "https://example.test/v2.3.4", omitted);
+    assert(!record.includes("apple-darwin"));
+    assertEquals(record.trimEnd().split("\n").length, 5);
+    assert(!(await checksumLines(directory, "2.3.4", omitted)).includes("apple-darwin"));
+    await assertRejects(releaseRecord(directory, "2.3.4", "https://example.test/v2.3.4"), /expected exactly these archives/);
+    await rm(join(directory, "tapid-2.3.4-x86_64-unknown-linux-gnu.tar.gz"));
+    await assertRejects(checksumLines(directory, "2.3.4", omitted), /expected exactly these archives/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -781,4 +802,16 @@ test("build matrix has a runner for every shipped target", () => {
   }
   assert(buildMatrix("0.0.15").some((row) => row.runner === "macos-15-intel"));
   assert(buildMatrix("0.0.16").every((row) => row.binary === (row.target.includes("windows") ? "tapid.exe" : "tapid")));
+});
+
+test("the Apple Silicon omission is declared once at dispatch and reaches every stage that derives the asset set", async () => {
+  const coordinator = await text(".github/workflows/crates-publication.yml");
+  assert(coordinator.includes("omit_apple_silicon:"));
+  assertEquals(coordinator.split("omitted_targets: ${{ needs.preflight.outputs.omitted_targets }}").length - 1, 2);
+  const publication = await text(".github/workflows/release-publication.yml");
+  for (const call of ["release.ts checksums release", "release.ts metadata release", "bootstrap.ts release", "candidate.ts unsigned release", 'build-matrix "$version" "$OMITTED_TARGETS"']) assert(publication.includes(call));
+  assert(publication.split('"$OMITTED_TARGETS"').length - 1 >= 6);
+  const verify = await text(".github/workflows/release-draft-verify.yml");
+  assert(verify.includes('targets "$VERSION" "$OMITTED_TARGETS"'));
+  assert(verify.includes('build-matrix "$VERSION" "$OMITTED_TARGETS"'));
 });

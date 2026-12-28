@@ -88,7 +88,7 @@ test('complete ledger binds signed assets, authorization, plan, platforms and re
   // Use the canonical release asset order, independent of host collation.
   signed.assets.sort((a, b) => expectedAssets(unsigned.tag).indexOf(a.name) - expectedAssets(unsigned.tag).indexOf(b.name));
   const needs = Object.fromEntries(['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke', 'publish'].map(stage => [stage, { result: 'success' }]));
-  const names = platformJobs(unsigned.tag);
+  const names = platformJobs(unsigned.tag, unsigned.assets.map(asset => asset.name));
   const jobs = names.map((name, i) => ({ ...job, id: i + 1, name, conclusion: 'success' }));
   const files = {
     preparation_pr: 115,
@@ -187,10 +187,13 @@ test('summary renders missing-evidence reasons as text and links failed stage lo
   assert(!summary.includes('[click](https://example.invalid)'));
 });
 
-test('platform jobs follow the targets a release ships', async () => {
-  const { platformJobs } = await import('./evidence.ts');
-  const jobs = platformJobs('v0.0.16');
+test('platform jobs follow the archives an approved candidate lists', () => {
+  const names = (tag: string, omitted: string[] = []) => expectedAssets(tag, omitted);
+  const jobs = platformJobs('v0.0.16', names('v0.0.16'));
   assert.ok(jobs.includes('verify / Install and execute (macos-15)'));
   assert.ok(jobs.includes('smoke / Unix installer (macos-latest)'));
-  assert.ok(platformJobs('v0.0.15').includes('verify / Install and execute (macos-15-intel)'));
+  assert.ok(platformJobs('v0.0.15', names('v0.0.15')).includes('verify / Install and execute (macos-15-intel)'));
+  const without = platformJobs('v0.0.16', names('v0.0.16', ['aarch64-apple-darwin']));
+  assert.ok(!without.some(job => job.includes('macos')));
+  assert.ok(without.includes('verify / Install and execute (ubuntu-latest)'));
 });

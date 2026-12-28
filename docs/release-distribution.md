@@ -268,11 +268,15 @@ This is ten assets for the new release flow. Releases through 0.0.15 also includ
 
 ### Releasing without the Apple Silicon archive
 
-GitHub's hosted Apple Silicon runners can be unavailable for days, and a release must not wait for them. The Apple Silicon archive (`aarch64-apple-darwin`) is the only optional target. To ship a version without it, add `"X.Y.Z": ["aarch64-apple-darwin"]` to `OMITTED_TARGETS` in `tools/release/release.ts` in a reviewed change on main before preparing that release. Entries are never removed.
+GitHub's hosted Apple Silicon runners can be unavailable for days, and a release must not wait for them. The Apple Silicon archive (`aarch64-apple-darwin`) is the only optional target.
 
-A release listed there has four archives and nine assets. Every stage then derives its expectations from the same function: the build matrix, the candidate asset list, the signed record and `SHA256SUMS`, the generated installer pins, the draft install matrix, the public smoke inventory, and the completion ledger's required platform jobs. The macOS public smoke leg runs only when the selected, latest, and previous releases all ship the archive. Nothing infers the set from what happened to upload. The record states the archives that exist, and the approved candidate lists them, so a missing Linux or Windows archive still fails.
+When the macOS build job stays queued, cancel the release run before approval and dispatch **Release Tapid** again with `omit_apple_silicon` set. The coordinator passes `omitted_targets=aarch64-apple-darwin` to the build, the candidate, and the draft verification. The release then has four archives and nine assets. The unsigned candidate lists exactly those assets, so the single approval covers the smaller set. Nothing is signed or published before that approval, so cancelling loses nothing.
 
-On a Mac with no archive, `install.sh` and `tapid upgrade` stop with a message that points to `brew install limetip/tapid/tapid` (builds from source) or `cargo install tapid --locked`. Add the archive back by omitting the version from the table in the next release once a runner is available. A published release is immutable and is never amended.
+After approval every stage works from the approved list instead of a hardcoded one: the signed candidate's asset names drive draft creation, attestation, publication and the completion ledger's required platform jobs, and the signed record's rows drive public smoke. Only the Apple Silicon archive may be absent from any of these lists. A missing Linux or Windows archive is not an omission and still fails every exact-set check. A recovery run of a release that omitted the archive must set `omit_apple_silicon` again, or the draft no longer matches and verification fails. The macOS public smoke leg runs only when the selected, latest, and previous releases ship the archive.
+
+A published release is immutable and signed, so the Apple Silicon archive cannot be added to it later. It returns with the next release, which builds it again when a runner is available.
+
+On a Mac with no archive, `install.sh` and `tapid upgrade` stop with a message that points to `brew install limetip/tapid/tapid` (builds from source) or `cargo install tapid --locked`.
 
 ### Homebrew source formula
 

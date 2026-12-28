@@ -54,10 +54,6 @@ jobs:
       record_aware: ${{ steps.release.outputs.record_aware }}
       unix_matrix: ${{ steps.release.outputs.unix_matrix }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 22
@@ -134,12 +130,13 @@ jobs:
           if [ "$EVENT_NAME" = schedule ]; then
             printf 'unix_matrix=["ubuntu-latest"]\n' >> "$GITHUB_OUTPUT"
           else
-            # macOS runs only when every release it installs ships an Apple Silicon archive.
+            # macOS runs only when every release it installs ships an Apple Silicon archive; the signed record is verified later in the run.
             unix_matrix='["ubuntu-latest","macos-latest"]'
             for smoke_tag in "$tag" "$latest_tag" "$previous_tag"; do
               [ -n "$smoke_tag" ] || continue
-              smoke_targets="$(node --experimental-strip-types tools/release/release.ts targets "${smoke_tag#v}")"
-              grep -qx aarch64-apple-darwin <<<"$smoke_targets" || unix_matrix='["ubuntu-latest"]'
+              smoke_assets="$(gh api "repos/LimeTip/tapid/releases/tags/$smoke_tag" --jq '.assets[].name')"
+              # A record-bearing release that lists no Apple Silicon archive was published without it.
+              if grep -qx tapid-release-v1.tsv <<<"$smoke_assets" && ! grep -qx "tapid-${smoke_tag#v}-aarch64-apple-darwin.tar.gz" <<<"$smoke_assets"; then unix_matrix='["ubuntu-latest"]'; fi
             done
             printf 'unix_matrix=%s\n' "$unix_matrix" >> "$GITHUB_OUTPUT"
           fi
