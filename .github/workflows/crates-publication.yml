@@ -165,6 +165,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -174,6 +175,10 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 22
+      - name: Require an authorized releaser for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --experimental-strip-types tools/release/evidence.ts check-actor
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ needs.candidate.outputs.artifact_id }}
@@ -202,6 +207,7 @@ jobs:
     environment: crates-io-release
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -212,6 +218,10 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 22
+      - name: Require an authorized releaser for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --experimental-strip-types tools/release/evidence.ts check-actor
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:

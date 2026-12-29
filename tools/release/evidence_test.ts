@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { collectAuthorization as collect, parseReleasers, type Releaser } from './evidence.ts';
+import { collectAuthorization as collect, assertRunReleaser, parseReleasers, type Releaser } from './evidence.ts';
 import { expectedAssets, type UnsignedCandidate } from './candidate.ts';
 
 const candidate: UnsignedCandidate = {
@@ -205,4 +205,13 @@ test('summary renders missing-evidence reasons as text and links failed stage lo
   assert.match(summary, /job\/99/);
   assert(!summary.includes('<script>'));
   assert(!summary.includes('[click](https://example.invalid)'));
+});
+
+test('downstream reruns re-prove that the attempt was started by a listed releaser', async () => {
+  assert.equal((await assertRunReleaser(context, command(), releasers)).login, 'operator');
+  const stranger = { login: 'stranger', id: 99, type: 'User' };
+  await assert.rejects(assertRunReleaser(context, command({ run: { ...run, triggering_actor: stranger } }), releasers), /authorized releaser/);
+  await assert.rejects(assertRunReleaser(context, command({ run: { ...run, actor: stranger, triggering_actor: stranger } }), releasers), /authorized releaser/);
+  await assert.rejects(assertRunReleaser(context, command({ run: { ...run, head_branch: 'feature' } }), releasers), /identity mismatch/);
+  await assert.rejects(assertRunReleaser(context, command(), []), /authorized releaser/);
 });

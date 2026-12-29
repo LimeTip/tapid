@@ -16,4 +16,6 @@ The signing key stays an environment secret restricted to `main`, and workflows 
 
 GitHub no longer stops a release started by mistake or by someone who controls a releaser's account. An assistant session that works through a releaser's account can release when that person asks for a named version; that wait is a rule the assistant follows, not a GitHub control. Account security for every listed releaser carries the risk. Re-add a required reviewer on `stable-release` to restore a hard checkpoint; it is compatible with this design.
 
-Anyone with Write access can still dispatch the release workflow or the signing-key check, but they stop at the allowlist check before signing, and the key check runs only code already on `main`.
+Anyone with Write access can still dispatch the release workflow. It stops at the allowlist check before signing, and the `promote` and `publish` jobs repeat that check on every attempt, so a rerun of only a downstream job also needs a listed releaser. The signing-key check workflow is different: a writer can dispatch it and it does not read the allowlist. It runs only code already on `main`, and it validates the key without signing or publishing anything.
+
+Merging a release PR starts the release, because the merge changes `docs/releases/intent.json` on `main`. In click-free mode the merge is the release-start decision; the candidate summary is for monitoring, not a gate.

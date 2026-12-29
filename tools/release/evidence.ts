@@ -47,6 +47,16 @@ function authorizedReleaser(actor: { login?: unknown; id?: unknown; type?: unkno
   if (!match) throw Error('release must be started by an authorized releaser');
   return match;
 }
+/** Downstream jobs can be rerun alone, so each re-proves that the current attempt was started by a listed releaser. */
+export async function assertRunReleaser(context: RunContext, command: Command = gh, releasers: Releaser[] = []): Promise<Releaser> {
+  validateContext(context);
+  const run = JSON.parse(await command(['api', `repos/${context.repository}/actions/runs/${context.run_id}/attempts/${context.attempt}`]));
+  if (run.id !== context.run_id || run.run_attempt !== context.attempt || run.head_sha !== context.workflow_sha || run.head_branch !== 'main' ||
+      run.path !== '.github/workflows/crates-publication.yml' || !['push', 'workflow_dispatch'].includes(run.event)) throw Error('release run identity mismatch');
+  const initiator = authorizedReleaser(run.actor, releasers), triggering = authorizedReleaser(run.triggering_actor, releasers);
+  if (initiator.id !== triggering.id) throw Error('release initiator and triggering actor differ');
+  return initiator;
+}
 export async function collectAuthorization(context: RunContext, input: UnsignedCandidate, command: Command = gh, retained?: { authorization: Authorization; artifact_id: number }, releasers: Releaser[] = []): Promise<Authorization> {
   validateContext(context);
   const candidate = validateUnsignedCandidate(input);
@@ -205,7 +215,13 @@ export function renderLedger(ledger: ReturnType<typeof completionLedger>): strin
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [action, input, output] = process.argv.slice(2);
-  if (!['authorize', 'report'].includes(action) || !input || !output) throw Error('usage: evidence.ts authorize unsigned.json authorization.json | report artifacts output-directory');
+  if (action === 'check-actor' && !input && !output) {
+    const releasers = parseReleasers(await readFile('docs/releases/authorized-releasers.json', 'utf8'));
+    const releaser = await assertRunReleaser({ repository: process.env.GITHUB_REPOSITORY!, run_id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT), workflow_sha: process.env.GITHUB_SHA! }, gh, releasers);
+    console.log(`Run started by authorized releaser ${releaser.login}`);
+    process.exit(0);
+  }
+  if (!['authorize', 'report'].includes(action) || !input || !output) throw Error('usage: evidence.ts authorize unsigned.json authorization.json | report artifacts output-directory | check-actor');
   const context = {
     repository: process.env.GITHUB_REPOSITORY!, run_id: Number(process.env.GITHUB_RUN_ID),
     attempt: Number(process.env.GITHUB_RUN_ATTEMPT), workflow_sha: process.env.GITHUB_SHA!,
