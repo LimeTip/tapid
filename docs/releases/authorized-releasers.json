@@ -1,0 +1,8 @@
+{
+  "schema": "tapid-authorized-releasers-v1",
+  "releasers": [
+    { "login": "arvid-berndtsson", "id": 103070833 },
+    { "login": "doug-fostery", "id": 263398283 },
+    { "login": "mossquill", "id": 343972801 }
+  ]
+}
