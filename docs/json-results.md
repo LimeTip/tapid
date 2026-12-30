@@ -738,6 +738,14 @@ has `outcome: "failure"`, `data: null`, incomplete coverage, and a hook with
 `reason: "authenticated_output_missing_or_mismatched"`. Earlier observations stay
 in the report, while `changes.state` describes preservation or rollback.
 
+The initial package-security gate emits
+`POLICY_SECURITY_EVIDENCE_UNAVAILABLE` as an operational error when any configured
+security rule is required. `changes.state` is `unchanged` and dependency hooks
+have not executed. Advisory-only requirements use the same code in `warnings`
+and do not block installation; no security coverage is established. There is no
+evidence-backed allow result or per-package security coverage report yet. The
+[policy configuration](../crates/tapid-policy/README.md) documents this initial
+implementation's limits.
 ## Structured dependency edits
 
 `tapid --json edit-dependencies --file edits.json` accepts one regular UTF-8 JSON
@@ -836,3 +844,27 @@ or reconstruct historical ownership or ordering. Optional operation IDs and dura
 completion records are deferred; no historical operation query is provided. The
 [controlled workflow evaluation](testing.md#bounded-wait-and-lost-response-evaluation)
 does not measure production response-loss frequency.
+
+## Release-age policy report
+
+While the rule is active, which is the default, install, add and update results carry
+`data.policy.rules`, a list with one entry for the rule `release-age`:
+
+```json
+{"rule":"release-age","mode":"enforce","source":"default","cooldown_seconds":86400,
+ "unknown_publication_time":"report","evaluated":42,"kept_locked":120,"unchecked_count":1,
+ "unchecked":[{"package":"some-pkg","version":"2.0.0","code":"POLICY_RELEASE_AGE_UNKNOWN"}],
+ "fast_path_unavailable":"RELEASE_AGE_FAST_PATH_NO_PROVIDER","held_back":3,"rejected":[{"package":"left-pad","version":"1.3.1","code":"POLICY_RELEASE_AGE_COOLDOWN"}],
+ "warned":[],"fast_path":[],"bypasses":[{"package":"left-pad","version":"1.3.0",
+ "reason":"hotfix reviewed in SEC-12","source":"policy_file"}],"omitted":0}
+```
+
+`source` is `default` or `project_file`. `evaluated` and `held_back` count candidate
+versions fetched this run, not selected packages; `kept_locked` counts candidates the
+existing lockfile selected, which are never held back. `unchecked` lists candidates
+allowed without a publication time, and `fast_path_unavailable` is `null` when
+authenticated advisory evidence was supplied. `rejected`, `warned`, `fast_path` and `bypasses` list at most 100 entries
+each; `omitted` counts the rest. `source` is `policy_file` or `flag`. `code` is
+`POLICY_RELEASE_AGE_COOLDOWN`, or `POLICY_RELEASE_AGE_UNKNOWN` when the registry gave no
+publication time. A held-back candidate also appears under `candidate_exclusions` with
+reason `release_age_cooldown` when it matters to a failed or narrowed resolution.

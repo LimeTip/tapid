@@ -7,6 +7,9 @@ pub(crate) fn installed(report: &InstallReport, operation: &str) -> ExitCode {
     let mut result = envelope(operation, "success", Some(&report.outcome));
     result["data"] = json!({"package_count": report.package_count, "replayed": report.replayed});
     candidate_exclusions(&mut result, &report.candidate_exclusions);
+    if let Some(release_age) = &report.release_age {
+        result["data"]["policy"] = json!({"rules": [release_age]});
+    }
     if operation == "update" {
         let mut truncated = Vec::new();
         let changes = report
