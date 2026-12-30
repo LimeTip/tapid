@@ -882,7 +882,10 @@ While the rule is active, which is the default, install, add and update results 
  "reason":"hotfix reviewed in SEC-12","source":"policy_file"}],"omitted":0}
 ```
 
-`times_unavailable_count` counts candidates whose publication times exist but could not
+With `advisory-hints = "osv"`, `hints` lists held-back versions that unsigned OSV data says
+fix an advisory in the locked version (`package`, `held_back_version`, `locked_version`,
+`advisories`), and `hints_unavailable` carries a stable code when OSV could not be used.
+Hints never change what was selected or held back. `times_unavailable_count` counts candidates whose publication times exist but could not
 be fetched (the full document exceeded the response bound). They are held back under
 `enforce`, with `rejected[].code` `POLICY_RELEASE_AGE_TIMES_UNAVAILABLE`, and are not
 counted as unchecked. `source` is `default` or `project_file`. `evaluated` and `held_back` count candidate
