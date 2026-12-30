@@ -1,0 +1,266 @@
+//! Bounded background retrieval of registry metadata ahead of resolution.
+//!
+//! Workers only fetch and parse documents. Release-age and provenance policy,
+//! record normalization and every resolution decision stay on the consumer in
+//! resolution order, so results and reports do not depend on request timing.
+//! A request is made only for a package whose route and transport the consumer
+//! already validated, so credentials never reach an origin a normal fetch would
+//! not use. A worker error is kept until the consumer asks for that package; a
+//! prediction that resolution never needs costs bandwidth and nothing else.
+use std::collections::BTreeMap;
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread::JoinHandle;
+
+use tapid_core::{PackageName, PackageSource, RegistryOrigin};
+use tapid_registry_client::{HttpsTransport, RegistryArtifact, RegistryClientError};
+
+use super::fetch_artifacts;
+
+/// Simultaneous registry requests.
+const WORKERS: usize = 8;
+/// Requests queued or running at once, which also bounds retained documents.
+const MAX_OUTSTANDING: usize = 32;
+
+type Key = (PackageSource, PackageName);
+type Fetched = Result<Vec<RegistryArtifact>, RegistryClientError>;
+
+enum Slot {
+    Pending,
+    Done(Fetched),
+}
+
+struct Job {
+    key: Key,
+    transport: Arc<HttpsTransport>,
+    registry: RegistryOrigin,
+    allow_missing_integrity: bool,
+    quiet_before: Option<i64>,
+}
+
+#[derive(Default)]
+struct State {
+    slots: BTreeMap<Key, Slot>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    done: Condvar,
+}
+
+type FetchFn = dyn Fn(&Job) -> Fetched + Send + Sync;
+
+pub(super) struct Prefetcher {
+    shared: Arc<Shared>,
+    jobs: Option<mpsc::Sender<Job>>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl Prefetcher {
+    pub(super) fn new() -> Self {
+        Self::with_fetch(|job| {
+            fetch_artifacts(
+                &job.transport,
+                &job.registry,
+                &job.key.1,
+                job.allow_missing_integrity,
+                job.quiet_before,
+            )
+        })
+    }
+
+    fn with_fetch(fetch: impl Fn(&Job) -> Fetched + Send + Sync + 'static) -> Self {
+        let fetch: Arc<FetchFn> = Arc::new(fetch);
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            done: Condvar::new(),
+        });
+        let (jobs, queue) = mpsc::channel::<Job>();
+        let queue = Arc::new(Mutex::new(queue));
+        let workers = (0..WORKERS)
+            .map(|_| {
+                let shared = Arc::clone(&shared);
+                let queue = Arc::clone(&queue);
+                let fetch = Arc::clone(&fetch);
+                std::thread::spawn(move || {
+                    loop {
+                        let job = match queue.lock() {
+                            Ok(queue) => queue.recv(),
+                            Err(_) => return,
+                        };
+                        let Ok(job) = job else { return };
+                        // A panic drops the slot, so the consumer fetches it directly
+                        // instead of waiting for a result that will never arrive.
+                        let fetched =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&job)));
+                        let Ok(mut state) = shared.state.lock() else {
+                            return;
+                        };
+                        match fetched {
+                            Ok(fetched) => {
+                                state.slots.insert(job.key, Slot::Done(fetched));
+                            }
+                            Err(_) => {
+                                state.slots.remove(&job.key);
+                            }
+                        }
+                        shared.done.notify_all();
+                    }
+                })
+            })
+            .collect();
+        Self {
+            shared,
+            jobs: Some(jobs),
+            workers,
+        }
+    }
+
+    /// Queues a request unless it is already queued, finished, or the bound is reached.
+    pub(super) fn request(
+        &self,
+        registry: &PackageSource,
+        name: &PackageName,
+        transport: Arc<HttpsTransport>,
+        allow_missing_integrity: bool,
+        quiet_before: Option<i64>,
+    ) {
+        let (Some(origin), Some(jobs)) = (registry.registry(), &self.jobs) else {
+            return;
+        };
+        let key = (registry.clone(), name.clone());
+        let Ok(mut state) = self.shared.state.lock() else {
+            return;
+        };
+        if state.slots.contains_key(&key) || state.slots.len() >= MAX_OUTSTANDING {
+            return;
+        }
+        state.slots.insert(key.clone(), Slot::Pending);
+        let job = Job {
+            key: key.clone(),
+            transport,
+            registry: origin.clone(),
+            allow_missing_integrity,
+            quiet_before,
+        };
+        if jobs.send(job).is_err() {
+            state.slots.remove(&key);
+        }
+    }
+
+    /// Returns the finished result for a requested package, waiting if it is
+    /// still running, or `None` when it was never requested.
+    pub(super) fn take(&self, registry: &PackageSource, name: &PackageName) -> Option<Fetched> {
+        let key = (registry.clone(), name.clone());
+        let mut state = self.shared.state.lock().ok()?;
+        loop {
+            match state.slots.get(&key)? {
+                Slot::Done(_) => {
+                    return match state.slots.remove(&key) {
+                        Some(Slot::Done(fetched)) => Some(fetched),
+                        _ => None,
+                    };
+                }
+                Slot::Pending => state = self.shared.done.wait(state).ok()?,
+            }
+        }
+    }
+}
+
+impl Drop for Prefetcher {
+    fn drop(&mut self) {
+        // Closing the queue stops idle workers; running requests finish first.
+        self.jobs.take();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    fn source(name: &str) -> (PackageSource, PackageName) {
+        (
+            "https://registry.npmjs.org".parse().unwrap(),
+            name.parse().unwrap(),
+        )
+    }
+
+    fn transport() -> Arc<HttpsTransport> {
+        Arc::new(
+            HttpsTransport::authenticated_metadata(
+                ["https://registry.npmjs.org".to_owned()],
+                std::iter::empty(),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn requests_run_concurrently_within_the_worker_limit_and_return_by_package() {
+        let running = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let (running_in, peak_in) = (Arc::clone(&running), Arc::clone(&peak));
+        let prefetcher = Prefetcher::with_fetch(move |_| {
+            let now = running_in.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_in.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(40));
+            running_in.fetch_sub(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        });
+        let transport = transport();
+        let names: Vec<_> = (0..MAX_OUTSTANDING).map(|n| format!("pkg-{n}")).collect();
+        for name in &names {
+            let (registry, name) = source(name);
+            prefetcher.request(&registry, &name, Arc::clone(&transport), false, None);
+        }
+        for name in &names {
+            let (registry, name) = source(name);
+            assert!(prefetcher.take(&registry, &name).unwrap().is_ok());
+        }
+        let peak = peak.load(Ordering::SeqCst);
+        assert!(peak > 1, "requests never overlapped");
+        assert!(peak <= WORKERS, "{peak} simultaneous requests");
+        let (registry, name) = source("never-requested");
+        assert!(prefetcher.take(&registry, &name).is_none());
+    }
+
+    #[test]
+    fn requests_beyond_the_outstanding_bound_are_left_to_the_ordinary_fetch() {
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate = Arc::clone(&release);
+        let prefetcher = Prefetcher::with_fetch(move |_| {
+            let (open, changed) = &*gate;
+            let mut open = open.lock().unwrap();
+            while !*open {
+                open = changed.wait(open).unwrap();
+            }
+            Ok(Vec::new())
+        });
+        let transport = transport();
+        for n in 0..MAX_OUTSTANDING + 8 {
+            let (registry, name) = source(&format!("pkg-{n}"));
+            prefetcher.request(&registry, &name, Arc::clone(&transport), false, None);
+        }
+        {
+            let (open, changed) = &*release;
+            *open.lock().unwrap() = true;
+            changed.notify_all();
+        }
+        let (registry, name) = source(&format!("pkg-{}", MAX_OUTSTANDING + 7));
+        assert!(prefetcher.take(&registry, &name).is_none());
+        let (registry, name) = source("pkg-0");
+        assert!(prefetcher.take(&registry, &name).unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_panicking_fetch_is_dropped_so_the_consumer_never_waits_for_it() {
+        let prefetcher = Prefetcher::with_fetch(|_| panic!("worker failure"));
+        let (registry, name) = source("broken");
+        prefetcher.request(&registry, &name, transport(), false, None);
+        assert!(prefetcher.take(&registry, &name).is_none());
+    }
+}

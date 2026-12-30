@@ -26,6 +26,7 @@ use resolution::{
 };
 pub(crate) use resolution::{manifest_overrides, manifest_roots};
 
+mod prefetch;
 mod routing;
 pub(crate) use routing::metadata_transport_for_package;
 #[cfg(test)]
@@ -1057,6 +1058,57 @@ fn could_be_downgrade(history: &[History], record: &PackageRecord) -> bool {
                 .all(|other| other.version < record.version))
 }
 
+/// Publication-time cut-off for abbreviated npm metadata, or `None` when no rule
+/// needs per-version times. A package untouched for longer than every active
+/// rule's horizon needs no times or attestation claims: nothing in it can be recent.
+fn quiet_before(registry_config: &crate::registry::RegistryConfig) -> Option<i64> {
+    if registry_config.release_age().is_none() && registry_config.provenance().is_none() {
+        return None;
+    }
+    let horizon = [
+        registry_config
+            .release_age()
+            .map(|policy| policy.cooldown_seconds()),
+        registry_config
+            .provenance()
+            .map(|policy| policy.window().horizon_seconds()),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(0);
+    Some(if horizon == u64::MAX {
+        i64::MIN
+    } else {
+        time::OffsetDateTime::now_utc()
+            .unix_timestamp()
+            .saturating_sub(i64::try_from(horizon).unwrap_or(i64::MAX))
+    })
+}
+
+/// Network and parsing only: it needs no configuration or shared state, so
+/// background workers can run it. Policy is applied later, in resolution order.
+pub(super) fn fetch_artifacts(
+    transport: &HttpsTransport,
+    registry: &RegistryOrigin,
+    name: &PackageName,
+    allow_missing_integrity: bool,
+    quiet_before: Option<i64>,
+) -> Result<Vec<RegistryArtifact>, tapid_registry_client::RegistryClientError> {
+    if registry.to_string() == JSR {
+        JsrRegistry::new(transport, registry.clone()).fetch(&name.to_string())
+    } else if let Some(quiet_before) = quiet_before {
+        NpmRegistry::new(transport, registry.clone()).fetch_with_publication_times(
+            &name.to_string(),
+            allow_missing_integrity,
+            quiet_before,
+        )
+    } else {
+        NpmRegistry::new(transport, registry.clone())
+            .fetch_with_options(&name.to_string(), allow_missing_integrity)
+    }
+}
+
 fn remote_records(
     transport: &HttpsTransport,
     registry_config: &crate::registry::RegistryConfig,
@@ -1064,6 +1116,7 @@ fn remote_records(
     name: &PackageName,
     allow_missing_integrity: bool,
     locked: &BTreeSet<(PackageSource, PackageName, PackageVersion)>,
+    prefetched: Option<Result<Vec<RegistryArtifact>, tapid_registry_client::RegistryClientError>>,
 ) -> Result<Vec<PackageRecord>, OperationalError> {
     if registry.to_string() != JSR {
         let route = registry_config.route(name.as_str())?;
@@ -1077,38 +1130,15 @@ fn remote_records(
             ));
         }
     }
-    let artifacts: Vec<RegistryArtifact> = if registry.to_string() == JSR {
-        JsrRegistry::new(transport, registry.clone()).fetch(&name.to_string())
-    } else if registry_config.release_age().is_some() || registry_config.provenance().is_some() {
-        // A package untouched for longer than every active rule's horizon needs no
-        // per-version times or attestation claims: nothing in it can be recent.
-        let horizon = [
-            registry_config
-                .release_age()
-                .map(|policy| policy.cooldown_seconds()),
-            registry_config
-                .provenance()
-                .map(|policy| policy.window().horizon_seconds()),
-        ]
-        .into_iter()
-        .flatten()
-        .max()
-        .unwrap_or(0);
-        let quiet_before = if horizon == u64::MAX {
-            i64::MIN
-        } else {
-            time::OffsetDateTime::now_utc()
-                .unix_timestamp()
-                .saturating_sub(i64::try_from(horizon).unwrap_or(i64::MAX))
-        };
-        NpmRegistry::new(transport, registry.clone()).fetch_with_publication_times(
-            &name.to_string(),
+    let artifacts = match prefetched {
+        Some(result) => result,
+        None => fetch_artifacts(
+            transport,
+            registry,
+            name,
             allow_missing_integrity,
-            quiet_before,
-        )
-    } else {
-        NpmRegistry::new(transport, registry.clone())
-            .fetch_with_options(&name.to_string(), allow_missing_integrity)
+            quiet_before(registry_config),
+        ),
     }
     .map_err(|e| {
         OperationalError::from(e).context(format!("cannot fetch metadata for {registry}:{name}"))

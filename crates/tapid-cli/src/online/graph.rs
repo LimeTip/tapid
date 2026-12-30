@@ -160,7 +160,7 @@ pub(super) fn resolve_package_graph(
         )?;
     }
     let configured_origins = registry_config.configured_origins();
-    let mut metadata_transports = BTreeMap::<(String, String), HttpsTransport>::new();
+    let mut metadata_transports = routing::TransportCache::new();
     let preferred = previous_lock
         .map(|lock| {
             locked::reusable_locked_packages(lock).map(|packages| {
@@ -252,6 +252,22 @@ pub(super) fn resolve_package_graph(
                 })
         });
     let mut metadata = BTreeMap::<(PackageSource, PackageName), Vec<PackageRecord>>::new();
+    // Registry documents are fetched concurrently ahead of resolution, which
+    // still consumes them one package at a time, in its own order.
+    let prefetcher = fixture.is_none().then(prefetch::Prefetcher::new);
+    if let Some(prefetcher) = &prefetcher {
+        for root in roots.iter().filter(|root| !root.requirement.is_alias()) {
+            request_prefetch(
+                prefetcher,
+                &mut metadata_transports,
+                registry_config,
+                &configured_origins,
+                allow_missing_integrity,
+                &root.registry,
+                &root.name,
+            );
+        }
+    }
     let mut fetch_records = |registry: &PackageSource, name: &PackageName| {
         let key = (registry.clone(), name.clone());
         if let Some(records) = metadata.get(&key) {
@@ -285,14 +301,36 @@ pub(super) fn resolve_package_graph(
                 name,
                 &configured_origins,
             )?;
-            remote_records(
+            let prefetched = prefetcher
+                .as_ref()
+                .and_then(|prefetcher| prefetcher.take(&key.0, &key.1));
+            let records = remote_records(
                 transport,
                 registry_config,
                 registry,
                 name,
                 allow_missing_integrity,
                 &locked_versions,
-            )?
+                prefetched,
+            )?;
+            if let Some(prefetcher) = &prefetcher {
+                for (source, dependency) in
+                    predicted_dependencies(registry_config, &key.0, &records)
+                {
+                    if !metadata.contains_key(&(source.clone(), dependency.clone())) {
+                        request_prefetch(
+                            prefetcher,
+                            &mut metadata_transports,
+                            registry_config,
+                            &configured_origins,
+                            allow_missing_integrity,
+                            &source,
+                            &dependency,
+                        );
+                    }
+                }
+            }
+            records
         };
         if !resolving.get() || save_peer_metadata {
             Ok(metadata.entry(key).or_insert(records).clone())
@@ -392,6 +430,72 @@ pub(super) fn workspace_registry_target<'a>(
             "no selected registry package satisfies workspace member dependency '{}' ({:?})",
             dependency.manifest_name, dependency.requirement
         )))
+}
+
+/// Queues one package when its route and credentials are valid for it; any
+/// problem is left for the ordinary fetch to report, if resolution needs it.
+fn request_prefetch(
+    prefetcher: &prefetch::Prefetcher,
+    transports: &mut routing::TransportCache,
+    registry_config: &crate::registry::RegistryConfig,
+    allowed_origins: &[String],
+    allow_missing_integrity: bool,
+    registry: &PackageSource,
+    name: &PackageName,
+) {
+    let Some(origin) = registry.registry() else {
+        return;
+    };
+    if let Ok(transport) = routing::metadata_transport_handle_for_package(
+        transports,
+        registry_config,
+        origin,
+        name,
+        allowed_origins,
+    ) {
+        prefetcher.request(
+            registry,
+            name,
+            transport,
+            allow_missing_integrity,
+            quiet_before(registry_config),
+        );
+    }
+}
+
+/// Dependencies of the highest stable version, which resolution most often
+/// selects. Aliases, URLs and JSR parents are left to the ordinary fetch.
+pub(super) fn predicted_dependencies(
+    registry_config: &crate::registry::RegistryConfig,
+    parent: &PackageSource,
+    records: &[PackageRecord],
+) -> Vec<(PackageSource, PackageName)> {
+    if parent
+        .registry()
+        .is_none_or(|origin| origin.to_string() == JSR)
+    {
+        return Vec::new();
+    }
+    let Some(latest) = records
+        .iter()
+        .filter(|record| record.version.prerelease().is_none())
+        .filter(|record| current_platform_matches(&record.platform))
+        .max_by(|left, right| left.version.cmp(&right.version))
+    else {
+        return Vec::new();
+    };
+    latest
+        .dependencies
+        .iter()
+        .filter(|(_, requirement)| !requirement.contains(':'))
+        .filter_map(|(name, _)| {
+            let name: PackageName = name.parse().ok()?;
+            let source = registry_config
+                .registry_for_dependency(parent, &name)
+                .ok()?;
+            Some((source, name))
+        })
+        .collect()
 }
 
 #[cfg(test)]
