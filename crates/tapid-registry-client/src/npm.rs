@@ -465,8 +465,17 @@ pub(super) fn parse_npm_object(
                     .ok()
             })
             .map(time::OffsetDateTime::unix_timestamp);
+        // Only SLSA provenance counts. npm also lists a registry-signed "publish"
+        // attestation under the same URL, which says nothing about the build.
+        let has_attestation = dist
+            .get("attestations")
+            .and_then(|attestations| attestations.get("provenance"))
+            .and_then(|provenance| provenance.get("predicateType"))
+            .and_then(serde_json::Value::as_str)
+            == Some("https://slsa.dev/provenance/v1");
         artifacts.push(RegistryArtifact {
             published_at,
+            has_attestation,
             publication_times_unavailable: false,
             dist_tags: tags
                 .iter()
@@ -728,6 +737,35 @@ mod tests {
                 }),
             }
         }
+    }
+
+    #[test]
+    fn only_slsa_provenance_counts_as_an_attestation() {
+        let integrity = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+        let version = |v: &str, attestations: serde_json::Value| {
+            let mut dist = serde_json::json!({"tarball": format!("https://cdn.example/{v}.tgz"), "integrity": integrity});
+            if !attestations.is_null() {
+                dist["attestations"] = attestations;
+            }
+            serde_json::json!({"name": "foo", "version": v, "dist": dist})
+        };
+        let url = "https://registry.npmjs.org/-/npm/v1/attestations/foo@1.0.0";
+        let body = serde_json::json!({"name": "foo", "versions": {
+            "1.0.0": version("1.0.0", serde_json::json!({"url": url, "provenance": {"predicateType": "https://slsa.dev/provenance/v1"}})),
+            "1.1.0": version("1.1.0", serde_json::json!({"url": url})),
+            "1.2.0": version("1.2.0", serde_json::Value::Null),
+            "1.3.0": version("1.3.0", serde_json::json!({"url": url, "provenance": {"predicateType": "https://example.test/other"}})),
+        }});
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let name = "foo".parse().unwrap();
+        let artifacts =
+            parse_npm(&origin, &name, &serde_json::to_vec(&body).unwrap(), false).unwrap();
+        let attested: Vec<String> = artifacts
+            .iter()
+            .filter(|artifact| artifact.has_attestation)
+            .map(|artifact| artifact.identity.version.to_string())
+            .collect();
+        assert_eq!(attested, ["1.0.0"]);
     }
 
     #[test]

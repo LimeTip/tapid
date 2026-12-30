@@ -26,6 +26,9 @@ pub(crate) struct ExecutionOverrides {
     pub(crate) unattended: Option<bool>,
     /// Collects what the release-age rule did across every configuration load.
     pub(crate) release_age_sink: crate::registry::ReleaseAgeSink,
+    /// Flag layer and report collector for the provenance-downgrade rule.
+    pub(crate) provenance: tapid_policy::provenance::Overlay,
+    pub(crate) provenance_sink: crate::registry::ProvenanceSink,
     /// Fixed versions from authenticated advisory evidence; empty keeps the fast path closed.
     pub(crate) fix_index: tapid_policy::release_age::FixIndex,
 }

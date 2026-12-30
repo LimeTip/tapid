@@ -435,6 +435,10 @@ struct PackageRecord {
     release_age_hold: ReleaseAgeHold,
     /// Publication times exist but were not fetched; see `ReleaseAgeHold::TimesUnavailable`.
     publication_times_unavailable: bool,
+    /// The registry reports SLSA provenance for this version; unverified.
+    has_attestation: bool,
+    /// Set when the provenance rule holds this candidate back from resolution.
+    provenance_hold: bool,
 }
 
 fn digest(data: &[u8]) -> ArtifactDigest {
@@ -908,6 +912,151 @@ fn apply_release_age(
     }
 }
 
+/// The release line a version belongs to: its major version, or major and minor
+/// below 1.0, where npm treats a minor bump as breaking.
+fn release_line(version: &PackageVersion) -> (u64, u64) {
+    if version.major() == 0 {
+        (0, version.minor())
+    } else {
+        (version.major(), 0)
+    }
+}
+
+/// Evaluates the provenance-downgrade rule over one package's fetched versions and
+/// marks held-back candidates so resolution treats them as absent.
+///
+/// A version with no provenance is held back, while it is recent, in two cases:
+/// - an earlier version in the same release line had provenance; or
+/// - it is a new highest version, above everything published before it, and any
+///   earlier version had provenance. That is what `latest` resolves to, so a stolen
+///   token publishing a new major is caught.
+///
+/// After the policy window (30 days by default) the version is allowed and reported, so a
+/// security fix that ships without provenance is not held back for good. A security
+/// backport to an older line is neither case, so it passes unless that line had
+/// provenance. "Earlier" is registry publication time, not semver. Locked selections
+/// are never held back.
+fn apply_provenance(
+    records: &mut [PackageRecord],
+    config: &crate::registry::RegistryConfig,
+    locked: &BTreeSet<(PackageSource, PackageName, PackageVersion)>,
+    now: i64,
+) {
+    let Some(policy) = config.provenance() else {
+        return;
+    };
+    let mut history: Vec<History> = records
+        .iter()
+        .map(|record| History {
+            version: record.version.clone(),
+            line: release_line(&record.version),
+            published_at: record.published_at,
+            attested: record.has_attestation,
+            held: false,
+        })
+        .collect();
+    // Oldest first, so a version this rule holds back is known before any later
+    // version is compared with it. Versions without a time go last.
+    let mut order: Vec<usize> = (0..records.len()).collect();
+    order.sort_by_key(|&index| {
+        (
+            records[index].published_at.is_none(),
+            records[index].published_at,
+        )
+    });
+    for index in order {
+        let record = &mut records[index];
+        if locked.contains(&(
+            record.registry.clone(),
+            record.name.clone(),
+            record.version.clone(),
+        )) {
+            record.provenance_hold = false;
+            config.record_locked_provenance();
+            continue;
+        }
+        let name = record.name.to_string();
+        let version = record.version.to_string();
+        let attested_before = attested_before(&history, record);
+        let prior = match &attested_before {
+            Some(version) => tapid_policy::provenance::Prior::Attested(version),
+            // The registry has times but they could not be fetched, so nothing here can be
+            // ordered or compared; report it as not checked.
+            None if record.publication_times_unavailable => {
+                tapid_policy::provenance::Prior::Unordered
+            }
+            None if record.published_at.is_none() && could_be_downgrade(&history, record) => {
+                tapid_policy::provenance::Prior::Unordered
+            }
+            None => tapid_policy::provenance::Prior::None,
+        };
+        let candidate = tapid_policy::provenance::Candidate {
+            package: &name,
+            version: &version,
+            published_at: record.published_at,
+            attested: record.has_attestation,
+            prior,
+        };
+        let verdict = policy.evaluate(&candidate, now);
+        record.provenance_hold = matches!(verdict, tapid_policy::provenance::Verdict::Rejected);
+        history[index].held = record.provenance_hold;
+        config.record_provenance(&candidate, &verdict);
+    }
+}
+
+struct History {
+    version: PackageVersion,
+    line: (u64, u64),
+    published_at: Option<i64>,
+    attested: bool,
+    /// This rule held the version back. It then no longer counts as published
+    /// history, so a held-back release cannot stop a later one from being checked.
+    held: bool,
+}
+
+/// The attested version that makes `record` a downgrade, if any: the latest earlier
+/// attested version in its release line, else, for a new highest version, the latest
+/// earlier attested version of any line. Held-back versions are not part of the
+/// baseline for "new highest".
+fn attested_before(history: &[History], record: &PackageRecord) -> Option<String> {
+    let published = record.published_at?;
+    let line = release_line(&record.version);
+    let earlier = || {
+        history
+            .iter()
+            .filter(|other| other.published_at.is_some_and(|time| time < published))
+    };
+    let latest_attested = |same_line: bool| {
+        earlier()
+            .filter(|other| other.attested && (!same_line || other.line == line))
+            .max_by_key(|other| other.published_at)
+            .map(|other| other.version.to_string())
+    };
+    latest_attested(true).or_else(|| {
+        earlier()
+            .filter(|other| !other.held)
+            .all(|other| other.version < record.version)
+            .then(|| latest_attested(false))
+            .flatten()
+    })
+}
+
+/// For a candidate with no publication time: whether it could be a downgrade, so the
+/// report says its order was not checked. That is the case when its release line has
+/// an attested version, or when it is above every other version and any version at
+/// all has an attestation (it might be the new highest).
+fn could_be_downgrade(history: &[History], record: &PackageRecord) -> bool {
+    let line = release_line(&record.version);
+    history
+        .iter()
+        .any(|other| other.attested && other.line == line)
+        || (history.iter().any(|other| other.attested)
+            && history
+                .iter()
+                .filter(|other| other.version != record.version)
+                .all(|other| other.version < record.version))
+}
+
 fn remote_records(
     transport: &HttpsTransport,
     registry_config: &crate::registry::RegistryConfig,
@@ -930,11 +1079,28 @@ fn remote_records(
     }
     let artifacts: Vec<RegistryArtifact> = if registry.to_string() == JSR {
         JsrRegistry::new(transport, registry.clone()).fetch(&name.to_string())
-    } else if let Some(policy) = registry_config.release_age() {
-        // A package untouched for longer than the cooldown needs no per-version times.
-        let quiet_before = time::OffsetDateTime::now_utc()
-            .unix_timestamp()
-            .saturating_sub(i64::try_from(policy.cooldown_seconds()).unwrap_or(i64::MAX));
+    } else if registry_config.release_age().is_some() || registry_config.provenance().is_some() {
+        // A package untouched for longer than every active rule's horizon needs no
+        // per-version times or attestation claims: nothing in it can be recent.
+        let horizon = [
+            registry_config
+                .release_age()
+                .map(|policy| policy.cooldown_seconds()),
+            registry_config
+                .provenance()
+                .map(|policy| policy.window().horizon_seconds()),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(0);
+        let quiet_before = if horizon == u64::MAX {
+            i64::MIN
+        } else {
+            time::OffsetDateTime::now_utc()
+                .unix_timestamp()
+                .saturating_sub(i64::try_from(horizon).unwrap_or(i64::MAX))
+        };
         NpmRegistry::new(transport, registry.clone()).fetch_with_publication_times(
             &name.to_string(),
             allow_missing_integrity,
@@ -983,14 +1149,13 @@ fn remote_records(
             published_at: a.published_at,
             publication_times_unavailable: a.publication_times_unavailable,
             release_age_hold: ReleaseAgeHold::None,
+            has_attestation: a.has_attestation,
+            provenance_hold: false,
         })
         .collect();
-    apply_release_age(
-        &mut records,
-        registry_config,
-        locked,
-        time::OffsetDateTime::now_utc().unix_timestamp(),
-    );
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    apply_provenance(&mut records, registry_config, locked, now);
+    apply_release_age(&mut records, registry_config, locked, now);
     Ok(records)
 }
 

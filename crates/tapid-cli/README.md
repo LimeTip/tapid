@@ -300,6 +300,30 @@ bypass with its source and reason. Only npm-protocol registry metadata is evalua
 publication time; `--registry-fixture` and copied sources are operator-supplied and
 exempt.
 
+### Provenance downgrade
+
+`[policy.provenance]` in `tapid.toml` holds back a version that has no npm provenance
+when an earlier version in the same release line had it, or when it is a new highest
+version and any earlier version had it. A release line is a major version, or a minor
+version below 1.0. "Earlier" is the registry's publication time, so
+a patch published after an attested release is judged against it, while a security
+backport to an older major is not. The rule is on by default; `mode` is `enforce`,
+`warn` or `off`, `window` is how long a version without provenance stays held back
+(seconds, 2592000 or 30 days by default, or `"always"`), and `[[policy.provenance.exceptions]]` allow one exact `package` and
+`version` with a `reason` until `expires`. Online resolution treats a held-back version
+as absent, so another compatible version is chosen, possibly an older one, or resolution fails with candidate
+exclusion `provenance_downgrade` (`PROVENANCE_DOWNGRADE`) and an exception snippet. Versions
+in `tapid.lock`, offline and frozen replay, registries that report no attestations, and
+packages that never had provenance are unaffected. `tapid install` accepts
+`--provenance-policy`, `--provenance-window DURATION|always` and
+`--provenance-bypass NAME@VERSION=REASON` with the same limits as the release-age flags;
+a shorter window, like any weakening, needs a terminal. After the window a version without
+provenance is allowed and reported as `aged`, so a security fix that shipped without
+provenance is not held back for good. A held-back version can mean an older version is used,
+and the output and report say so. The rule reads the registry's claim that an attestation exists;
+`tapid explain --provenance` verifies one. See
+[ADR 0019](../../docs/adr/0019-provenance-downgrade-policy.md).
+
 `outdated` compares each direct dependency's declared range and locked version with registry metadata. It reports the newest compatible version and newest available version, with SemVer change labels and direct lockfile pin impact for each. `available-manifest=changed` means the available version requires a different declared range. Peer declarations do not select direct lockfile pins, so their lockfile impact is unchanged even when metadata is unavailable. Missing metadata leaves other impact fields unknown. The command never recovers interrupted transactions or changes the manifest, lockfile, store, or node_modules. A pending transaction stops inspection with recovery guidance. Live registry access is the default. Use `--offline` to forbid registry access; without a fixture, registry versions and impact are unknown, while local workspace versions remain available.
 
 Lockfile impact describes selecting the shown direct version. An unchanged direct pin does not establish that the whole lockfile would stay unchanged after `update`. Named updates preserve unrelated compatible pins, but selected requirements and peer constraints can require transitive changes. Transitive changes and resolution failures require full resolution. Major, minor, patch, and prerelease labels compare version numbers; they do not establish API compatibility. Registry "available" means the highest published SemVer version, including prereleases, rather than npm's `latest` tag.

@@ -3,6 +3,7 @@ use std::fmt;
 
 mod audit;
 mod mode;
+pub mod provenance;
 pub mod release_age;
 pub use audit::{AuditOutcome, AuditThreshold, evaluate_audit};
 pub use mode::RuleMode;
