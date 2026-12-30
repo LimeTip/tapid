@@ -50,6 +50,22 @@ export const TARGET_RUNNERS: Readonly<Record<string, { runner: string; binary: s
   "aarch64-pc-windows-msvc": { runner: "windows-11-vs2026-arm", binary: "tapid.exe" },
 };
 
+/**
+ * From this version the Apple Silicon archive is cross-compiled on Linux with
+ * pinned zig tooling, so no hosted Mac runner can block a release. Nothing in
+ * the release workflows can execute that binary, so verification inspects it
+ * statically (macho_check.ts) and execution on a Mac is a separate advisory run.
+ */
+export const CROSS_BUILT_SINCE = "0.0.17";
+export const CROSS_BUILT_TARGETS = ["aarch64-apple-darwin"] as const;
+export const CROSS_BUILD_RUNNER = "ubuntu-latest";
+
+export function isCrossBuilt(version: string, target: string): boolean {
+  if (!(CROSS_BUILT_TARGETS as readonly string[]).includes(target)) return false;
+  const order = compareStableVersions(version, CROSS_BUILT_SINCE);
+  return order !== undefined && order >= 0;
+}
+
 export function releaseTargets(version: string, omitted: readonly string[] = []): string[] {
   const legacy = compareStableVersions(version, LAST_INTEL_MACOS_VERSION);
   const targets: string[] = legacy === undefined || legacy > 0 ? [...TARGETS] : [...TARGETS, "x86_64-apple-darwin"];
@@ -67,8 +83,12 @@ export function omittedFromNames(version: string, names: readonly string[]): str
 }
 
 /** Build matrix rows for the targets a release ships, in archive order. */
-export function buildMatrix(version: string, omitted: readonly string[] = []): { runner: string; target: string; binary: string }[] {
-  return releaseTargets(version, omitted).map((target) => ({ target, ...TARGET_RUNNERS[target] }));
+export function buildMatrix(version: string, omitted: readonly string[] = []): { runner: string; target: string; binary: string; builder: "native" | "zigbuild" }[] {
+  return releaseTargets(version, omitted).map((target) =>
+    isCrossBuilt(version, target)
+      ? { target, runner: CROSS_BUILD_RUNNER, binary: TARGET_RUNNERS[target].binary, builder: "zigbuild" }
+      : { target, ...TARGET_RUNNERS[target], builder: "native" },
+  );
 }
 
 export function releaseVersion(tag: string, cargoVersion: string): string {
@@ -171,6 +191,8 @@ if (isMain) {
     await checkTag(args[0]);
   } else if (command === "targets" && (args.length === 1 || args.length === 2)) {
     console.log(releaseTargets(args[0], parseOmittedTargets(args[1] ?? "")).join("\n"));
+  } else if (command === "cross-built" && (args.length === 1 || args.length === 2)) {
+    for (const target of releaseTargets(args[0], parseOmittedTargets(args[1] ?? ""))) if (isCrossBuilt(args[0], target)) console.log(target);
   } else if (command === "build-matrix" && (args.length === 1 || args.length === 2)) {
     console.log(JSON.stringify(buildMatrix(args[0], parseOmittedTargets(args[1] ?? ""))));
   } else if (command === "current-version" && args.length === 0) {
@@ -182,7 +204,7 @@ if (isMain) {
     const content = await releaseRecord(args[0], args[1], args[2], parseOmittedTargets(args[3] ?? ""));
     await writeFile(join(args[0], "tapid-release-v1.tsv"), content);
   } else {
-    console.error("usage: release.ts check-tag TAG | targets VERSION [OMITTED] | build-matrix VERSION [OMITTED] | current-version | checksums DIRECTORY VERSION [OMITTED] | metadata DIRECTORY VERSION BASE_URL [OMITTED]");
+    console.error("usage: release.ts check-tag TAG | targets VERSION [OMITTED] | cross-built VERSION [OMITTED] | build-matrix VERSION [OMITTED] | current-version | checksums DIRECTORY VERSION [OMITTED] | metadata DIRECTORY VERSION BASE_URL [OMITTED]");
     process.exitCode = 2;
   }
 }

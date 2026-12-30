@@ -229,6 +229,7 @@ fn custom_private_origins_use_the_npm_metadata_protocol() {
         &"private-package".parse().unwrap(),
         false,
         &std::collections::BTreeSet::new(),
+        None,
     )
     .err()
     .unwrap();
@@ -2445,4 +2446,35 @@ fn a_version_held_by_both_rules_still_reports_the_provenance_hold() {
     assert!(rejection.also_provenance);
     record.provenance_hold = false;
     assert!(!normalize_record(&record).err().unwrap().also_provenance);
+}
+
+#[test]
+fn prefetch_predicts_the_dependencies_of_the_highest_stable_version_only() {
+    let config = crate::registry::RegistryConfig::default();
+    let parent: PackageSource = NPM.parse().unwrap();
+    let records = vec![
+        named_record("app", "1.0.0", &[("old-dependency", "^1")]),
+        named_record(
+            "app",
+            "2.0.0",
+            &[
+                ("plain", "^2"),
+                ("aliased", "npm:other@^1"),
+                ("from-git", "github:owner/repo"),
+            ],
+        ),
+        named_record("app", "3.0.0-beta.1", &[("prerelease-only", "^3")]),
+    ];
+
+    let predicted = graph::predicted_dependencies(&config, &parent, &records);
+
+    assert_eq!(
+        predicted
+            .iter()
+            .map(|(source, name)| (source.to_string(), name.to_string()))
+            .collect::<Vec<_>>(),
+        vec![(NPM.to_owned(), "plain".to_owned())]
+    );
+    let jsr: PackageSource = JSR.parse().unwrap();
+    assert!(graph::predicted_dependencies(&config, &jsr, &records).is_empty());
 }

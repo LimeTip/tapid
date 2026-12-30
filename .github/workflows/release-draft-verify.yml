@@ -120,7 +120,7 @@ jobs:
           mapfile -t release_targets < <(node --experimental-strip-types tools/release/release.ts targets "$VERSION" "$OMITTED_TARGETS")
           archives=()
           for release_target in "${release_targets[@]}"; do archives+=("tapid-$VERSION-$release_target.tar.gz"); done
-          printf 'install_matrix=%s\n' "$(node --experimental-strip-types tools/release/release.ts build-matrix "$VERSION" "$OMITTED_TARGETS" | jq -c '[.[] | {runner, archive: .target, binary}]')" >> "$GITHUB_OUTPUT"
+          printf 'install_matrix=%s\n' "$(node --experimental-strip-types tools/release/release.ts build-matrix "$VERSION" "$OMITTED_TARGETS" | jq -c '[.[] | select(.builder == "native") | {runner, archive: .target, binary}]')" >> "$GITHUB_OUTPUT"
           expected_asset_count=$(( ${#archives[@]} + 5 ))
           printf '%s\n' "${archives[@]}" SHA256SUMS tapid-release-v1.tsv tapid-release-v1.tsv.sig install.sh install.ps1 | LC_ALL=C sort > "$expected_assets_file"
           jq -r '.assets[] | [.name, .id, .size] | @tsv' "$release_json" | LC_ALL=C sort -k1,1 > "$RUNNER_TEMP/assets.tsv"
@@ -175,6 +175,16 @@ jobs:
           node --experimental-strip-types tools/release/bootstrap.ts "$generated" "$VERSION" "https://github.com/$REPOSITORY/releases/download/$RELEASE_TAG" "$COMMIT_SHA" "$OMITTED_TARGETS"
           cmp "$generated/install.sh" "$RUNNER_TEMP/assets/install.sh"
           cmp "$generated/install.ps1" "$RUNNER_TEMP/assets/install.ps1"
+      - name: Inspect cross-built archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          # These archives cannot be executed by any required job. Check the shape of the executable instead:
+          # arm64, ad-hoc signed, minimum macOS, allowed libraries and the exact sandbox imports.
+          mapfile -t cross_built < <(node --experimental-strip-types tools/release/release.ts cross-built "$VERSION" "$OMITTED_TARGETS")
+          for target in "${cross_built[@]}"; do
+            node --experimental-strip-types tools/release/macho_check.ts "$RUNNER_TEMP/assets/tapid-$VERSION-$target.tar.gz"
+          done
       - name: Publish exact verified assets for platform jobs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

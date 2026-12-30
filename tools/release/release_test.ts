@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { deepEqual } from "node:assert/strict";
-import { TARGET_RUNNERS, buildMatrix, checksumLines, omittedFromNames, parseOmittedTargets, releaseTargets, releaseRecord, releaseVersion } from "./release.ts";
+import { CROSS_BUILT_SINCE, TARGET_RUNNERS, buildMatrix, checksumLines, isCrossBuilt, omittedFromNames, parseOmittedTargets, releaseTargets, releaseRecord, releaseVersion } from "./release.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const text = (path: string) => readFile(join(root, path), "utf8");
@@ -814,4 +814,60 @@ test("the Apple Silicon omission is declared once at dispatch and reaches every 
   const verify = await text(".github/workflows/release-draft-verify.yml");
   assert(verify.includes('targets "$VERSION" "$OMITTED_TARGETS"'));
   assert(verify.includes('build-matrix "$VERSION" "$OMITTED_TARGETS"'));
+});
+
+test("the Apple Silicon archive is cross-built on Linux from the cutover version, and the Mac runner builds earlier releases", () => {
+  assertEquals(CROSS_BUILT_SINCE, "0.0.17");
+  for (const version of ["0.0.15", "0.0.16"]) {
+    assert(!isCrossBuilt(version, "aarch64-apple-darwin"));
+    assertEquals(buildMatrix(version).find((row) => row.target === "aarch64-apple-darwin")?.runner, "macos-15");
+  }
+  for (const version of ["0.0.17", "0.1.0", "1.0.0"]) {
+    assert(isCrossBuilt(version, "aarch64-apple-darwin"));
+    assert(!isCrossBuilt(version, "aarch64-unknown-linux-gnu"));
+    const rows = buildMatrix(version);
+    assertEquals(rows.find((row) => row.target === "aarch64-apple-darwin")?.runner, "ubuntu-latest");
+    assertEquals(rows.find((row) => row.target === "aarch64-apple-darwin")?.builder, "zigbuild");
+    assert(rows.filter((row) => row.target !== "aarch64-apple-darwin").every((row) => row.builder === "native"));
+    assertEquals(buildMatrix(version, ["aarch64-apple-darwin"]).some((row) => row.target === "aarch64-apple-darwin"), false);
+  }
+  assert(!isCrossBuilt("not-a-version", "aarch64-apple-darwin"));
+});
+
+test("cross-build tooling is pinned by hash and the workflows inspect the archive instead of executing it", async () => {
+  const pin = await text("tools/release/zig-pin.env");
+  assertMatch(pin, /^ZIG_WHEEL_SHA256=[0-9a-f]{64}$/m);
+  assertMatch(pin, /^ZIG_WHEEL_URL=https:\/\/files\.pythonhosted\.org\/packages\/.+\.whl$/m);
+  const script = await text("tools/release/cross-build.sh");
+  assert(script.includes(". \"$root/tools/release/zig-pin.env\""));
+  assert(script.includes("sha256sum -c -"));
+  assert(!script.includes("pip install"));
+  assert(script.includes("cargo install cargo-zigbuild --locked --version 0.25.1"));
+  assert(script.includes('MACOSX_DEPLOYMENT_TARGET=11.0 RUSTFLAGS="-L $root/tools/release/macos-stubs"'));
+  assert(script.includes("cargo zigbuild --release --locked"));
+  assert(script.includes("macho_check.ts"));
+  // The release build and the pull request check run the same script.
+  const publication = await text(".github/workflows/release-publication.yml");
+  assert(publication.includes('tools/release/cross-build.sh "$TARGET" staging'));
+  assert(!publication.includes("cargo zigbuild"));
+  const check = await text(".github/workflows/release-cross-build-check.yml");
+  assert(check.includes("tools/release/cross-build.sh aarch64-apple-darwin"));
+  assert(check.includes("permissions:\n  contents: read"));
+  assert(!check.includes("secrets."));
+  const verify = await text(".github/workflows/release-draft-verify.yml");
+  assert(verify.includes('select(.builder == "native")'));
+  assert(verify.includes('release.ts cross-built "$VERSION" "$OMITTED_TARGETS"'));
+  assert(verify.includes("macho_check.ts"));
+  const smoke = await text(".github/workflows/release-public-smoke.yml");
+  assert(smoke.includes(`cross_built_since=${CROSS_BUILT_SINCE}`));
+});
+
+test("the advisory Apple Silicon run is manual and cannot gate or publish anything", async () => {
+  const advisory = await text(".github/workflows/release-macos-advisory.yml");
+  const triggers = advisory.slice(advisory.indexOf("\non:"), advisory.indexOf("\npermissions:"));
+  assert(triggers.includes("workflow_dispatch:"));
+  for (const trigger of ["release:", "schedule:", "workflow_call:", "workflow_run:", "pull_request", "push:"]) assert(!triggers.includes(trigger), trigger);
+  assert(advisory.includes("permissions:\n  contents: read"));
+  assert(!advisory.includes("secrets."));
+  for (const workflow of ["release-publication", "release-draft-verify", "crates-publication"]) assert(!(await text(`.github/workflows/${workflow}.yml`)).includes("release-macos-advisory"));
 });
