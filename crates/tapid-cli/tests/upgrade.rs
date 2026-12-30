@@ -713,6 +713,7 @@ fn json_upgrade_failure_is_structured_and_leaves_the_executable_alone() {
 }
 
 #[test]
+#[cfg(target_os = "linux")] // the fixture removes the Linux rows, so only a Linux host lacks an archive
 fn a_platform_without_a_source_build_keeps_the_plain_missing_binary_message() {
     let fixture = Fixture::new();
     let record = fs::read_to_string(fixture.root.join("release.tsv")).unwrap();
