@@ -279,13 +279,14 @@ export function aggregateSmoke(inventory: any, reports: any[], jobs: Record<stri
       const protocol = releaseProtocol(release.tag);
       if (!Number.isSafeInteger(release.releaseId) || release.releaseId <= 0 || release.protocol !== protocol) throw Error('invalid release');
     }
-    // The inventory records the archives that the signed record verified. macOS may be missing only when
-    // neither the selected nor the latest release has an Apple Silicon archive in that verified inventory.
-    const shipsAppleSilicon = [identity.selected, identity.latest].some(release => release.protocol !== 'legacy' && Array.isArray(inventory.assets) &&
-      inventory.assets.some((asset: any) => asset?.tag === release.tag && asset?.name === `tapid-${release.tag.slice(1)}-aarch64-apple-darwin.tar.gz`) &&
-      !isCrossBuilt(release.tag.slice(1), 'aarch64-apple-darwin'));
-    if (JSON.stringify(identity.platforms) !== JSON.stringify(smokePlatforms(scheduled, !scheduled && (shipsAppleSilicon || identity.platforms.includes('macOS'))))) throw Error('incorrect platform coverage');
-    if (!scheduled && !identity.platforms.includes('macOS') && shipsAppleSilicon) throw Error('macOS coverage dropped for a release with an Apple Silicon archive');
+    // The inventory records the archives that the signed record verified. The resolver in release-public-smoke.yml drops
+    // macOS when either release was cross-built on Linux or was published without an Apple Silicon archive; the report
+    // must agree with that rule for mixed selected and latest releases too.
+    const hasAppleSilicon = (release: SmokeIdentity['selected']) => Array.isArray(inventory.assets) &&
+      inventory.assets.some((asset: any) => asset?.tag === release.tag && asset?.name === `tapid-${release.tag.slice(1)}-aarch64-apple-darwin.tar.gz`);
+    const withoutMacOS = [identity.selected, identity.latest].some(release => isCrossBuilt(release.tag.slice(1), 'aarch64-apple-darwin') ||
+      (release.protocol !== 'legacy' && !hasAppleSilicon(release)));
+    if (JSON.stringify(identity.platforms) !== JSON.stringify(smokePlatforms(scheduled, !scheduled && !withoutMacOS))) throw Error('incorrect platform coverage');
   } catch { identity = undefined; failures.push('malformed smoke identity or incorrect coverage'); }
   if (inventory?.schema !== 'tapid-public-smoke-inventory-v1' || inventory.status !== 'passed' || identity?.schema !== 'tapid-public-smoke-identity-v1' || identity.run !== run) failures.push('missing or failed inventory identity');
   for (const name of ['resolve', 'public-readback', 'unix']) if (jobs[name] !== 'success') failures.push(`required job failed: ${name}`);

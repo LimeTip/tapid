@@ -218,6 +218,8 @@ fn record(source: PackageSource, bytes: Vec<u8>) -> Result<PackageRecord, Operat
         published_at: None,
         release_age_hold: ReleaseAgeHold::None,
         publication_times_unavailable: false,
+        has_attestation: false,
+        provenance_hold: false,
         copied_archive: Some(std::sync::Arc::new(bytes)),
     })
 }

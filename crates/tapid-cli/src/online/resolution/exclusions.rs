@@ -124,19 +124,41 @@ pub(super) fn with_exclusions(
         shown += 1;
     }
     summary.push_str(&format!("; {} omitted", group.total_candidates - shown));
-    if group.candidates.iter().any(|candidate| {
-        candidate.reason_code
-            == crate::application::outcome::ExclusionReason::ReleaseAgeTimesUnavailable
-    }) {
+    // Read the complete state, not the bounded display sample above.
+    let (mut release_age, mut times_unavailable, mut provenance) = (false, false, false);
+    for ((source, package, _), record) in normalized {
+        if (source.as_str(), package.as_str()) != (registry, name) {
+            continue;
+        }
+        if let Err(rejection) = record {
+            match rejection.reason {
+                crate::application::outcome::ExclusionReason::ReleaseAgeCooldown => {
+                    release_age = true;
+                    provenance |= rejection.also_provenance;
+                }
+                crate::application::outcome::ExclusionReason::ReleaseAgeTimesUnavailable => {
+                    times_unavailable = true;
+                }
+                crate::application::outcome::ExclusionReason::ProvenanceDowngrade => {
+                    provenance = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if times_unavailable {
         summary.push_str(
             "; release age: this package's publication times could not be fetched (response too large), so its new versions are held back. Add an expiring exception to [policy.release-age] in tapid.toml to allow one",
         );
     }
-    if group.candidates.iter().any(|candidate| {
-        candidate.reason_code == crate::application::outcome::ExclusionReason::ReleaseAgeCooldown
-    }) {
+    if release_age {
         summary.push_str(
             "; release age: versions newer than the cooldown are held back. Wait, or add an expiring exception to [policy.release-age] in tapid.toml",
+        );
+    }
+    if provenance {
+        summary.push_str(
+            "; provenance: versions without provenance are held back because an earlier version had it (PROVENANCE_DOWNGRADE). Check the release, or add an expiring exception to [policy.provenance] in tapid.toml",
         );
     }
     error = error.context(summary);

@@ -3,6 +3,9 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { ALLOWED_DYLIBS, SANDBOX_SYMBOLS, inspectMacho } from "./macho_check.ts";
 
+// Written out here, not taken from the production allowlist, so dropping a supported library from it fails a test.
+const KNOWN_GOOD_LIBRARIES = ["/usr/lib/libSystem.B.dylib", "/usr/lib/libiconv.2.dylib", "/usr/lib/libcharset.1.dylib", "/usr/lib/libsandbox.1.dylib"];
+
 type Options = { cpu?: number; minos?: number; platform?: number; dylibs?: string[]; symbols?: string[]; signature?: "adhoc" | "none" | "certificate" | "unsigned-directory"; rpath?: boolean; dylinker?: string };
 
 function pad(bytes: Buffer, multiple: number): Buffer {
@@ -28,7 +31,7 @@ function stringCommand(cmd: number, stringOffset: number, text: string): Buffer 
 
 /** A minimal but structurally valid arm64 executable; options break one property at a time. */
 function macho(options: Options = {}): Buffer {
-  const dylibs = options.dylibs ?? [...ALLOWED_DYLIBS];
+  const dylibs = options.dylibs ?? [...KNOWN_GOOD_LIBRARIES];
   const symbols = options.symbols ?? [...SANDBOX_SYMBOLS];
   const commands: Buffer[] = [stringCommand(0xe, 12, options.dylinker ?? "/usr/lib/dyld")];
   for (const name of dylibs) commands.push(stringCommand(0xc, 24, name));
@@ -61,6 +64,7 @@ function macho(options: Options = {}): Buffer {
     directory.writeUInt32BE(options.signature === "unsigned-directory" ? 0 : 0x20002, 12);
     const wrapper = Buffer.alloc(16);
     wrapper.writeUInt32BE(0xfade0b01, 0);
+    wrapper.writeUInt32BE(wrapper.length, 4);
     const blobs = options.signature === "certificate" ? 2 : 1;
     const table = 12 + blobs * 8;
     const superBlob = Buffer.alloc(table);
@@ -90,6 +94,7 @@ function macho(options: Options = {}): Buffer {
 test("a well-formed arm64 executable with the expected imports passes", () => {
   const { problems, report } = inspectMacho(macho());
   assert.deepEqual(problems, []);
+  assert.deepEqual(report.dylibs, KNOWN_GOOD_LIBRARIES);
   assert.equal(report.minos, "11.0");
   assert.deepEqual(report.sandboxSymbols, [...SANDBOX_SYMBOLS]);
 });
@@ -113,6 +118,24 @@ test("every property the release depends on is checked", () => {
     const { problems } = inspectMacho(macho(options));
     assert.ok(problems.some((problem) => expected.test(problem)), `${name}: ${problems.join("; ")}`);
   }
+});
+
+test("load commands shorter than their fixed header are reported, not read past", () => {
+  const image = (command: Buffer) => Buffer.concat([u32(0xfeedfacf, 0x0100000c, 0, 2, 1, command.length, 0, 0), command, Buffer.alloc(64)]);
+  for (const cmd of [0x2, 0x32, 0x1d, 0xe]) {
+    const { problems } = inspectMacho(image(u32(cmd, 8)));
+    assert.ok(problems.some((problem) => /shorter than its fixed header/.test(problem)), `0x${cmd.toString(16)}: ${problems.join("; ")}`);
+  }
+});
+
+test("signature blobs must declare lengths that fit inside the signature", () => {
+  const start = (image: Buffer) => image.indexOf(Buffer.from([0xfa, 0xde, 0x0c, 0xc0]));
+  const short = macho();
+  short.writeUInt32BE(8, start(short) + 20 + 4); // CodeDirectory length below its header
+  assert.ok(inspectMacho(short).problems.some((problem) => /outside the signature/.test(problem)));
+  const empty = macho();
+  empty.writeUInt32BE(0xfffff, start(empty) + 4); // SuperBlob length beyond the signature
+  assert.ok(inspectMacho(empty).problems.some((problem) => /outside the signature/.test(problem)));
 });
 
 test("files that are not arm64 Mach-O executables are rejected without reading past the buffer", () => {

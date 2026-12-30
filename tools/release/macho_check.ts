@@ -45,6 +45,8 @@ const CSMAGIC_EMBEDDED_SIGNATURE = 0xfade0cc0;
 const CSMAGIC_CODEDIRECTORY = 0xfade0c02;
 const CSMAGIC_BLOBWRAPPER = 0xfade0b01;
 const CS_ADHOC = 0x2;
+/** Fixed header sizes, in bytes, of the load commands this check reads fields from. */
+const MINIMUM_COMMAND_SIZE = new Map<number, number>([[LC_LOAD_DYLINKER, 12], [LC_BUILD_VERSION, 24], [LC_CODE_SIGNATURE, 16], [LC_SYMTAB, 24]]);
 const DYLIB_COMMANDS = new Set([LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB]);
 
 export type MachoReport = { dylibs: string[]; minos: string; sandboxSymbols: string[] };
@@ -74,6 +76,8 @@ export function inspectMacho(bytes: Buffer): { problems: string[]; report: Macho
     const cmd = bytes.readUInt32LE(offset);
     const size = bytes.readUInt32LE(offset + 4);
     if (size < 8 || offset + size > 32 + commandsSize) { problems.push("malformed load command"); break; }
+    const minimum = MINIMUM_COMMAND_SIZE.get(cmd) ?? (DYLIB_COMMANDS.has(cmd) ? 24 : 8);
+    if (size < minimum) { problems.push(`load command 0x${cmd.toString(16)} is shorter than its fixed header`); break; }
     if (DYLIB_COMMANDS.has(cmd)) {
       const name = cString(bytes, offset + bytes.readUInt32LE(offset + 8), offset + size);
       report.dylibs.push(name);
@@ -113,9 +117,10 @@ export function inspectMacho(bytes: Buffer): { problems: string[]; report: Macho
     } else {
       const blobs = blob.readUInt32BE(8);
       let directory = false;
+      if (blob.readUInt32BE(4) > blob.length || 12 + blobs * 8 > blob.length) problems.push("code signature index is outside the signature");
       for (let i = 0; i < blobs && 12 + i * 8 + 8 <= blob.length; i++) {
         const at = blob.readUInt32BE(12 + i * 8 + 4);
-        if (at + 16 > blob.length) { problems.push("code signature blob is outside the signature"); continue; }
+        if (at + 16 > blob.length || at + blob.readUInt32BE(at + 4) > blob.length || blob.readUInt32BE(at + 4) < 16) { problems.push("code signature blob is outside the signature"); continue; }
         const magic = blob.readUInt32BE(at);
         if (magic === CSMAGIC_CODEDIRECTORY) {
           directory = true;

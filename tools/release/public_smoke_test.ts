@@ -95,16 +95,16 @@ test('inventory authenticates record before accepting archive metadata', async (
 
 test('aggregation fails for absent, unsuccessful or mismatched platform evidence', async () => {
   const { aggregateSmoke } = await import('./public_smoke.ts');
-  const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux', 'macOS', 'Windows'] }, transport().fetch);
+  const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux', 'Windows'] }, transport().fetch);
   const report = (platform: string) => ({ schema: 'tapid-public-smoke-platform-v1', identity, platform,
     checks: { install_published: 'success', selected_consumer: 'success', install_public: 'success', install_latest: 'success', latest_consumer: 'success', upgrade: 'success', previous_repeat: 'success' } });
   const inventory = { schema: 'tapid-public-smoke-inventory-v1', status: 'passed', identity, assets: expectedAssets('v1.2.3').map(name => ({ tag: 'v1.2.3', name, size: 100, sha256: 'c'.repeat(64), url: `https://github.com/LimeTip/tapid/releases/download/v1.2.3/${name}` })) };
-  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('macOS'), report('Windows')], { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' }, '123/1').status, 'passed');
-  for (const reports of [[report('Linux')], [report('Linux'), report('macOS'), { ...report('Windows'), identity: { ...identity, run: '123/2' } }],
-    [report('Linux'), report('macOS'), { ...report('Windows'), checks: { ...report('Windows').checks, latest_consumer: 'failure' } }]]) {
+  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('Windows')], { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' }, '123/1').status, 'passed');
+  for (const reports of [[report('Linux')], [report('Linux'), { ...report('Windows'), identity: { ...identity, run: '123/2' } }],
+    [report('Linux'), { ...report('Windows'), checks: { ...report('Windows').checks, latest_consumer: 'failure' } }]]) {
     strictEqual(aggregateSmoke(inventory, reports, { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' }, '123/1').status, 'failed');
   }
-  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('macOS'), report('Windows')], { resolve: 'success', 'public-readback': 'failure', unix: 'success', windows: 'success' }, '123/1').status, 'failed');
+  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('Windows')], { resolve: 'success', 'public-readback': 'failure', unix: 'success', windows: 'success' }, '123/1').status, 'failed');
   const scheduledIdentity = { ...identity, platforms: ['Linux'] };
   const scheduledReports = [{ ...report('Linux'), identity: scheduledIdentity }];
   const scheduled = aggregateSmoke({ ...inventory, identity: scheduledIdentity }, scheduledReports,
