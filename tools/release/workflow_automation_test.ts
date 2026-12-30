@@ -24,12 +24,13 @@ const step = (section: string, name: string) => {
 
 // GitHub rejects a workflow that repeats a job name, and a called release workflow only shows that at release time.
 test('no workflow repeats a job name', async () => {
-  const names = (await readdir(new URL('../../.github/workflows/', import.meta.url))).filter(name => name.endsWith('.yml'));
+  const names = (await readdir(new URL('../../.github/workflows/', import.meta.url))).filter(name => /\.ya?ml$/.test(name));
   assert(names.includes('release-publication.yml'));
   for (const name of names) {
-    const jobs = (await source(`.github/workflows/${name}`)).split(/^jobs:\n/m)[1];
+    // The jobs mapping ends at the next top-level key.
+    const jobs = (await source(`.github/workflows/${name}`)).split(/^jobs:\n/m)[1]?.split(/^[A-Za-z]/m)[0];
     assert(jobs, `${name} has no jobs`);
-    const found = [...jobs.matchAll(/^  ([A-Za-z_][\w-]*):/gm)].map(match => match[1]);
+    const found = [...jobs.matchAll(/^  ([A-Za-z_][\w-]*):/gm)].map(match => match[1].toLowerCase());
     assert.deepEqual(found, [...new Set(found)], `${name} repeats a job name`);
   }
 });
