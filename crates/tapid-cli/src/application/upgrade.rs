@@ -250,7 +250,7 @@ fn fetch_record_and_sidecar<F: Fetcher>(
 fn missing_target_message(target: &str) -> String {
     if target.ends_with("-apple-darwin") {
         format!(
-            "this release has no prebuilt binary for {target}; install it from source with 'brew install limetip/tapid/tapid' or 'cargo install tapid --locked'"
+            "this release has no prebuilt binary for {target}; install it from source with 'cargo install tapid --locked'"
         )
     } else {
         format!("this release has no binary for {target}")
@@ -645,7 +645,7 @@ mod upgrade_tests {
     fn missing_apple_silicon_archive_names_a_source_install() {
         let message = missing_target_message("aarch64-apple-darwin");
         assert!(message.contains("no prebuilt binary for aarch64-apple-darwin"));
-        assert!(message.contains("brew install limetip/tapid/tapid"));
+        assert!(!message.contains("brew"));
         assert!(message.contains("cargo install tapid --locked"));
         assert_eq!(
             missing_target_message("x86_64-unknown-linux-gnu"),
