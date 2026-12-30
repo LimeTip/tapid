@@ -157,8 +157,15 @@ impl Reporter {
             ));
             if let Some(reason) = &report.fast_path_unavailable {
                 lines.push(format!(
-                    "Release age: security fixes wait out the cooldown too ({reason}); see --provider-config"
+                    "Release age: an urgent security fix waits out the cooldown too ({reason}). To allow one version, add to tapid.toml and review it:"
                 ));
+                if let Some(first) = report.rejected.first() {
+                    let package = crate::application::outcome::sanitize(&first.package);
+                    let version = crate::application::outcome::sanitize(&first.version);
+                    lines.push(format!(
+                        "  [[policy.release-age.exceptions]]\n  package = \"{package}\"\n  version = \"{version}\"\n  reason = \"<why>\"\n  expires = \"<RFC 3339 time>\""
+                    ));
+                }
             }
         }
         if report.unchecked_count > 0 {
@@ -260,6 +267,28 @@ impl Reporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_back_version_prints_the_exact_exception_to_add() {
+        use tapid_policy::release_age::{Candidate, ReleaseAgePolicy, Tally};
+        let policy = ReleaseAgePolicy::built_in();
+        let candidate = Candidate {
+            package: "left-pad",
+            version: "1.3.1",
+            published_at: Some(1_000),
+            lowest_fixed_versions: &[],
+        };
+        let verdict = policy.evaluate(&candidate, 1_060);
+        let mut tally = Tally::default();
+        tally.record(&candidate, &verdict);
+        let mut report = policy.report(&tally);
+        report.fast_path_unavailable = Some("RELEASE_AGE_FAST_PATH_NO_PROVIDER".into());
+        let text = Reporter::release_age_lines(Some(&report)).join("\n");
+        assert!(text.contains("held back 1 version(s)"), "{text}");
+        assert!(text.contains("urgent security fix waits"), "{text}");
+        assert!(text.contains("package = \"left-pad\""), "{text}");
+        assert!(text.contains("version = \"1.3.1\""), "{text}");
+    }
 
     #[test]
     fn install_progress_throttles_bursts_but_keeps_phase_changes_and_completion() {
