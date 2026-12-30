@@ -847,18 +847,23 @@ does not measure production response-loss frequency.
 
 ## Release-age policy report
 
-When `[policy.release-age]` is active, install, add and update results carry
+While the rule is active, which is the default, install, add and update results carry
 `data.policy.rules`, a list with one entry for the rule `release-age`:
 
 ```json
-{"rule":"release-age","mode":"enforce","cooldown_seconds":86400,"evaluated":42,
- "held_back":3,"rejected":[{"package":"left-pad","version":"1.3.1","code":"POLICY_RELEASE_AGE_COOLDOWN"}],
+{"rule":"release-age","mode":"enforce","source":"default","cooldown_seconds":86400,
+ "unknown_publication_time":"report","evaluated":42,"kept_locked":120,"unchecked_count":1,
+ "unchecked":[{"package":"some-pkg","version":"2.0.0","code":"POLICY_RELEASE_AGE_UNKNOWN"}],
+ "fast_path_unavailable":"RELEASE_AGE_FAST_PATH_NO_PROVIDER","held_back":3,"rejected":[{"package":"left-pad","version":"1.3.1","code":"POLICY_RELEASE_AGE_COOLDOWN"}],
  "warned":[],"fast_path":[],"bypasses":[{"package":"left-pad","version":"1.3.0",
  "reason":"hotfix reviewed in SEC-12","source":"policy_file"}],"omitted":0}
 ```
 
-`evaluated` and `held_back` count candidate versions fetched this run, not selected
-packages. `rejected`, `warned`, `fast_path` and `bypasses` list at most 100 entries
+`source` is `default` or `project_file`. `evaluated` and `held_back` count candidate
+versions fetched this run, not selected packages; `kept_locked` counts candidates the
+existing lockfile selected, which are never held back. `unchecked` lists candidates
+allowed without a publication time, and `fast_path_unavailable` is `null` when
+authenticated advisory evidence was supplied. `rejected`, `warned`, `fast_path` and `bypasses` list at most 100 entries
 each; `omitted` counts the rest. `source` is `policy_file` or `flag`. `code` is
 `POLICY_RELEASE_AGE_COOLDOWN`, or `POLICY_RELEASE_AGE_UNKNOWN` when the registry gave no
 publication time. A held-back candidate also appears under `candidate_exclusions` with

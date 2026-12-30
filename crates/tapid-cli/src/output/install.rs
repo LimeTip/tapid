@@ -97,6 +97,9 @@ impl Reporter {
         for line in Self::lifecycle_lines(&report.outcome) {
             println!("{line}");
         }
+        for line in Self::release_age_lines(report.release_age.as_ref()) {
+            println!("{line}");
+        }
         if let Some(changes) = &report.package_changes {
             println!(
                 "Lock selections: {} added, {} changed, {} reused, {} removed",
@@ -124,6 +127,48 @@ impl Reporter {
         } else {
             println!("Changed: {}", files.join(", "));
         }
+    }
+
+    /// Names what the release-age rule did that a person would otherwise miss:
+    /// versions it held back, versions it could not check, and a closed fast path.
+    fn release_age_lines(
+        report: Option<&tapid_policy::release_age::ReleaseAgeReport>,
+    ) -> Vec<String> {
+        let Some(report) = report else {
+            return Vec::new();
+        };
+        let list = |findings: &[tapid_policy::release_age::Finding]| {
+            findings
+                .iter()
+                .take(5)
+                .map(|f| {
+                    crate::application::outcome::sanitize(&format!("{}@{}", f.package, f.version))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut lines = Vec::new();
+        if report.held_back > 0 {
+            lines.push(format!(
+                "Release age: held back {} version(s) newer than {}h: {}",
+                report.held_back,
+                report.cooldown_seconds / 3600,
+                list(&report.rejected)
+            ));
+            if let Some(reason) = &report.fast_path_unavailable {
+                lines.push(format!(
+                    "Release age: security fixes wait out the cooldown too ({reason}); see --provider-config"
+                ));
+            }
+        }
+        if report.unchecked_count > 0 {
+            lines.push(format!(
+                "Release age: {} version(s) have no publication time and were not checked: {}",
+                report.unchecked_count,
+                list(&report.unchecked)
+            ));
+        }
+        lines
     }
 
     fn lifecycle_lines(outcome: &crate::application::outcome::OperationOutcome) -> Vec<String> {

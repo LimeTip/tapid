@@ -251,7 +251,8 @@ pending; these configuration primitives do not establish complete enforcement.
 ### Release-age cooldown
 
 `[policy.release-age]` in `tapid.toml` holds back versions published too recently.
-Without the section no rule runs. With it, `mode` is `enforce`, `warn` or `off`,
+The rule is on by default: without the section Tapid enforces a 24 hour cooldown.
+Set `mode = "off"` to turn it off. `mode` is `enforce`, `warn` or `off`,
 `cooldown-seconds` defaults to 86400 (24 hours), and `[[policy.release-age.exceptions]]`
 entries allow one exact `package` and `version` with a `reason` until `expires`
 (an RFC 3339 time). See [ADR 0016](../../docs/adr/0016-release-age-policy.md).
@@ -270,15 +271,19 @@ expires = "2027-01-15T00:00:00Z"
 
 Online resolution treats a held-back version as absent, so a compatible older
 version is chosen or resolution fails with candidate exclusion `release_age_cooldown`.
-A version with no registry publication time is held back too. Locked selections,
-offline and frozen replay never change. `tapid install` accepts `--release-age`,
+A version with no registry publication time is allowed and listed as unchecked, unless
+`unknown-publication-time = "deny"`. Versions already in `tapid.lock`, offline and frozen
+replay never change. A new version that fixes an advisory skips the cooldown only when
+`tapid install` is given the security provider inputs of `tapid audit`
+(`--provider-config`, `--inventory-consent`, `--provider-trust`, `--replay-state`,
+`--credential-mode`) and the version is the lowest fix; otherwise it waits. `tapid install` accepts `--release-age`,
 `--min-release-age` and `--release-age-bypass NAME@VERSION=REASON`. Without a
 terminal, or when `CI` is set, these flags may only tighten the committed policy;
 weakening needs a reviewed change to `tapid.toml`. With `--json`, `data.policy.rules`
 lists the rule, its mode and cooldown, how many candidates it held back, warnings, and each
 bypass with its source and reason. Only npm-protocol registry metadata is evaluated for
 publication time; `--registry-fixture` and copied sources are operator-supplied and
-exempt. JSR metadata carries no publication time, so `enforce` holds JSR candidates back.
+exempt.
 
 `outdated` compares each direct dependency's declared range and locked version with registry metadata. It reports the newest compatible version and newest available version, with SemVer change labels and direct lockfile pin impact for each. `available-manifest=changed` means the available version requires a different declared range. Peer declarations do not select direct lockfile pins, so their lockfile impact is unchanged even when metadata is unavailable. Missing metadata leaves other impact fields unknown. The command never recovers interrupted transactions or changes the manifest, lockfile, store, or node_modules. A pending transaction stops inspection with recovery guidance. Live registry access is the default. Use `--offline` to forbid registry access; without a fixture, registry versions and impact are unknown, while local workspace versions remain available.
 

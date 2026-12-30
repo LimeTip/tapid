@@ -228,6 +228,7 @@ fn custom_private_origins_use_the_npm_metadata_protocol() {
         registry.registry().unwrap(),
         &"private-package".parse().unwrap(),
         false,
+        &std::collections::BTreeSet::new(),
     )
     .err()
     .unwrap();
@@ -1791,13 +1792,15 @@ const NOW: i64 = 1_800_000_000;
 
 #[test]
 fn release_age_holds_young_candidates_out_of_resolution() {
-    let config = release_age_config("[policy.release-age]\nmode='enforce'\n");
+    let config = release_age_config(
+        "[policy.release-age]\nmode='enforce'\nunknown-publication-time='deny'\n",
+    );
     let mut records = vec![
         timed("pkg", "1.0.0", Some(NOW - 10 * 86_400)),
         timed("pkg", "1.1.0", Some(NOW - 3_600)),
         timed("pkg", "1.2.0", None),
     ];
-    apply_release_age(&mut records, &config, NOW);
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
     let reasons: Vec<_> = records
         .iter()
         .map(|record| normalize_record(record).err().map(|e| e.reason))
@@ -1823,11 +1826,115 @@ fn release_age_holds_young_candidates_out_of_resolution() {
     assert_eq!(report["held_back"], 2);
 }
 
+fn fix_result(name: &str, fixes: &[&str]) -> tapid_protocol::SecurityResultV2 {
+    serde_json::from_value(serde_json::json!({
+        "version":"2",
+        "request":{"version":"2","subject":{"package":{"registry":NPM,"name":name,"version":"1.0.0"},
+            "requestedName":name,"placement":"node_modules/x","peers":{},
+            "platform":{"os":"linux","cpu":"x64","libc":null}},
+            "check":{"kind":"advisory"},"coverage":["advisory"],"audience":{"visibility":"public"}},
+        "issuer":"issuer","sequence":1,"status":"findings","scanner":"s","scannerVersion":"1",
+        "ruleVersion":"1","scope":"package_version","coverage":["advisory"],"sourceRevision":"r",
+        "checkedAt":1,"issuedAt":1,"expiresAt":2,
+        "findings":[{"id":"ADV-1","revision":"1","classification":"advisory","state":"active",
+            "summary":"s","severity":"high","fixes":fixes.iter().map(|v| serde_json::json!({"version":v})).collect::<Vec<_>>()}],
+        "limitations":[]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_project_without_policy_gets_the_built_in_cooldown() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    assert!(config.release_age().is_some());
+    let mut records = vec![
+        timed("pkg", "1.0.0", Some(NOW - 10 * 86_400)),
+        timed("pkg", "1.1.0", Some(NOW - 3_600)),
+        timed("pkg", "1.2.0", None),
+    ];
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    assert!(normalize_record(&records[1]).is_err());
+    // No publication time: allowed, and reported as unchecked rather than passed silently.
+    assert!(normalize_record(&records[2]).is_ok());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["source"], "default");
+    assert_eq!(report["unchecked_count"], 1);
+    assert_eq!(report["held_back"], 1);
+
+    let off = release_age_config("[policy.release-age]\nmode='off'\n");
+    assert!(off.release_age().is_none());
+}
+
+#[test]
+fn an_agent_sees_why_every_candidate_was_held_back_and_how_to_proceed() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![timed("pkg", "1.0.0", Some(NOW - 60))];
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "pkg".parse().unwrap(),
+        "*".parse().unwrap(),
+    )];
+    let error = resolution::resolve_with_fetch_routed_and_overrides(
+        &roots,
+        |parent, _| Ok(parent.clone()),
+        &BTreeMap::new(),
+        |_, _| Ok(records.clone()),
+        |_| {},
+    )
+    .err()
+    .expect("every candidate is held back");
+    let message = error.to_string();
+    assert!(message.contains("release age"), "{message}");
+    assert!(message.contains("tapid.toml"), "{message}");
+    let context = serde_json::to_value(error.diagnostic.as_ref().unwrap()).unwrap();
+    let reasons =
+        context["candidate_exclusions"]["packages"][0]["candidates"][0]["reason_code"].clone();
+    assert_eq!(reasons, "release_age_cooldown");
+}
+
+#[test]
+fn versions_in_the_existing_lock_are_never_held_back() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![timed("pkg", "1.1.0", Some(NOW - 60))];
+    let locked: BTreeSet<_> = [(
+        records[0].registry.clone(),
+        records[0].name.clone(),
+        records[0].version.clone(),
+    )]
+    .into();
+    apply_release_age(&mut records, &config, &locked, NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["kept_locked"], 1);
+    assert_eq!(report["held_back"], 0);
+}
+
+#[test]
+fn authenticated_fix_evidence_releases_only_the_lowest_fixed_version() {
+    let mut index = tapid_policy::release_age::FixIndex::default();
+    index.add_result(&fix_result("pkg", &["1.0.1"]));
+    let config = crate::registry::RegistryConfig::from_toml("")
+        .unwrap()
+        .with_fix_index(index);
+    let mut records = vec![
+        timed("pkg", "1.0.1", Some(NOW - 60)),
+        // A later version inside the fix range still waits out the cooldown.
+        timed("pkg", "1.0.2", Some(NOW - 60)),
+    ];
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    assert!(normalize_record(&records[1]).is_err());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["fast_path"][0]["version"], "1.0.1");
+}
+
 #[test]
 fn release_age_warn_mode_keeps_candidates_and_off_runs_nothing() {
     let warn = release_age_config("[policy.release-age]\nmode='warn'\n");
     let mut records = vec![timed("pkg", "1.1.0", Some(NOW))];
-    apply_release_age(&mut records, &warn, NOW);
+    apply_release_age(&mut records, &warn, &BTreeSet::new(), NOW);
     assert!(normalize_record(&records[0]).is_ok());
     let report = serde_json::to_value(warn.release_age_report().unwrap()).unwrap();
     assert_eq!(report["warned"][0]["version"], "1.1.0");
@@ -1856,7 +1963,7 @@ fn release_age_flag_layer_cannot_weaken_committed_policy_when_unattended() {
             .is_ok()
     );
     let mut records = vec![timed("pkg", "1.1.0", Some(NOW))];
-    apply_release_age(&mut records, &config, NOW);
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
     assert!(normalize_record(&records[0]).is_ok());
     let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
     assert_eq!(report["bypasses"][0]["source"], "flag");

@@ -41,10 +41,10 @@ impl<T: HttpTransport> NpmRegistry<T> {
     ) -> Result<Vec<RegistryArtifact>, RegistryClientError> {
         self.fetch_inner(package, allow_missing_integrity, false)
     }
-    /// Like [`Self::fetch_with_options`], and also requests the full packument so
-    /// each artifact carries its registry-reported publication time. Abbreviated
-    /// npm metadata has no per-version times, so callers pay this extra request
-    /// only when a release-age rule needs it.
+    /// Like [`Self::fetch_with_options`], but requests the full packument so each
+    /// artifact carries its registry-reported publication time. Abbreviated npm
+    /// metadata has no per-version times. The full document replaces the abbreviated
+    /// request rather than adding to it, and is several times larger.
     pub fn fetch_with_publication_times(
         &self,
         package: &str,
@@ -62,9 +62,17 @@ impl<T: HttpTransport> NpmRegistry<T> {
             RegistryClientError::Metadata(MetadataError::InvalidPackageName(package.into()))
         })?;
         let url = format!("{}/{}", self.origin, package.replace('/', "%2F"));
+        // Publication times exist only in the full packument. Ask for it once
+        // instead of the abbreviated form: it also carries the platform fields
+        // the abbreviated form can omit, so no second request is needed.
+        let accept = if publication_times {
+            NPM_FULL_METADATA_ACCEPT
+        } else {
+            NPM_INSTALL_V1_ACCEPT
+        };
         let response = self
             .transport
-            .get_with_accept(&url, NPM_INSTALL_V1_ACCEPT)
+            .get_with_accept(&url, accept)
             .map_err(RegistryClientError::Transport)?;
         if response.status == 404 {
             // A package may exist only in obsolete dependency metadata. Treat
@@ -74,8 +82,7 @@ impl<T: HttpTransport> NpmRegistry<T> {
         }
         let abbreviated =
             json_object(json_response(&response)?).map_err(RegistryClientError::Metadata)?;
-        let needs_libc = needs_full_libc_metadata(&abbreviated, &name)?;
-        if !needs_libc && !publication_times {
+        if publication_times || !needs_full_libc_metadata(&abbreviated, &name)? {
             return parse_npm_object(&self.origin, &name, abbreviated, allow_missing_integrity);
         }
         let full_response = self
@@ -84,17 +91,7 @@ impl<T: HttpTransport> NpmRegistry<T> {
             .map_err(RegistryClientError::Transport)?;
         let full =
             json_object(json_response(&full_response)?).map_err(RegistryClientError::Metadata)?;
-        let times = publication_times
-            .then(|| full.get("time").cloned())
-            .flatten();
-        let mut enriched_body = if needs_libc {
-            merge_full_libc_metadata(abbreviated, full, &name)?
-        } else {
-            abbreviated
-        };
-        if let Some(times) = times {
-            enriched_body.insert("time".into(), times);
-        }
+        let enriched_body = merge_full_libc_metadata(abbreviated, full, &name)?;
         parse_npm_object(&self.origin, &name, enriched_body, allow_missing_integrity)
     }
     /// Downloads one validated artifact URL through this registry's transport policy.
@@ -722,7 +719,7 @@ mod tests {
             "name":"foo","versions":{"1.0.0":version("1.0.0"),"1.1.0":version("1.1.0"),"1.2.0":version("1.2.0")}
         })).unwrap();
         let full = serde_json::to_vec(&serde_json::json!({
-            "name":"foo","versions":{"1.0.0":version("1.0.0")},
+            "name":"foo","versions":{"1.0.0":version("1.0.0"),"1.1.0":version("1.1.0"),"1.2.0":version("1.2.0")},
             "time":{"modified":"2026-01-01T00:00:00Z","1.0.0":"2026-01-02T03:04:05.000Z","1.1.0":"not a time"}
         })).unwrap();
         let transport = LibcFallbackFake {
@@ -738,6 +735,11 @@ mod tests {
         assert_eq!(*transport.accepts.lock().unwrap(), [NPM_INSTALL_V1_ACCEPT]);
 
         let timed = registry.fetch_with_publication_times("foo", false).unwrap();
+        // One request, for the full packument only.
+        assert_eq!(
+            *transport.accepts.lock().unwrap(),
+            [NPM_INSTALL_V1_ACCEPT, NPM_FULL_METADATA_ACCEPT]
+        );
         let at = |v: &str| {
             timed
                 .iter()

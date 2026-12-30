@@ -854,20 +854,32 @@ fn fixture(path: &Path) -> Result<Fixture, String> {
 fn apply_release_age(
     records: &mut [PackageRecord],
     config: &crate::registry::RegistryConfig,
+    locked: &BTreeSet<(PackageSource, PackageName, PackageVersion)>,
     now: i64,
 ) {
     let Some(policy) = config.release_age() else {
         return;
     };
     for record in records {
+        if locked.contains(&(
+            record.registry.clone(),
+            record.name.clone(),
+            record.version.clone(),
+        )) {
+            // The existing lock already chose it; an update must not drop to an older version.
+            record.release_age_hold = false;
+            config.record_locked_release_age();
+            continue;
+        }
         let name = record.name.to_string();
         let version = record.version.to_string();
+        let fixes = config.fixed_versions(&record.registry.to_string(), &name);
+        let fixes: Vec<&str> = fixes.iter().map(String::as_str).collect();
         let candidate = tapid_policy::release_age::Candidate {
             package: &name,
             version: &version,
             published_at: record.published_at,
-            // Advisory evidence is not consulted yet, so no candidate takes the fast path.
-            lowest_fixed_versions: &[],
+            lowest_fixed_versions: &fixes,
         };
         let verdict = policy.evaluate(&candidate, now);
         record.release_age_hold =
@@ -882,6 +894,7 @@ fn remote_records(
     registry: &RegistryOrigin,
     name: &PackageName,
     allow_missing_integrity: bool,
+    locked: &BTreeSet<(PackageSource, PackageName, PackageVersion)>,
 ) -> Result<Vec<PackageRecord>, OperationalError> {
     if registry.to_string() != JSR {
         let route = registry_config.route(name.as_str())?;
@@ -947,6 +960,7 @@ fn remote_records(
     apply_release_age(
         &mut records,
         registry_config,
+        locked,
         time::OffsetDateTime::now_utc().unix_timestamp(),
     );
     Ok(records)

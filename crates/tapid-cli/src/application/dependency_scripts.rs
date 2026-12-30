@@ -26,6 +26,8 @@ pub(crate) struct ExecutionOverrides {
     pub(crate) unattended: Option<bool>,
     /// Collects what the release-age rule did across every configuration load.
     pub(crate) release_age_sink: crate::registry::ReleaseAgeSink,
+    /// Fixed versions from authenticated advisory evidence; empty keeps the fast path closed.
+    pub(crate) fix_index: tapid_policy::release_age::FixIndex,
 }
 impl ExecutionOverrides {
     pub(crate) fn enabled(&self) -> bool {

@@ -55,8 +55,8 @@ fn warn_reports_but_allows_and_off_does_not_run() {
 }
 
 #[test]
-fn unknown_or_future_publication_time_fails_closed() {
-    let policy = enforce();
+fn unknown_or_future_publication_time_fails_closed_when_denied() {
+    let policy = policy(serde_json::json!({"mode":"enforce","unknown-publication-time":"deny"}));
     assert!(matches!(
         policy.evaluate(&candidate(None), NOW),
         Verdict::Rejected { code, .. } if code == "POLICY_RELEASE_AGE_UNKNOWN"
@@ -263,11 +263,12 @@ fn tally_reports_rules_run_held_back_warned_and_bypasses() {
     assert_eq!(report["cooldown_seconds"], DAY);
     assert_eq!(report["evaluated"], 5);
     assert_eq!(report["held_back"], 0);
-    assert_eq!(report["warned"].as_array().unwrap().len(), 2);
+    assert_eq!(report["warned"].as_array().unwrap().len(), 1);
+    assert_eq!(report["unchecked_count"], 1);
     assert_eq!(report["bypasses"][0]["reason"], "reviewed");
     assert_eq!(report["bypasses"][0]["source"], "policy_file");
     assert_eq!(report["fast_path"][0]["package"], "secure");
-    assert_eq!(report["warned"][1]["code"], "POLICY_RELEASE_AGE_UNKNOWN");
+    assert_eq!(report["unchecked"][0]["code"], "POLICY_RELEASE_AGE_UNKNOWN");
 }
 
 #[test]
@@ -295,15 +296,201 @@ fn enforce_counts_held_back_candidates_without_listing_every_one() {
 }
 
 #[test]
-fn flags_may_enable_a_rule_the_project_did_not_commit_even_unattended() {
-    let overlay = Overlay {
-        mode: Some(RuleMode::Enforce),
-        cooldown_seconds: Some(3_600),
+fn built_in_default_enforces_a_24_hour_cooldown_and_reports_its_source() {
+    use tapid_policy::release_age::{PolicySource, UnknownTime};
+    let policy = ReleaseAgePolicy::built_in();
+    assert!(policy.runs());
+    assert_eq!(policy.mode(), RuleMode::Enforce);
+    assert_eq!(policy.cooldown_seconds(), DAY);
+    assert_eq!(policy.source(), PolicySource::Default);
+    assert_eq!(policy.unknown_publication_time(), UnknownTime::Report);
+    assert!(policy.validate().is_ok());
+    assert!(matches!(
+        policy.evaluate(&candidate(Some(NOW)), NOW),
+        Verdict::Rejected { .. }
+    ));
+    // A committed section is reported as the project's own.
+    assert_eq!(enforce().source(), PolicySource::ProjectFile);
+}
+
+#[test]
+fn built_in_default_cannot_be_weakened_by_unattended_flags() {
+    for overlay in [
+        Overlay {
+            mode: Some(RuleMode::Off),
+            ..Overlay::default()
+        },
+        Overlay {
+            mode: Some(RuleMode::Warn),
+            ..Overlay::default()
+        },
+        Overlay {
+            cooldown_seconds: Some(60),
+            ..Overlay::default()
+        },
+    ] {
+        assert!(
+            ReleaseAgePolicy::built_in()
+                .layered(&overlay, Invocation::Unattended)
+                .is_err()
+        );
+    }
+    // Raising the cooldown is a tightening and still allowed.
+    let raised = Overlay {
+        cooldown_seconds: Some(7 * DAY),
         ..Overlay::default()
     };
-    let layered = ReleaseAgePolicy::disabled()
-        .layered(&overlay, Invocation::Unattended)
-        .unwrap();
-    assert!(layered.runs());
-    assert_eq!(layered.cooldown_seconds(), 3_600);
+    assert_eq!(
+        ReleaseAgePolicy::built_in()
+            .layered(&raised, Invocation::Unattended)
+            .unwrap()
+            .cooldown_seconds(),
+        7 * DAY
+    );
+}
+
+#[test]
+fn unknown_publication_time_is_reported_by_default_and_denied_on_request() {
+    // Default: allowed, but never silently. The verdict says it was not checked.
+    assert!(matches!(
+        enforce().evaluate(&candidate(None), NOW),
+        Verdict::Unchecked
+    ));
+    let deny = policy(serde_json::json!({"mode":"enforce","unknown-publication-time":"deny"}));
+    assert!(matches!(
+        deny.evaluate(&candidate(None), NOW),
+        Verdict::Rejected { code, .. } if code == "POLICY_RELEASE_AGE_UNKNOWN"
+    ));
+    let warn_deny = policy(serde_json::json!({"mode":"warn","unknown-publication-time":"deny"}));
+    assert!(matches!(
+        warn_deny.evaluate(&candidate(None), NOW),
+        Verdict::Warned { .. }
+    ));
+    // A known old time is never unchecked, and off evaluates nothing.
+    assert!(matches!(
+        enforce().evaluate(&candidate(Some(NOW - 2 * DAY as i64)), NOW),
+        Verdict::Allowed { .. }
+    ));
+    let off = policy(serde_json::json!({"mode":"off"}));
+    assert!(matches!(
+        off.evaluate(&candidate(None), NOW),
+        Verdict::Skipped
+    ));
+    assert!(
+        serde_json::from_value::<ReleaseAgePolicy>(
+            serde_json::json!({"mode":"enforce","unknown-publication-time":"allow"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn unchecked_and_locked_candidates_are_counted_in_the_report() {
+    use tapid_policy::release_age::Tally;
+    let policy = ReleaseAgePolicy::built_in();
+    let mut tally = Tally::default();
+    for version in ["1.0.0", "1.0.1"] {
+        let c = Candidate {
+            package: "@jsr/std__path",
+            version,
+            published_at: None,
+            lowest_fixed_versions: &[],
+        };
+        tally.record(&c, &policy.evaluate(&c, NOW));
+    }
+    tally.record_locked();
+    let report = serde_json::to_value(policy.report(&tally)).unwrap();
+    assert_eq!(report["source"], "default");
+    assert_eq!(report["unchecked_count"], 2);
+    assert_eq!(report["unchecked"][0]["package"], "@jsr/std__path");
+    assert_eq!(report["kept_locked"], 1);
+    assert_eq!(report["held_back"], 0);
+    assert_eq!(report["unknown_publication_time"], "report");
+}
+
+fn finding_result(
+    registry: &str,
+    name: &str,
+    version: &str,
+    state: &str,
+    fixes: &[&str],
+) -> tapid_protocol::SecurityResultV2 {
+    serde_json::from_value(serde_json::json!({
+        "version":"2",
+        "request":{"version":"2","subject":{"package":{"registry":registry,"name":name,"version":version},
+            "requestedName":name,"placement":"node_modules/x","peers":{},
+            "platform":{"os":"linux","cpu":"x64","libc":null}},
+            "check":{"kind":"advisory"},"coverage":["advisory"],"audience":{"visibility":"public"}},
+        "issuer":"issuer","sequence":1,"status":"findings","scanner":"s","scannerVersion":"1",
+        "ruleVersion":"1","scope":"package_version","coverage":["advisory"],"sourceRevision":"r",
+        "checkedAt":1,"issuedAt":1,"expiresAt":2,
+        "findings":[{"id":"ADV-1","revision":"1","classification":"advisory","state":state,
+            "summary":"s","severity":"high","fixes":fixes.iter().map(|v| serde_json::json!({"version":v})).collect::<Vec<_>>()}],
+        "limitations":[]
+    })).expect("fixture result")
+}
+
+#[test]
+fn fix_index_names_exact_fixed_versions_per_origin_and_ignores_withdrawn_findings() {
+    use tapid_policy::release_age::FixIndex;
+    let npm = "https://registry.npmjs.org";
+    let mut index = FixIndex::default();
+    assert!(index.is_empty());
+    index.add_result(&finding_result(
+        npm,
+        "left-pad",
+        "1.2.0",
+        "active",
+        &["1.2.4", "2.0.1"],
+    ));
+    index.add_result(&finding_result(
+        npm,
+        "right-pad",
+        "1.0.0",
+        "withdrawn",
+        &["1.0.1"],
+    ));
+    index.add_result(&finding_result(
+        "https://npm.example",
+        "left-pad",
+        "1.2.0",
+        "active",
+        &["9.9.9"],
+    ));
+    assert_eq!(index.versions(npm, "left-pad"), ["1.2.4", "2.0.1"]);
+    assert!(index.versions(npm, "right-pad").is_empty());
+    assert_eq!(index.versions("https://npm.example", "left-pad"), ["9.9.9"]);
+}
+
+#[test]
+fn fix_index_feeds_the_fast_path_for_the_exact_fix_only() {
+    use tapid_policy::release_age::FixIndex;
+    let npm = "https://registry.npmjs.org";
+    let mut index = FixIndex::default();
+    index.add_result(&finding_result(
+        npm,
+        "left-pad",
+        "1.2.0",
+        "active",
+        &["1.2.4"],
+    ));
+    let fixed = index.versions(npm, "left-pad");
+    let policy = enforce();
+    let mut fix = candidate(Some(NOW - 60));
+    fix.package = "left-pad";
+    fix.version = "1.2.4";
+    fix.lowest_fixed_versions = &fixed;
+    assert!(matches!(
+        policy.evaluate(&fix, NOW),
+        Verdict::Allowed {
+            fast_path: true,
+            ..
+        }
+    ));
+    // A release published after the fix, inside the same advisory range, still waits.
+    fix.version = "1.2.5";
+    assert!(matches!(
+        policy.evaluate(&fix, NOW),
+        Verdict::Rejected { .. }
+    ));
 }

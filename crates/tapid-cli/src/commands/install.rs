@@ -34,6 +34,9 @@ pub(crate) struct Args {
     /// Allow one exact release inside the cooldown: NAME@VERSION=REASON. Interactive terminals only; agents and CI use an expiring exception in tapid.toml.
     #[arg(long, value_name = "NAME@VERSION=REASON", value_parser = parse_release_age_bypass)]
     pub(crate) release_age_bypass: Vec<(String, String, String)>,
+    /// Authenticated advisory provider that lets the lowest fixed version skip the release-age cooldown. Without it urgent fixes wait out the cooldown.
+    #[command(flatten)]
+    pub(crate) provider: crate::commands::audit::ProviderArgs,
     /// Project directory containing package.json and tapid.lock.
     #[arg(long, default_value = ".")]
     pub(crate) project_dir: PathBuf,
@@ -100,6 +103,22 @@ pub(crate) fn is_interactive() -> bool {
         && std::env::var_os("CI").is_none()
 }
 
+/// Reads the security fast path's evidence from the explicitly configured provider.
+/// Anything short of verified evidence leaves the fast path closed, and the report
+/// says why, so a young security fix is never released on unauthenticated data.
+fn configure_fast_path(args: &Args, overrides: &mut crate::application::ExecutionOverrides) {
+    let sink = &overrides.release_age_sink;
+    match args.provider.inspect(&args.project_dir) {
+        None => sink.set_fast_path_unavailable("RELEASE_AGE_FAST_PATH_NO_PROVIDER"),
+        Some(Err(code)) => sink.set_fast_path_unavailable(code),
+        Some(Ok(report)) => {
+            for evidence in &report.evidence {
+                overrides.fix_index.add_result(&evidence.result);
+            }
+        }
+    }
+}
+
 /// Rejects bare command words before project access while preserving explicit package specs.
 fn parse_package_argument(value: &str) -> Result<String, String> {
     match value.trim() {
@@ -132,6 +151,8 @@ pub(crate) fn run(mut args: Args, json: bool) -> ExitCode {
         unattended: Some(!is_interactive()),
         ..Default::default()
     };
+    let mut overrides = overrides;
+    configure_fast_path(&args, &mut overrides);
     reporter.warnings_before_execution(overrides.warnings());
     let target_manifest_path = if let Some(name) = args.workspace.as_deref() {
         match crate::application::lifecycle::resolve_workspace(&args.project_dir, Some(name)) {

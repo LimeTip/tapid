@@ -1,7 +1,8 @@
 # ADR 0016: Release-age cooldown in the checked-in project policy
 
 Status: Accepted (2026-12-27). The owner chose a 24 hour default and asked that the
-security fast path allow only the lowest fixed version.
+security fast path allow only the lowest fixed version. Amended 2026-12-30: the rule is
+on by default for every project, replacing the original opt-in.
 
 ## Context
 
@@ -28,8 +29,18 @@ Tapid runs at a terminal and `CI` is unset. Agents and CI weaken policy only thr
 reviewed change to the committed file. User configuration and organization policy are
 later layers and are not implemented.
 
-The rule is opt-in: without `[policy.release-age]` nothing is held back. When enabled,
-the cooldown is 24 hours unless set.
+The rule is on by default. A project that commits no `[policy.release-age]` gets
+`enforce` with a 24 hour cooldown, and the report says `source: "default"`. A project
+turns it off, or changes it, in `tapid.toml`; an unattended flag cannot turn it off.
+Versions already in the project's lockfile are never held back, so adopting the default
+does not downgrade an existing project and `update` can only add newer, older-enough
+versions. The two gaps that blocked the default are closed as follows.
+
+Unknown publication time. `unknown-publication-time = "report"` (default) allows the
+version and lists it as unchecked in the report, with a count; `"deny"` holds it back
+under `enforce`. npm's abbreviated metadata has no times, so the rule fetches the full
+packument instead. JSR's npm-compatible endpoint already returns times, so JSR
+candidates are checked like any other and are not held back wholesale.
 
 A held-back version is excluded from resolution like a platform mismatch, so an older
 compatible version is selected or resolution fails before any download, hook or
@@ -42,19 +53,28 @@ every bypass with its source and reason.
 Security fast path: a candidate skips the cooldown only if it equals the lowest version
 that fixes an advisory affecting the currently selected version. A fix range such as
 "1.3.0 and later" admits 1.3.0 alone. Evidence must come from authenticated advisory
-data. The CLI does not yet supply it, so today the fast path is closed.
+data. The only authenticated source is the configured security provider, which
+needs explicit `--provider-config`, `--inventory-consent`, `--provider-trust`,
+`--replay-state` and `--credential-mode` (the `audit` inputs). OSV data is unsigned and
+is not accepted. Without a provider, or when it fails, the fast path is closed, the
+report carries `fast_path_unavailable` with a stable code, and an urgent fix waits out
+the cooldown. Teams that need fast security fixes configure a provider or add an
+expiring exception.
 
 ## Trust boundaries and limits
 
-- Publication times are registry claims. Unknown time fails closed under `enforce`;
-  a future time counts as zero age. A registry that lies old defeats the rule.
+- Publication times are registry claims. Unknown time is reported, and denied only
+  with `unknown-publication-time = "deny"`; a future time counts as zero age. A
+  registry that lies old, or omits times, defeats the rule, which is why unchecked
+  candidates are listed rather than passed silently.
 - The terminal check is a guardrail. An agent with a pseudo-terminal looks interactive.
   The committed file is the reviewable path.
-- Fixtures and copied sources are operator-supplied and not evaluated. JSR has no
-  publication time, so `enforce` holds JSR candidates back until its client supplies one.
+- Fixtures and copied sources are operator-supplied and not evaluated.
 - Only `tapid install` takes the flags; other commands honor the committed policy.
-- The full packument is fetched only when the rule is on, which costs an extra request
-  per package.
+- The full packument replaces the abbreviated one while the rule runs. It is one request
+  per package, not two, but larger: measured 2.4 to 4.8 times the bytes (react 3.0 MB to
+  7.2 MB, `@types/node` 2.3 MB to 11.2 MB). Lock replay, offline and frozen installs
+  fetch nothing new.
 
 ## Consequences
 

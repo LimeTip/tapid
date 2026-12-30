@@ -45,6 +45,27 @@ fn deserialize_instant<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64
     }
 }
 
+/// What to do when the registry gives no publication time for a candidate.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownTime {
+    /// Allow the candidate and report it as unchecked. A registry that never
+    /// reports times, such as JSR, would otherwise be blocked wholesale.
+    #[default]
+    Report,
+    /// Treat an unknown time like a candidate inside the cooldown.
+    Deny,
+}
+
+/// Where the active rule came from. Reports always say which.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicySource {
+    /// No `[policy.release-age]` section: Tapid's built-in default applies.
+    Default,
+    ProjectFile,
+}
+
 /// Checked-in release-age rule.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -53,9 +74,17 @@ pub struct ReleaseAgePolicy {
     #[serde(default = "default_cooldown")]
     cooldown_seconds: u64,
     #[serde(default)]
+    unknown_publication_time: UnknownTime,
+    #[serde(default)]
     exceptions: Vec<ReleaseAgeException>,
     #[serde(skip)]
     flag_bypasses: Vec<Bypass>,
+    #[serde(skip, default = "project_file")]
+    source: PolicySource,
+}
+
+fn project_file() -> PolicySource {
+    PolicySource::ProjectFile
 }
 
 fn default_cooldown() -> u64 {
@@ -118,6 +147,8 @@ pub enum Verdict {
         fast_path: bool,
         bypass: Option<Bypass>,
     },
+    /// Publication time unknown; allowed and reported so nobody mistakes it for checked.
+    Unchecked,
     Warned {
         code: &'static str,
     },
@@ -130,14 +161,25 @@ pub enum Verdict {
 pub struct LayerError(pub &'static str);
 
 impl ReleaseAgePolicy {
-    /// The rule as it stands when a project commits none: off, with the default cooldown.
-    pub fn disabled() -> Self {
+    /// The rule Tapid applies when a project commits none: enforce a 24 hour
+    /// cooldown, and report candidates whose publication time is unknown.
+    pub fn built_in() -> Self {
         Self {
-            mode: RuleMode::Off,
+            mode: RuleMode::Enforce,
             cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
+            unknown_publication_time: UnknownTime::Report,
             exceptions: Vec::new(),
             flag_bypasses: Vec::new(),
+            source: PolicySource::Default,
         }
+    }
+
+    pub fn source(&self) -> PolicySource {
+        self.source
+    }
+
+    pub fn unknown_publication_time(&self) -> UnknownTime {
+        self.unknown_publication_time
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
@@ -237,6 +279,10 @@ impl ReleaseAgePolicy {
                 bypass: None,
             };
         }
+        if candidate.published_at.is_none() && self.unknown_publication_time == UnknownTime::Report
+        {
+            return Verdict::Unchecked;
+        }
         let code = if candidate.published_at.is_some() {
             REASON_COOLDOWN
         } else {
@@ -316,10 +362,19 @@ pub struct Tally {
     rejected: Vec<Finding>,
     warned: Vec<Finding>,
     fast_path: Vec<Finding>,
+    unchecked: Vec<Finding>,
+    unchecked_count: u64,
+    kept_locked: u64,
     bypasses: Vec<Bypass>,
 }
 
 impl Tally {
+    /// A candidate that the existing lockfile already selects. It is never held
+    /// back, so a lock written before the rule existed keeps working.
+    pub fn record_locked(&mut self) {
+        self.kept_locked += 1;
+    }
+
     pub fn record(&mut self, candidate: &Candidate<'_>, verdict: &Verdict) {
         let finding = |code| Finding {
             package: candidate.package.to_owned(),
@@ -335,6 +390,10 @@ impl Tally {
         };
         match verdict {
             Verdict::Skipped => return,
+            Verdict::Unchecked => {
+                self.unchecked_count += 1;
+                list(&mut self.unchecked, &mut self.omitted, REASON_UNKNOWN);
+            }
             Verdict::Allowed { fast_path, bypass } => {
                 if *fast_path {
                     list(&mut self.fast_path, &mut self.omitted, REASON_COOLDOWN);
@@ -367,9 +426,19 @@ impl Tally {
 pub struct ReleaseAgeReport {
     pub rule: &'static str,
     pub mode: RuleMode,
+    pub source: PolicySource,
     pub cooldown_seconds: u64,
+    pub unknown_publication_time: UnknownTime,
     pub evaluated: u64,
     pub held_back: u64,
+    /// Candidates the existing lockfile already selects; never held back.
+    pub kept_locked: u64,
+    /// Candidates allowed because the registry gave no publication time.
+    pub unchecked_count: u64,
+    pub unchecked: Vec<Finding>,
+    /// Why the security fast path is closed, or `None` when authenticated advisory
+    /// evidence was supplied.
+    pub fast_path_unavailable: Option<String>,
     pub rejected: Vec<Finding>,
     pub warned: Vec<Finding>,
     pub fast_path: Vec<Finding>,
@@ -383,14 +452,58 @@ impl ReleaseAgePolicy {
         ReleaseAgeReport {
             rule: "release-age",
             mode: self.mode,
+            source: self.source,
             cooldown_seconds: self.cooldown_seconds,
+            unknown_publication_time: self.unknown_publication_time,
             evaluated: tally.evaluated,
             held_back: tally.held_back,
+            kept_locked: tally.kept_locked,
+            unchecked_count: tally.unchecked_count,
+            unchecked: tally.unchecked.clone(),
+            fast_path_unavailable: None,
             rejected: tally.rejected.clone(),
             warned: tally.warned.clone(),
             fast_path: tally.fast_path.clone(),
             bypasses: tally.bypasses.clone(),
             omitted: tally.omitted,
         }
+    }
+}
+
+/// Exact replacement versions named by authenticated, active advisory findings,
+/// keyed by registry origin and package name. Callers build it only from results
+/// whose signature, freshness and replay checks already passed; this type
+/// authenticates nothing. A candidate takes the security fast path only when it
+/// equals one of these versions, never because it is newer than one.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FixIndex {
+    fixes: std::collections::BTreeMap<(String, String), BTreeSet<String>>,
+}
+
+impl FixIndex {
+    pub fn add_result(&mut self, result: &tapid_protocol::SecurityResultV2) {
+        let package = &result.request.subject.package;
+        for finding in &result.findings {
+            if finding.state != tapid_protocol::ReportState::Active {
+                continue;
+            }
+            for fix in &finding.fixes {
+                self.fixes
+                    .entry((package.registry.clone(), package.name.clone()))
+                    .or_default()
+                    .insert(fix.version.clone());
+            }
+        }
+    }
+
+    pub fn versions(&self, registry: &str, name: &str) -> Vec<&str> {
+        self.fixes
+            .get(&(registry.to_owned(), name.to_owned()))
+            .map(|versions| versions.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fixes.is_empty()
     }
 }

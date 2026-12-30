@@ -407,7 +407,8 @@ fn load_layered_config(
     overrides: &super::dependency_scripts::ExecutionOverrides,
 ) -> Result<crate::registry::RegistryConfig, String> {
     let mut config = crate::registry::RegistryConfig::load(project_dir)?
-        .with_release_age_sink(&overrides.release_age_sink);
+        .with_release_age_sink(&overrides.release_age_sink)
+        .with_fix_index(overrides.fix_index.clone());
     config.layer_release_age(&overrides.release_age, overrides.invocation())?;
     Ok(config)
 }

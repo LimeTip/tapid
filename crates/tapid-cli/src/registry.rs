@@ -46,24 +46,33 @@ pub(crate) struct RegistryConfig {
     pub(crate) security: Option<tapid_policy::SecurityPolicy>,
     release_age: Option<tapid_policy::release_age::ReleaseAgePolicy>,
     release_age_sink: ReleaseAgeSink,
+    fix_index: std::sync::Arc<tapid_policy::release_age::FixIndex>,
 }
 
 /// Shared between every config load in one invocation so the report covers all
 /// resolution passes, including those that reload the project configuration.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ReleaseAgeSink(
-    std::sync::Arc<
-        std::sync::Mutex<(
-            Option<tapid_policy::release_age::ReleaseAgePolicy>,
-            tapid_policy::release_age::Tally,
-        )>,
-    >,
+pub(crate) struct ReleaseAgeSink(std::sync::Arc<std::sync::Mutex<SinkState>>);
+
+type SinkState = (
+    Option<tapid_policy::release_age::ReleaseAgePolicy>,
+    tapid_policy::release_age::Tally,
+    Option<String>,
 );
 
 impl ReleaseAgeSink {
     pub(crate) fn report(&self) -> Option<tapid_policy::release_age::ReleaseAgeReport> {
         let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.0.as_ref().map(|policy| policy.report(&guard.1))
+        guard.0.as_ref().map(|policy| {
+            let mut report = policy.report(&guard.1);
+            report.fast_path_unavailable = guard.2.clone();
+            report
+        })
+    }
+
+    /// Records why the security fast path is closed for this invocation.
+    pub(crate) fn set_fast_path_unavailable(&self, reason: impl Into<String>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).2 = Some(reason.into());
     }
 }
 
@@ -80,11 +89,11 @@ impl RegistryConfig {
         let base = self
             .release_age
             .clone()
-            .unwrap_or_else(tapid_policy::release_age::ReleaseAgePolicy::disabled);
+            .unwrap_or_else(tapid_policy::release_age::ReleaseAgePolicy::built_in);
         let layered = base
             .layered(overlay, invocation)
             .map_err(|error| error.0.to_owned())?;
-        self.release_age = layered.runs().then_some(layered);
+        self.release_age = Some(layered);
         self.sync_sink();
         Ok(())
     }
@@ -100,16 +109,42 @@ impl RegistryConfig {
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .0 = self.release_age.clone();
+            .0 = self.release_age().cloned();
     }
 
+    /// The rule that applies, or `None` when the project turned it off. A project
+    /// that commits no rule gets the built-in default.
     pub(crate) fn release_age(&self) -> Option<&tapid_policy::release_age::ReleaseAgePolicy> {
-        self.release_age.as_ref()
+        self.release_age.as_ref().filter(|policy| policy.runs())
     }
 
     #[cfg(test)]
     pub(crate) fn release_age_report(&self) -> Option<tapid_policy::release_age::ReleaseAgeReport> {
         self.release_age_sink.report()
+    }
+
+    pub(crate) fn record_locked_release_age(&self) {
+        self.release_age_sink
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .record_locked();
+    }
+
+    /// Supplies fixed versions from authenticated advisory evidence. Without it the
+    /// fast path stays closed and every young version waits out the cooldown.
+    pub(crate) fn with_fix_index(mut self, index: tapid_policy::release_age::FixIndex) -> Self {
+        self.fix_index = std::sync::Arc::new(index);
+        self
+    }
+
+    pub(crate) fn fixed_versions(&self, registry: &str, name: &str) -> Vec<String> {
+        self.fix_index
+            .versions(registry, name)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     }
 
     pub(crate) fn record_release_age(
@@ -133,7 +168,7 @@ impl RegistryConfig {
                 Err(crate::filesystem::read::ReadError::Io(error))
                     if error.kind() == std::io::ErrorKind::NotFound =>
                 {
-                    return Ok(Self::default());
+                    return Self::parse("");
                 }
                 Err(crate::filesystem::read::ReadError::CapacityExceeded) => {
                     return Err(
@@ -182,14 +217,15 @@ impl RegistryConfig {
             }
             routes.insert(scope, entry);
         }
-        let release_age = document.policy.and_then(|policy| policy.release_age);
-        if let Some(policy) = &release_age {
-            policy.validate().map_err(str::to_owned)?;
-        }
+        let release_age = document
+            .policy
+            .and_then(|policy| policy.release_age)
+            .unwrap_or_else(tapid_policy::release_age::ReleaseAgePolicy::built_in);
+        release_age.validate().map_err(str::to_owned)?;
         let config = Self {
             routes,
             security: document.security,
-            release_age: release_age.filter(|policy| policy.runs()),
+            release_age: Some(release_age),
             ..Self::default()
         };
         config.sync_sink();

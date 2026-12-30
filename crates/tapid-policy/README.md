@@ -68,15 +68,18 @@ before policy evaluation.
 
 `release_age::ReleaseAgePolicy` is a pure rule: it decides from a candidate's
 registry-reported publication time and a caller-supplied clock, with no I/O. The
-default cooldown is 24 hours as one configurable value. An unknown publication time
-never passes `enforce`; a future time counts as zero age. A candidate inside the
+default cooldown is 24 hours as one configurable value, and `built_in()` is the rule a
+project gets when it commits none. An unknown publication time is allowed and reported
+as unchecked under the default `unknown-publication-time = "report"`, and held back
+under `"deny"`; a future time counts as zero age. A candidate inside the
 cooldown still passes through exactly three doors: an unexpired committed exception
 for that exact `package@version`, a per-invocation bypass, or the security fast path.
 The fast path takes the lowest fixed version of each advisory that affects the
 currently selected version. Only a candidate equal to one of them skips the cooldown;
 later versions in a "fixed in X and later" range wait like any other release, so a
-fresh malicious release cannot ride a fix. The CLI does not yet consult advisory data,
-so it passes no fast-path versions.
+fresh malicious release cannot ride a fix. `FixIndex` builds those versions from
+`SecurityResultV2` results the caller already authenticated; withdrawn findings add
+nothing. It is empty unless the CLI is given a security provider.
 
 `Overlay` carries flags and environment above the committed file. For an
 `Invocation::Unattended` run, an overlay that switches mode toward `warn` or `off`,
