@@ -541,7 +541,8 @@ null project paths, and a `data` contract versioned independently by
 | `unavailable_reasons`, or per-side reasons | Stable reasons for absent dimensions: `not_recorded`, `format_does_not_record`, `digest_evidence_only`, `context_does_not_identify_provider_placement` |
 | `selected_graph_supported`, `unsupported_reason` | Comparison graph support; cross-format reason is `cross_format_selection_equivalence` |
 | `summary` | Complete counts for the declared scope; null for unsupported graph comparison |
-| `records` | Tagged `kind`/`value` detail records |
+| `detail_mode` | `paged`, or `summary` when `--summary-only` was passed |
+| `records` | Tagged `kind`/`value` detail records; always empty in `summary` mode |
 | `detail_coverage` | Offset, returned, total, omitted on this page, remaining after this page, and whether this page contains every detail |
 | `continuation` | Opaque token for remaining details, or null |
 
@@ -614,6 +615,10 @@ envelope is capped at 1 MiB; a page can return fewer records to fit. Display sca
 use existing redaction and the 4,096-byte bound with `truncated_fields` pointers.
 Display shortening alone succeeds. If one record cannot fit, output fails rather
 than return an unusable continuation. There is no unlimited mode.
+
+`--summary-only` returns the same complete analysis without detail records. It
+reports every record as `omitted` with `remaining: 0`, never emits a continuation,
+and cannot be combined with `--cursor`. Rerun without the flag to read details.
 
 Continuation is deterministic and bound to original snapshot byte digests, action,
 contract/order version and normalized scope. Pass it through `--cursor` with the
