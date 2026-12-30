@@ -26,7 +26,7 @@ test("activation permits the existing crates reviewer and reports the additional
   state.cratesRelease.protection_rules = structuredClone(state.stableRelease.protection_rules);
   deepEqual(validateReleasePolicy(state), { additionalCratesApproval: true });
   state.stableRelease.protection_rules = [];
-  throws(() => validateReleasePolicy(state), /requires a release reviewer/);
+  deepEqual(validateReleasePolicy(state), { additionalCratesApproval: true });
 });
 
 test("an extra crates approval cannot substitute for publication protections", () => {
@@ -44,11 +44,15 @@ test("an extra crates approval cannot substitute for publication protections", (
   }
 });
 
-test("missing or bypassable environment approval fails with setup guidance", () => {
+test("a stable-release without a required reviewer is valid (releaser allowlist authorizes)", () => {
+  const state = fixture();
+  state.stableRelease.protection_rules = [];
+  deepEqual(validateReleasePolicy(state), { additionalCratesApproval: false });
+});
+
+test("bypassable environment fails with setup guidance", () => {
   for (const mutate of [
     (state: ReturnType<typeof fixture>) => { state.stableRelease.can_admins_bypass = true; },
-    (state: ReturnType<typeof fixture>) => { state.stableRelease.protection_rules[0].reviewers = []; },
-    (state: ReturnType<typeof fixture>) => { state.stableRelease.protection_rules = []; },
     (state: ReturnType<typeof fixture>) => { state.cratesRelease.can_admins_bypass = true; },
   ]) {
     const state = fixture(); mutate(state);
