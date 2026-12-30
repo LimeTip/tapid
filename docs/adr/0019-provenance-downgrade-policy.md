@@ -15,13 +15,13 @@ keep such a version out of resolution, like the release-age rule of
 ## Decision
 
 `[policy.provenance]` in `tapid.toml` takes `mode = "enforce" | "warn" | "off"` and
-`[[policy.provenance.exceptions]]` with an exact `package`, `version`, `reason` of up to
+`window` and `[[policy.provenance.exceptions]]` with an exact `package`, `version`, `reason` of up to
 256 bytes and `expires`. The layers, the unattended-flag limit and the report fields
 `source` and `bypasses` are the release-age rule's. `tapid install` accepts
-`--provenance-policy` and `--provenance-bypass`. The rule is on by default. A project
+`--provenance-policy`, `--provenance-window` and `--provenance-bypass`. The rule is on by default. A project
 that commits no section gets `enforce`, and the report says `source: "default"`.
 
-A candidate that reports no SLSA provenance is held back when an earlier version in its
+A candidate that reports no SLSA provenance is held back, while it is recent, when an earlier version in its
 release line reported it, or when it is a new highest version and any earlier version did. It is excluded from resolution like a platform mismatch,
 so the newest older compatible version is selected, or resolution fails before any
 download with candidate exclusion `provenance_downgrade`, code `PROVENANCE_DOWNGRADE`
@@ -47,14 +47,24 @@ and an exception snippet.
   No rule held back a `latest` tag. Comparing across lines holds back backports to old
   lines whose maintainers never used provenance there, which sends users to older,
   vulnerable versions. The chosen rule covers the new-major takeover without that.
-- **Undici.** 16 of the 21 are undici 6.x and 7.x releases published without provenance
-  between 2024 and 2025 by the maintainers, after attested releases in the same line
-  (for example 6.19.3 to 6.22.0, 7.2.0, 7.6.0). They include 6.21.1, a security fix
-  for CVE-2025-22150. Holding them back is a false block with a safety cost: the newest
-  older attested version in that line, 6.19.2, is vulnerable. Maintainers who ship some
-  releases without provenance get this until they add provenance or an exception is
-  added; the install output prints the exception to add. The real-project lane should
-  measure this before the default ships.
+- **Window.** A version is held back only while it is recent. `window` is a number of
+  seconds, 30 days by default, or `"always"` for the strict rule. After the window the
+  version is allowed and listed under `aged` in the report and in the install output.
+  Most malicious releases are found and removed within hours or days. A legitimate
+  release without provenance, such as a security fix, should not be held back for good,
+  because the fallback is an older and possibly vulnerable version. Unattended runs can
+  lengthen the window but not shorten it, like the other flags (`--provenance-window`).
+- **Undici.** 16 of the 22 versions are undici 6.x and 7.x releases published without
+  provenance in 2024 and 2025, after attested releases in the same line. They include
+  6.21.1, a security fix for CVE-2025-22150, and the newest attested version in that
+  line, 6.19.2, is vulnerable. Without a window the default would choose the vulnerable
+  version over its fix. With the 30 day window none of the 22 is held back today, and a
+  version published yesterday without provenance still is. The window is the cost of
+  that safety: an attack that stays undetected for longer than the window passes.
+- **Saying so.** A held-back version is replaced by the newest older compatible version.
+  The report carries `consequence` (the older version may lack recent fixes, including
+  security fixes), `rejected` with `attested_before`, and the candidate exclusions; the
+  install output prints the same, plus the exception to add.
 - **No publication time.** A candidate without a time in a line with provenance cannot be
   ordered. It is allowed and listed under `unchecked`.
 - **Unchanged.** Versions already in `tapid.lock`, offline and frozen replay, registries
@@ -70,6 +80,8 @@ and an exception snippet.
   setting for an unreachable attestation endpoint and a stale-root rule, is the next step.
   This rule needs neither, because it fetches no attestation, so ordinary installs gain
   no new network failure.
+- An attack that stays undetected for longer than the window passes, as does a malicious
+  release that a maintainer's compromised pipeline publishes with provenance.
 - An attacker who publishes with valid provenance from their own repository passes. So does
   a release on an older line that never had provenance. Tying the verified source
   repository to earlier versions covers the first and is planned.

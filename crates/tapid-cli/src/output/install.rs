@@ -223,6 +223,23 @@ impl Reporter {
                 ));
             }
         }
+        if report.held_back > 0
+            && let Some(consequence) = report.consequence
+        {
+            lines.push(format!("Provenance: {consequence}"));
+        }
+        if report.aged_count > 0 {
+            lines.push(format!(
+                "Provenance: {} version(s) lost provenance more than {} ago and were allowed: {}",
+                report.aged_count,
+                match report.window {
+                    tapid_policy::provenance::Window::Seconds(seconds) =>
+                        format!("{} day(s)", seconds / 86_400),
+                    tapid_policy::provenance::Window::Always => "the window".to_owned(),
+                },
+                list(&report.aged)
+            ));
+        }
         if !report.warned.is_empty() {
             lines.push(format!(
                 "Provenance: {} version(s) lost provenance (warn mode, installed anyway): {}",
@@ -359,6 +376,7 @@ mod tests {
         let candidate = Candidate {
             package: "left-pad",
             version: "1.3.1",
+            published_at: Some(1_000),
             attested: false,
             prior: Prior::Attested("1.3.0"),
         };

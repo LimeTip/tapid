@@ -1,5 +1,7 @@
 use tapid_policy::RuleMode;
-use tapid_policy::provenance::{Candidate, Overlay, Prior, ProvenancePolicy, Tally, Verdict};
+use tapid_policy::provenance::{
+    Candidate, Overlay, Prior, ProvenancePolicy, Tally, Verdict, Window,
+};
 use tapid_policy::release_age::{BypassSource, Invocation};
 
 const NOW: i64 = 1_800_000_000;
@@ -14,6 +16,8 @@ fn downgraded() -> Candidate<'static> {
     Candidate {
         package: "left-pad",
         version: "1.3.1",
+        // Published a minute ago: inside any window.
+        published_at: Some(NOW - 60),
         attested: false,
         prior: Prior::Attested("1.3.0"),
     }
@@ -161,4 +165,97 @@ fn report_lists_held_back_versions_with_the_attested_predecessor() {
     assert_eq!(report["held_back"], 1);
     assert_eq!(report["kept_locked"], 1);
     assert_eq!(report["rejected"][0]["attested_before"], "1.3.0");
+}
+
+const DAY: i64 = 86_400;
+
+#[test]
+fn the_default_window_is_thirty_days_and_old_downgrades_are_allowed_but_reported() {
+    let policy = ProvenancePolicy::built_in();
+    assert_eq!(policy.window(), Window::Seconds(30 * 86_400));
+    let recent = Candidate {
+        published_at: Some(NOW - 29 * DAY),
+        ..downgraded()
+    };
+    let old = Candidate {
+        published_at: Some(NOW - 30 * DAY),
+        ..downgraded()
+    };
+    assert_eq!(policy.evaluate(&recent, NOW), Verdict::Rejected);
+    assert_eq!(policy.evaluate(&old, NOW), Verdict::Aged);
+    let mut tally = Tally::default();
+    tally.record(&old, &Verdict::Aged);
+    let report = serde_json::to_value(policy.report(&tally)).unwrap();
+    assert_eq!(report["aged_count"], 1);
+    assert_eq!(report["aged"][0]["version"], "1.3.1");
+    assert_eq!(report["held_back"], 0);
+    assert_eq!(report["window"], 30 * 86_400);
+}
+
+#[test]
+fn always_keeps_the_strict_rule_and_a_future_time_counts_as_just_published() {
+    let strict = policy(serde_json::json!({"mode": "enforce", "window": "always"}));
+    let old = Candidate {
+        published_at: Some(NOW - 900 * DAY),
+        ..downgraded()
+    };
+    assert_eq!(strict.evaluate(&old, NOW), Verdict::Rejected);
+    let report = serde_json::to_value(strict.report(&Tally::default())).unwrap();
+    assert_eq!(report["window"], "always");
+    let future = Candidate {
+        published_at: Some(NOW + DAY),
+        ..downgraded()
+    };
+    assert_eq!(
+        ProvenancePolicy::built_in().evaluate(&future, NOW),
+        Verdict::Rejected
+    );
+}
+
+#[test]
+fn the_window_must_be_a_bounded_number_or_always() {
+    for bad in [serde_json::json!(0), serde_json::json!(366 * 86_400)] {
+        let policy: ProvenancePolicy =
+            serde_json::from_value(serde_json::json!({"mode": "enforce", "window": bad})).unwrap();
+        assert!(policy.validate().is_err());
+    }
+    assert!(
+        serde_json::from_value::<ProvenancePolicy>(
+            serde_json::json!({"mode": "enforce", "window": "never"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn unattended_runs_cannot_shorten_the_window_but_can_lengthen_it() {
+    let base = ProvenancePolicy::built_in();
+    let shorter = Overlay {
+        window: Some(Window::Seconds(DAY as u64)),
+        ..Overlay::default()
+    };
+    assert!(base.layered(&shorter, Invocation::Unattended).is_err());
+    assert!(base.layered(&shorter, Invocation::Interactive).is_ok());
+    let always = Overlay {
+        window: Some(Window::Always),
+        ..Overlay::default()
+    };
+    let layered = base.layered(&always, Invocation::Unattended).unwrap();
+    assert_eq!(layered.window(), Window::Always);
+}
+
+#[test]
+fn a_held_back_report_says_plainly_that_an_older_version_is_used() {
+    let policy = ProvenancePolicy::built_in();
+    let mut tally = Tally::default();
+    tally.record(&downgraded(), &Verdict::Rejected);
+    let report = serde_json::to_value(policy.report(&tally)).unwrap();
+    assert!(
+        report["consequence"]
+            .as_str()
+            .unwrap()
+            .contains("older compatible version")
+    );
+    let quiet = serde_json::to_value(policy.report(&Tally::default())).unwrap();
+    assert!(quiet["consequence"].is_null());
 }

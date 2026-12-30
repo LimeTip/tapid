@@ -2011,7 +2011,7 @@ fn a_version_that_lost_provenance_is_held_back_and_resolution_falls_back() {
         // Published later with no attestation: the takeover pattern.
         provenance_record("1.1.1", Some(NOW - 10 * DAY), false),
     ];
-    apply_provenance(&mut records, &config, &BTreeSet::new());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
     assert_eq!(
         provenance_exclusion(&records[2]),
         Some(crate::application::outcome::ExclusionReason::ProvenanceDowngrade)
@@ -2040,7 +2040,7 @@ fn packages_that_never_had_provenance_are_not_affected() {
         provenance_record("1.0.0", Some(NOW - 30 * DAY), false),
         provenance_record("1.1.0", Some(NOW - 10 * DAY), false),
     ];
-    apply_provenance(&mut records, &config, &BTreeSet::new());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
     assert!(records.iter().all(|r| provenance_exclusion(r).is_none()));
     let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
     assert_eq!(report["held_back"], 0);
@@ -2057,7 +2057,7 @@ fn order_is_registry_time_not_semver_so_a_late_patch_in_the_line_is_judged() {
         // Published before any attested release in its line stays allowed.
         provenance_record("2.0.0", Some(NOW - 90 * DAY), false),
     ];
-    apply_provenance(&mut records, &config, &BTreeSet::new());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&records[0]).is_none());
     assert!(provenance_exclusion(&records[1]).is_some());
     assert!(provenance_exclusion(&records[2]).is_none());
@@ -2074,7 +2074,7 @@ fn a_security_backport_to_an_older_major_is_not_a_downgrade() {
         // The same line as the attested release still counts, including a 0.x minor.
         provenance_record("7.5.5", Some(NOW - 3 * DAY), false),
     ];
-    apply_provenance(&mut records, &config, &BTreeSet::new());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&records[1]).is_none());
     assert!(provenance_exclusion(&records[2]).is_none());
     assert!(provenance_exclusion(&records[3]).is_some());
@@ -2084,7 +2084,7 @@ fn a_security_backport_to_an_older_major_is_not_a_downgrade() {
         provenance_record("0.4.1", Some(NOW - 10 * DAY), false),
         provenance_record("0.3.9", Some(NOW - 5 * DAY), false),
     ];
-    apply_provenance(&mut zero, &config, &BTreeSet::new());
+    apply_provenance(&mut zero, &config, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&zero[1]).is_some());
     assert!(provenance_exclusion(&zero[2]).is_none());
 }
@@ -2099,7 +2099,7 @@ fn a_new_highest_version_without_provenance_is_held_back_across_lines() {
         // A later patch in the attested line is judged against 1.4.0 as well.
         provenance_record("1.4.1", Some(NOW - DAY), false),
     ];
-    apply_provenance(&mut records, &config, &BTreeSet::new());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&records[1]).is_some());
     assert!(provenance_exclusion(&records[2]).is_some());
     let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
@@ -2111,7 +2111,7 @@ fn a_new_highest_version_without_provenance_is_held_back_across_lines() {
         provenance_record("7.5.4", Some(NOW - 60 * DAY), true),
         provenance_record("6.3.1", Some(NOW - 5 * DAY), false),
     ];
-    apply_provenance(&mut backport, &config, &BTreeSet::new());
+    apply_provenance(&mut backport, &config, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&backport[1]).is_none());
 }
 
@@ -2122,7 +2122,7 @@ fn a_candidate_with_no_publication_time_is_reported_unchecked_not_held_back() {
         provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
         provenance_record("1.1.0", None, false),
     ];
-    apply_provenance(&mut records, &config, &BTreeSet::new());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&records[1]).is_none());
     let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
     assert_eq!(report["unchecked_count"], 1);
@@ -2142,7 +2142,7 @@ fn versions_in_the_existing_lock_are_never_held_back_by_provenance() {
         records[1].version.clone(),
     )]
     .into();
-    apply_provenance(&mut records, &config, &locked);
+    apply_provenance(&mut records, &config, &locked, NOW);
     assert!(provenance_exclusion(&records[1]).is_none());
     let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
     assert_eq!(report["kept_locked"], 1);
@@ -2164,7 +2164,7 @@ fn nothing_but_the_project_file_or_an_interactive_flag_can_allow_a_downgrade() {
     )
     .unwrap();
     let mut records = downgrade();
-    apply_provenance(&mut records, &excepted, &BTreeSet::new());
+    apply_provenance(&mut records, &excepted, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&records[1]).is_none());
     let report = serde_json::to_value(excepted.provenance_report().unwrap()).unwrap();
     assert_eq!(report["source"], "project_file");
@@ -2194,7 +2194,7 @@ fn nothing_but_the_project_file_or_an_interactive_flag_can_allow_a_downgrade() {
         .layer_provenance(&bypass, Invocation::Interactive)
         .unwrap();
     let mut records = downgrade();
-    apply_provenance(&mut records, &config, &BTreeSet::new());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&records[1]).is_none());
 }
 
@@ -2206,7 +2206,7 @@ fn warn_keeps_the_candidate_and_off_or_project_opt_out_runs_nothing() {
         provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
         provenance_record("1.0.1", Some(NOW - 20 * DAY), false),
     ];
-    apply_provenance(&mut records, &warn, &BTreeSet::new());
+    apply_provenance(&mut records, &warn, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&records[1]).is_none());
     let report = serde_json::to_value(warn.provenance_report().unwrap()).unwrap();
     assert_eq!(report["warned"][0]["version"], "1.0.1");
@@ -2218,7 +2218,7 @@ fn warn_keeps_the_candidate_and_off_or_project_opt_out_runs_nothing() {
         provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
         provenance_record("1.0.1", Some(NOW - 20 * DAY), false),
     ];
-    apply_provenance(&mut records, &off, &BTreeSet::new());
+    apply_provenance(&mut records, &off, &BTreeSet::new(), NOW);
     assert!(provenance_exclusion(&records[1]).is_none());
 }
 
@@ -2230,7 +2230,7 @@ fn registries_that_report_no_attestations_are_not_applicable() {
         provenance_record("1.0.0", None, false),
         provenance_record("1.1.0", None, false),
     ];
-    apply_provenance(&mut records, &config, &BTreeSet::new());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
     assert!(records.iter().all(|r| provenance_exclusion(r).is_none()));
 }
 
@@ -2241,7 +2241,7 @@ fn an_all_held_back_package_explains_the_downgrade_and_how_to_proceed() {
     let mut records = vec![provenance_record("1.0.1", Some(NOW - DAY), false)];
     records.push(provenance_record("1.0.0", Some(NOW - 30 * DAY), true));
     records[1].dependencies.insert("missing".into(), "*".into());
-    apply_provenance(&mut records, &config, &BTreeSet::new());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
     let roots = vec![Dependency::new(
         NPM.parse().unwrap(),
         "pkg".parse().unwrap(),
@@ -2259,4 +2259,62 @@ fn an_all_held_back_package_explains_the_downgrade_and_how_to_proceed() {
     let message = error.to_string();
     assert!(message.contains("PROVENANCE_DOWNGRADE"), "{message}");
     assert!(message.contains("[policy.provenance]"), "{message}");
+}
+
+#[test]
+fn an_old_unattested_fix_is_allowed_with_a_report_and_a_fresh_one_is_still_held() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("6.19.2", Some(NOW - 600 * DAY), true),
+        // Like undici 6.21.1: a security fix shipped without provenance, public for a long time.
+        provenance_record("6.21.1", Some(NOW - 400 * DAY), false),
+        // Published yesterday without provenance: still held back.
+        provenance_record("6.22.0", Some(NOW - DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+    assert!(provenance_exclusion(&records[2]).is_some());
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["held_back"], 1);
+    assert_eq!(report["aged_count"], 1);
+    assert_eq!(report["aged"][0]["version"], "6.21.1");
+    assert_eq!(report["window"], 30 * 86_400);
+    assert!(
+        report["consequence"]
+            .as_str()
+            .unwrap()
+            .contains("older compatible version")
+    );
+}
+
+#[test]
+fn window_always_restores_the_strict_rule_and_a_shorter_window_needs_a_person() {
+    let strict = crate::registry::RegistryConfig::from_toml(
+        "[policy.provenance]\nmode='enforce'\nwindow='always'\n",
+    )
+    .unwrap();
+    let mut records = vec![
+        provenance_record("6.19.2", Some(NOW - 600 * DAY), true),
+        provenance_record("6.21.1", Some(NOW - 400 * DAY), false),
+    ];
+    apply_provenance(&mut records, &strict, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_some());
+
+    use tapid_policy::{
+        provenance::{Overlay, Window},
+        release_age::Invocation,
+    };
+    let mut config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let shorter = Overlay {
+        window: Some(Window::Seconds(86_400)),
+        ..Overlay::default()
+    };
+    assert!(
+        config
+            .layer_provenance(&shorter, Invocation::Unattended)
+            .is_err()
+    );
+    config
+        .layer_provenance(&shorter, Invocation::Interactive)
+        .unwrap();
 }

@@ -850,12 +850,15 @@ does not measure production response-loss frequency.
 `data.policy.rules` gains an entry for the rule `provenance` while it is active, which is the default:
 
 ```json
-{"rule":"provenance","mode":"enforce","source":"default","evaluated":122,"kept_locked":0,
+{"rule":"provenance","mode":"enforce","source":"default","window":2592000,"evaluated":122,
+ "kept_locked":0,"aged_count":0,"aged":[],"consequence":"Held-back versions are replaced by the newest older compatible version, or the install stops. The older version may lack recent fixes, including security fixes.",
  "held_back":1,"rejected":[{"package":"left-pad","version":"1.3.1","code":"PROVENANCE_DOWNGRADE",
  "attested_before":"1.3.0"}],"warned":[],"unchecked_count":0,"unchecked":[],"bypasses":[],"omitted":0}
 ```
 
-`attested_before` is the latest earlier version in the same release line that reported
+`window` is the seconds a version without provenance stays held back, or `"always"`.
+`aged` lists versions that lost provenance but are older than the window, so were allowed.
+`consequence` is present when something was held back. `attested_before` is the latest earlier version in the same release line that reported
 provenance. `unchecked` lists candidates in a line with provenance history whose
 registry entry has no publication time, so their order is unknown; they are allowed. A
 held-back candidate also appears under `candidate_exclusions` with reason

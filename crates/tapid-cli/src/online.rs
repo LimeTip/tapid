@@ -905,24 +905,26 @@ fn release_line(version: &PackageVersion) -> (u64, u64) {
 /// Evaluates the provenance-downgrade rule over one package's fetched versions and
 /// marks held-back candidates so resolution treats them as absent.
 ///
-/// A version with no provenance is held back in two cases:
+/// A version with no provenance is held back, while it is recent, in two cases:
 /// - an earlier version in the same release line had provenance; or
 /// - it is a new highest version, above everything published before it, and any
 ///   earlier version had provenance. That is what `latest` resolves to, so a stolen
 ///   token publishing a new major is caught.
 ///
-/// A security backport to an older line is neither, so it passes unless that line had
+/// After the policy window (30 days by default) the version is allowed and reported, so a
+/// security fix that ships without provenance is not held back for good. A security
+/// backport to an older line is neither case, so it passes unless that line had
 /// provenance. "Earlier" is registry publication time, not semver. Locked selections
 /// are never held back.
 fn apply_provenance(
     records: &mut [PackageRecord],
     config: &crate::registry::RegistryConfig,
     locked: &BTreeSet<(PackageSource, PackageName, PackageVersion)>,
+    now: i64,
 ) {
     let Some(policy) = config.provenance() else {
         return;
     };
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let history: Vec<History> = records
         .iter()
         .map(|record| History {
@@ -959,6 +961,7 @@ fn apply_provenance(
         let candidate = tapid_policy::provenance::Candidate {
             package: &name,
             version: &version,
+            published_at: record.published_at,
             attested: record.has_attestation,
             prior,
         };
@@ -1071,13 +1074,9 @@ fn remote_records(
             provenance_hold: false,
         })
         .collect();
-    apply_provenance(&mut records, registry_config, locked);
-    apply_release_age(
-        &mut records,
-        registry_config,
-        locked,
-        time::OffsetDateTime::now_utc().unix_timestamp(),
-    );
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    apply_provenance(&mut records, registry_config, locked, now);
+    apply_release_age(&mut records, registry_config, locked, now);
     Ok(records)
 }
 

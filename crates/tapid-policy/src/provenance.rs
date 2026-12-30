@@ -18,6 +18,51 @@ use std::collections::BTreeSet;
 
 pub const REASON_DOWNGRADE: &str = "PROVENANCE_DOWNGRADE";
 
+/// Thirty days. A malicious release is usually found and removed within hours or
+/// days, so an unattested version still unremarked after this long is allowed.
+pub const DEFAULT_WINDOW_SECONDS: u64 = 30 * 86_400;
+/// Upper bound for a configured window (one year).
+pub const MAX_WINDOW_SECONDS: u64 = 365 * 86_400;
+
+/// How long after publication a version without provenance stays held back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Window {
+    Seconds(u64),
+    /// Hold back for as long as the downgrade stands. The strict rule.
+    Always,
+}
+
+impl<'de> Deserialize<'de> for Window {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Seconds(u64),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Seconds(seconds) => Ok(Self::Seconds(seconds)),
+            Raw::Text(text) if text == "always" => Ok(Self::Always),
+            Raw::Text(_) => Err(serde::de::Error::custom(
+                "window must be a number of seconds or \"always\"",
+            )),
+        }
+    }
+}
+
+impl Serialize for Window {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Seconds(seconds) => serializer.serialize_u64(*seconds),
+            Self::Always => serializer.serialize_str("always"),
+        }
+    }
+}
+
+fn default_window() -> Window {
+    Window::Seconds(DEFAULT_WINDOW_SECONDS)
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProvenanceException {
@@ -33,6 +78,8 @@ pub struct ProvenanceException {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ProvenancePolicy {
     mode: RuleMode,
+    #[serde(default = "default_window")]
+    window: Window,
     #[serde(default)]
     exceptions: Vec<ProvenanceException>,
     #[serde(skip)]
@@ -49,6 +96,8 @@ fn project_file() -> PolicySource {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Overlay {
     pub mode: Option<RuleMode>,
+    /// A shorter window or `always`. Longer windows tighten; shorter ones relax.
+    pub window: Option<Window>,
     /// Exact `(package, version, reason)` bypasses for this invocation only.
     pub bypasses: Vec<(String, String, String)>,
 }
@@ -69,6 +118,8 @@ pub enum Prior<'a> {
 pub struct Candidate<'a> {
     pub package: &'a str,
     pub version: &'a str,
+    /// Registry-reported publication time, Unix seconds.
+    pub published_at: Option<i64>,
     /// The registry reports an attestation for this version.
     pub attested: bool,
     pub prior: Prior<'a>,
@@ -85,6 +136,8 @@ pub enum Verdict {
     Unchecked,
     Warned,
     Rejected,
+    /// A downgrade older than the window: allowed and reported, not silent.
+    Aged,
 }
 
 impl ProvenancePolicy {
@@ -92,6 +145,7 @@ impl ProvenancePolicy {
     pub fn built_in() -> Self {
         Self {
             mode: RuleMode::Enforce,
+            window: default_window(),
             exceptions: Vec::new(),
             flag_bypasses: Vec::new(),
             source: PolicySource::Default,
@@ -115,7 +169,16 @@ impl ProvenancePolicy {
         &self.exceptions
     }
 
+    pub fn window(&self) -> Window {
+        self.window
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Window::Seconds(seconds) = self.window
+            && (seconds == 0 || seconds > MAX_WINDOW_SECONDS)
+        {
+            return Err("provenance window out of range");
+        }
         if self.exceptions.len() > MAX_EXCEPTIONS {
             return Err("too many provenance exceptions");
         }
@@ -135,6 +198,10 @@ impl ProvenancePolicy {
         let relaxes = overlay
             .mode
             .is_some_and(|mode| mode.stricter(self.mode) != mode)
+            || (self.runs()
+                && overlay
+                    .window
+                    .is_some_and(|window| window.seconds() < self.window.seconds()))
             || !overlay.bypasses.is_empty();
         if relaxes && invocation == Invocation::Unattended {
             return Err(LayerError(
@@ -144,6 +211,9 @@ impl ProvenancePolicy {
         let mut layered = self.clone();
         if let Some(mode) = overlay.mode {
             layered.mode = mode;
+        }
+        if let Some(window) = overlay.window {
+            layered.window = window;
         }
         for (package, version, reason) in &overlay.bypasses {
             check_exact(package, version, reason).map_err(LayerError)?;
@@ -172,9 +242,23 @@ impl ProvenancePolicy {
                 Some(bypass) => Verdict::Allowed {
                     bypass: Some(bypass),
                 },
-                None if self.mode == RuleMode::Enforce => Verdict::Rejected,
-                None => Verdict::Warned,
+                None if self.within_window(candidate, now) && self.mode == RuleMode::Enforce => {
+                    Verdict::Rejected
+                }
+                None if self.within_window(candidate, now) => Verdict::Warned,
+                None => Verdict::Aged,
             },
+        }
+    }
+
+    /// Whether the candidate was published recently enough to stay held back. An
+    /// unknown time never ages out, and a future time counts as just published.
+    fn within_window(&self, candidate: &Candidate<'_>, now: i64) -> bool {
+        match (self.window, candidate.published_at) {
+            (Window::Always, _) | (_, None) => true,
+            (Window::Seconds(window), Some(published)) => {
+                i128::from(now) - i128::from(published) < i128::from(window)
+            }
         }
     }
 
@@ -200,6 +284,17 @@ impl ProvenancePolicy {
     }
 }
 
+pub const CONSEQUENCE: &str = "Held-back versions are replaced by the newest older compatible version, or the install stops. The older version may lack recent fixes, including security fixes.";
+
+impl Window {
+    fn seconds(self) -> u64 {
+        match self {
+            Self::Seconds(seconds) => seconds,
+            Self::Always => u64::MAX,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Finding {
     pub package: String,
@@ -220,6 +315,8 @@ pub struct Tally {
     rejected: Vec<Finding>,
     warned: Vec<Finding>,
     unchecked: Vec<Finding>,
+    aged: Vec<Finding>,
+    aged_count: u64,
     kept_locked: u64,
     bypasses: Vec<Bypass>,
 }
@@ -262,6 +359,10 @@ impl Tally {
                 self.unchecked_count += 1;
                 list(&mut self.unchecked, &mut self.omitted);
             }
+            Verdict::Aged => {
+                self.aged_count += 1;
+                list(&mut self.aged, &mut self.omitted);
+            }
             Verdict::Warned => list(&mut self.warned, &mut self.omitted),
             Verdict::Rejected => {
                 self.held_back += 1;
@@ -279,6 +380,8 @@ pub struct ProvenanceReport {
     pub rule: &'static str,
     pub mode: RuleMode,
     pub source: PolicySource,
+    /// Seconds a version without provenance stays held back, or `"always"`.
+    pub window: Window,
     pub evaluated: u64,
     pub held_back: u64,
     /// Versions the existing lockfile already selects; never held back.
@@ -288,6 +391,11 @@ pub struct ProvenanceReport {
     pub unchecked: Vec<Finding>,
     pub rejected: Vec<Finding>,
     pub warned: Vec<Finding>,
+    /// Versions that lost provenance but are older than the window, so were allowed.
+    pub aged_count: u64,
+    pub aged: Vec<Finding>,
+    /// What a held-back version means for the install, stated plainly.
+    pub consequence: Option<&'static str>,
     pub bypasses: Vec<Bypass>,
     /// Findings beyond the listing bound; counts above remain exact for held back.
     pub omitted: u64,
@@ -299,6 +407,7 @@ impl ProvenancePolicy {
             rule: "provenance",
             mode: self.mode,
             source: self.source,
+            window: self.window,
             evaluated: tally.evaluated,
             held_back: tally.held_back,
             kept_locked: tally.kept_locked,
@@ -306,6 +415,9 @@ impl ProvenancePolicy {
             unchecked: tally.unchecked.clone(),
             rejected: tally.rejected.clone(),
             warned: tally.warned.clone(),
+            aged_count: tally.aged_count,
+            aged: tally.aged.clone(),
+            consequence: (tally.held_back > 0).then_some(CONSEQUENCE),
             bypasses: tally.bypasses.clone(),
             omitted: tally.omitted,
         }

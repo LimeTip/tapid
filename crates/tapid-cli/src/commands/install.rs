@@ -37,6 +37,9 @@ pub(crate) struct Args {
     /// Provenance-downgrade rule for this invocation: enforce, warn or off. Unattended runs may only tighten the committed policy.
     #[arg(long, value_name = "MODE", value_parser = parse_rule_mode)]
     pub(crate) provenance_policy: Option<tapid_policy::RuleMode>,
+    /// How long a version without provenance stays held back: a duration such as 30d or 12h, or always. Unattended runs may only lengthen the committed window.
+    #[arg(long, value_name = "DURATION|always", value_parser = parse_provenance_window)]
+    pub(crate) provenance_window: Option<tapid_policy::provenance::Window>,
     /// Allow one exact version that lost provenance: NAME@VERSION=REASON. Interactive terminals only; agents and CI use an expiring exception in tapid.toml.
     #[arg(long, value_name = "NAME@VERSION=REASON", value_parser = parse_release_age_bypass)]
     pub(crate) provenance_bypass: Vec<(String, String, String)>,
@@ -55,6 +58,15 @@ pub(crate) struct Args {
     /// Local JSON registry fixture used by tests and air-gapped development.
     #[arg(long)]
     pub(crate) registry_fixture: Option<PathBuf>,
+}
+
+pub(crate) fn parse_provenance_window(
+    value: &str,
+) -> Result<tapid_policy::provenance::Window, String> {
+    if value == "always" {
+        return Ok(tapid_policy::provenance::Window::Always);
+    }
+    parse_duration_seconds(value).map(tapid_policy::provenance::Window::Seconds)
 }
 
 pub(crate) fn parse_rule_mode(value: &str) -> Result<tapid_policy::RuleMode, String> {
@@ -156,6 +168,7 @@ pub(crate) fn run(mut args: Args, json: bool) -> ExitCode {
         },
         provenance: tapid_policy::provenance::Overlay {
             mode: args.provenance_policy,
+            window: args.provenance_window,
             bypasses: args.provenance_bypass.clone(),
         },
         unattended: Some(!is_interactive()),
