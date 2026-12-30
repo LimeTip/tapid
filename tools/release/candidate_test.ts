@@ -199,3 +199,26 @@ test('CLI unsigned output roundtrips as verified envelope and refuses forged fin
     await assert.rejects(()=>execFileAsync(process.execPath,['--experimental-strip-types',cli,'validate-unsigned',f.directory,f.notes,f.plan,manifest],{env:{...process.env,GITHUB_REPOSITORY:repository}}));
   }finally{await f.cleanup();await rm(manifest,{force:true});}
 });
+test('a declared omission of the Apple Silicon archive yields a smaller approved candidate, and nothing else may be missing',async()=>{
+  const mac='aarch64-apple-darwin',omitted=[mac];
+  const directory=await mkdtemp(join(tmpdir(),'tapid-candidate-omit-'));
+  const notes=directory+'-notes.md',plan=directory+'-plan.json';
+  try{
+    const base=`https://github.com/${repository}/releases/download/${tag}`;
+    for(const target of targets.filter(t=>t!==mac)) await writeFile(join(directory,`tapid-0.0.12-${target}.tar.gz`),target);
+    await writeFile(join(directory,'SHA256SUMS'),await checksumLines(directory,'0.0.12',omitted));
+    await writeFile(join(directory,'tapid-release-v1.tsv'),await releaseRecord(directory,'0.0.12',base,omitted));
+    await writeFile(join(directory,'tapid-release-v1.tsv.sig'),'signed metadata checked by native verification');
+    await renderInstallers(directory,'0.0.12',base,undefined,omitted);
+    await writeFile(notes,'Reviewed notes\n');await writeFile(plan,JSON.stringify({packages:intent.packages}));
+    // The skipped archive must be declared when the candidate is built.
+    await assert.rejects(()=>attestUnsignedCandidate(directory,notes,plan,repository,tag,commit,object));
+    const c=await attestUnsignedCandidate(directory,notes,plan,repository,tag,commit,object,undefined,omitted);
+    assert.equal(c.assets.length,9);
+    assert.ok(!c.assets.some(a=>a.name.includes(mac)));
+    assert.deepEqual(validateUnsignedCandidate(c),c);
+    // A missing required archive is never an omission.
+    const withoutLinux={...c,assets:c.assets.filter(a=>!a.name.includes('x86_64-unknown-linux-gnu'))};
+    assert.throws(()=>validateUnsignedCandidate(withoutLinux));
+  }finally{await rm(directory,{recursive:true,force:true});await rm(notes,{force:true});await rm(plan,{force:true});}
+});

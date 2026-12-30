@@ -35,7 +35,7 @@ tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
 tapid capabilities [--json]
 tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--advisory-db <DIR> [--max-advisory-age <DAYS>] | --advisory-online] [--json | --result-file <PATH>]
-tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--json]
+tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--provenance | --attestations-file <PATH>] [--json]
 tapid manifest validate [PATH]
 tapid lock verify
 tapid --json lock inspect <SNAPSHOT> [--package <NAME> | --instance <REF>] [--limit <N>] [--cursor <TOKEN>]
@@ -94,9 +94,20 @@ attestation references from verified bytes. `--artifact-file package.tgz`
 checks a local regular file against the reported digest without extracting it.
 A mismatch exits 1; missing expected integrity remains unknown. Files are
 bounded to 32 MiB for metadata and 512 MiB for artifacts. The command does not
-download artifacts or attestations, verify publisher identity or provenance,
-query vulnerability providers, scan for malware, or obtain human review. It
-marks those checks and missing evidence explicitly. It records when Tapid fetched
+download artifacts, query vulnerability providers, scan for malware, or obtain human review. It
+marks those checks and missing evidence explicitly. By default it does not fetch
+or verify attestations. `--provenance` fetches the attestation the registry
+reports (same origin only, at most 1 MiB) and verifies its SLSA provenance
+offline against a pinned Sigstore public-good root; `--attestations-file`
+verifies a local document. Combine it with `--registry-metadata` for fully offline use; without that flag `explain` still contacts the registry for metadata. The statement
+must name the exact package version and the registry-declared SHA-512, or the
+digest of `--artifact-file` when supplied. Success prints the source repository,
+commit, ref, signer identity, OIDC issuer, and log index. A failed verification exits 1
+with a `PROVENANCE_*` diagnostic and no partial claim. An unreadable or oversized
+attestation file reports `INVALID_DATA`, and a failed registry fetch reports the
+usual registry transport or metadata diagnostic. A verified result shows who
+built the tarball, not that it is safe; see
+[ADR 0017](../../docs/adr/0017-npm-provenance-verification.md). It records when Tapid fetched
 live metadata, read a local snapshot, or checked local bytes. Registry-reported
 publication and metadata modification times appear when present, after RFC 3339
 validation, and remain unverified. Missing timestamps stay unavailable. These
@@ -236,6 +247,82 @@ integrity even when the artifact is cached.
 `tapid --json why PACKAGE` emits the version 1 JSON envelope with `schema_version: 1`, `operation: "why"`, `outcome`, `project`, `changes`, `warnings`, `errors`, `retry`, and a command-specific `data` object. The `data` object contains `package`, `paths`, `truncated`, `not_found`, and `graph_warnings`. Results are deterministic and bounded to 50 paths, 128 dependency levels, and 10,000 graph visits; `truncated: true` means the search is partial, so `not_found` is false and the command exits successfully even when no path was found. Transitive edge-kind limitations are surfaced in `data.graph_warnings`.
 
 ## Install and lifecycle outcomes
+
+Projects can declare explicit `[security]` requirements in `tapid.toml` using
+the [policy configuration](../tapid-policy/README.md). The initial implementation
+has no audit/provider consumer: `enforce` rules fail with
+`POLICY_SECURITY_EVIDENCE_UNAVAILABLE` before preparation, hooks or publication;
+`warn` rules warn that coverage was not established; `off` rules are skipped. This also applies to
+offline, frozen and CI replay, and add/update/remove/prune installation paths.
+No security section introduces no hosted requirement or request. Standalone tools
+still ignore caller-project configuration; explicit tool-policy persistence is
+not implemented. Findings, exceptions and evidence-backed authorization remain
+pending; these configuration primitives do not establish complete enforcement.
+
+### Release-age cooldown
+
+`[policy.release-age]` in `tapid.toml` holds back versions published too recently.
+The rule is on by default: without the section Tapid enforces a 24 hour cooldown.
+Set `mode = "off"` to turn it off. `mode` is `enforce`, `warn` or `off`,
+`cooldown-seconds` defaults to 86400 (24 hours), and `[[policy.release-age.exceptions]]`
+entries allow one exact `package` and `version` with a `reason` until `expires`
+(an RFC 3339 time). See [ADR 0016](../../docs/adr/0016-release-age-policy.md).
+
+```toml
+[policy.release-age]
+mode = "enforce"
+cooldown-seconds = 86400
+
+[[policy.release-age.exceptions]]
+package = "left-pad"
+version = "1.3.0"
+reason = "hotfix reviewed in SEC-12"
+expires = "2027-01-15T00:00:00Z"
+```
+
+Online resolution treats a held-back version as absent, so a compatible older
+version is chosen or resolution fails with candidate exclusion `release_age_cooldown`.
+A version with no registry publication time is allowed and listed as unchecked, unless
+`unknown-publication-time = "deny"`. `advisory-hints = "osv"` adds a notice, never a release, when
+unsigned OSV data says a held-back version fixes an advisory in the version you use; it sends the
+exact name and locked version of those packages to api.osv.dev. If a registry has times but they cannot be fetched
+(the package's full document exceeds the 96 MiB response bound), new versions are held back
+under `enforce` and named in the output, and an exception allows one. Versions already in `tapid.lock`, offline and frozen
+replay never change. A new version that fixes an advisory skips the cooldown only when
+`tapid install` is given the security provider inputs of `tapid audit`
+(`--provider-config`, `--inventory-consent`, `--provider-trust`, `--replay-state`,
+`--credential-mode`) and the version is the lowest fix; otherwise it waits. `tapid install` accepts `--release-age`,
+`--min-release-age` and `--release-age-bypass NAME@VERSION=REASON`. Without a
+terminal, or when `CI` is set, these flags may only tighten the committed policy;
+weakening needs a reviewed change to `tapid.toml`. With `--json`, `data.policy.rules`
+lists the rule, its mode and cooldown, how many candidates it held back, warnings, and each
+bypass with its source and reason. Only npm-protocol registry metadata is evaluated for
+publication time; `--registry-fixture` and copied sources are operator-supplied and
+exempt.
+
+### Provenance downgrade
+
+`[policy.provenance]` in `tapid.toml` holds back a version that has no npm provenance
+when an earlier version in the same release line had it, or when it is a new highest
+version and any earlier version had it. A release line is a major version, or a minor
+version below 1.0. "Earlier" is the registry's publication time, so
+a patch published after an attested release is judged against it, while a security
+backport to an older major is not. The rule is on by default; `mode` is `enforce`,
+`warn` or `off`, `window` is how long a version without provenance stays held back
+(seconds, 2592000 or 30 days by default, or `"always"`), and `[[policy.provenance.exceptions]]` allow one exact `package` and
+`version` with a `reason` until `expires`. Online resolution treats a held-back version
+as absent, so another compatible version is chosen, possibly an older one, or resolution fails with candidate
+exclusion `provenance_downgrade` (`PROVENANCE_DOWNGRADE`) and an exception snippet. Versions
+in `tapid.lock`, offline and frozen replay, registries that report no attestations, and
+packages that never had provenance are unaffected. `tapid install` accepts
+`--provenance-policy`, `--provenance-window DURATION|always` and
+`--provenance-bypass NAME@VERSION=REASON` with the same limits as the release-age flags;
+a shorter window, like any weakening, needs a terminal. After the window a version without
+provenance is allowed and reported as `aged`, so a security fix that shipped without
+provenance is not held back for good. A held-back version can mean an older version is used,
+and the output and report say so. The rule reads the registry's claim that an attestation exists;
+`tapid explain --provenance` verifies one. See
+[ADR 0019](../../docs/adr/0019-provenance-downgrade-policy.md).
 
 `outdated` compares each direct dependency's declared range and locked version with registry metadata. It reports the newest compatible version and newest available version, with SemVer change labels and direct lockfile pin impact for each. `available-manifest=changed` means the available version requires a different declared range. Peer declarations do not select direct lockfile pins, so their lockfile impact is unchanged even when metadata is unavailable. Missing metadata leaves other impact fields unknown. The command never recovers interrupted transactions or changes the manifest, lockfile, store, or node_modules. A pending transaction stops inspection with recovery guidance. Live registry access is the default. Use `--offline` to forbid registry access; without a fixture, registry versions and impact are unknown, while local workspace versions remain available.
 
