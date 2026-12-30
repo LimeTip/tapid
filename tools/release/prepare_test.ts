@@ -212,7 +212,8 @@ test("release documentation review adds the new version to every reviewed expect
   const read = (path: string) => readFile(new URL(`../../${path}`, import.meta.url), "utf8");
   const [contracts, prose, guide] = await Promise.all(["docs/examples/contracts.json", "docs/documentation-contracts.md", "docs/agent-guide.md"].map(read));
   const latest = JSON.parse(contracts).capabilities.find((entry: { id: string }) => entry.id === "self-upgrade").expected_releases.at(-1) as string;
-  const next = `v0.0.${Number(latest.split(".")[2]) + 1}`;
+  const [major, minor, patch] = latest.slice(1).split(".").map(Number);
+  const next = `v${major}.${minor}.${patch + 1}`;
   const reviewed = reviewReleaseDocumentation(next.slice(1), { contracts, prose, guide });
   const parsed = JSON.parse(reviewed.contracts);
   const upgrade = (id: string) => parsed.examples.find((entry: { id: string }) => entry.id === id);
