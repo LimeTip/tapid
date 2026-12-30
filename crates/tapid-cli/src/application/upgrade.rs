@@ -1,3 +1,9 @@
+#[cfg(unix)]
+mod source_build;
+#[cfg(not(unix))]
+#[path = "upgrade/source_build_unsupported.rs"]
+mod source_build;
+
 use crate::transport::release;
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,13 +35,133 @@ fn stable_discovery_endpoints(endpoint_args: &[String], env_value: Option<&str>)
     Vec::new()
 }
 
+/// Why an upgrade stopped. The variants other than `Message` are outcomes a caller
+/// can act on without parsing text: each has a stable code and exit status.
+#[derive(Debug)]
+pub(crate) enum UpgradeFailure {
+    Message(String),
+    /// The signed record has no archive for this platform and the user has not agreed to a local build.
+    NeedsSourceBuild {
+        version: String,
+        target: String,
+    },
+    CommandLineToolsMissing {
+        version: String,
+    },
+    /// crates.io does not list the version yet; no other source is tried.
+    NotPublished {
+        version: String,
+    },
+}
+
+impl From<String> for UpgradeFailure {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl UpgradeFailure {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Message(_) => "upgrade_failed",
+            Self::NeedsSourceBuild { .. } => "needs_source_build",
+            Self::CommandLineToolsMissing { .. } => "command_line_tools_missing",
+            Self::NotPublished { .. } => "not_on_crates_io",
+        }
+    }
+
+    pub(crate) fn exit_status(&self) -> u8 {
+        match self {
+            Self::Message(_) => 1,
+            Self::NeedsSourceBuild { .. } => 3,
+            Self::CommandLineToolsMissing { .. } => 4,
+            Self::NotPublished { .. } => 5,
+        }
+    }
+
+    /// The command that resolves the failure, when there is one.
+    pub(crate) fn next_command(&self) -> Option<&'static str> {
+        match self {
+            Self::NeedsSourceBuild { .. } => Some("tapid upgrade --build-from-source"),
+            Self::CommandLineToolsMissing { .. } => Some("xcode-select --install"),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for UpgradeFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Message(message) => formatter.write_str(message),
+            Self::NeedsSourceBuild { version, target } => write!(
+                formatter,
+                "Tapid {version} has no prebuilt binary for {target}. Run 'tapid upgrade --build-from-source' to build it from source (several minutes; needs Apple's Command Line Tools), or run 'tapid upgrade' in a terminal to be asked"
+            ),
+            Self::CommandLineToolsMissing { version } => write!(
+                formatter,
+                "building Tapid {version} from source needs Apple's Command Line Tools. Run 'xcode-select --install', finish the installer, then run 'tapid upgrade --build-from-source' again"
+            ),
+            Self::NotPublished { version } => write!(
+                formatter,
+                "Tapid {version} is not on crates.io yet, so it cannot be built from source. Try again later"
+            ),
+        }
+    }
+}
+
 pub(crate) fn run(
     endpoint_args: &[String],
     release_url_arg: Option<&str>,
     keyring_arg: Option<&Path>,
     destination_arg: Option<&Path>,
     dry_run: bool,
-) -> Result<UpgradeReport, String> {
+    confirm: &mut dyn FnMut(&str, &str) -> bool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<UpgradeReport, UpgradeFailure> {
+    let mut fetcher = release::CurlFetcher;
+    let mut build = |version: &str, target: &str, progress: &mut dyn FnMut(&str)| {
+        source_build::build(
+            &mut release::CurlFetcher,
+            &source_build::HostEnvironment::from_process(),
+            version,
+            target,
+            progress,
+        )
+    };
+    run_with(
+        &mut fetcher,
+        release::release_target(),
+        endpoint_args,
+        release_url_arg,
+        keyring_arg,
+        destination_arg,
+        dry_run,
+        confirm,
+        progress,
+        &mut build,
+    )
+}
+
+type SourceBuilder<'a> = dyn FnMut(
+        &str,
+        &str,
+        &mut dyn FnMut(&str),
+    ) -> Result<source_build::SourceBuild, source_build::SourceBuildError>
+    + 'a;
+
+#[allow(clippy::too_many_arguments)]
+fn run_with<F: Fetcher>(
+    fetcher: &mut F,
+    target: &str,
+    endpoint_args: &[String],
+    release_url_arg: Option<&str>,
+    keyring_arg: Option<&Path>,
+    destination_arg: Option<&Path>,
+    dry_run: bool,
+    confirm: &mut dyn FnMut(&str, &str) -> bool,
+    progress: &mut dyn FnMut(&str),
+    build: &mut SourceBuilder<'_>,
+) -> Result<UpgradeReport, UpgradeFailure> {
     let endpoints = stable_discovery_endpoints(
         endpoint_args,
         std::env::var("TAPID_STABLE_ENDPOINTS").ok().as_deref(),
@@ -47,28 +173,25 @@ pub(crate) fn run(
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("TAPID_RELEASE_KEYRING").map(PathBuf::from));
     if !endpoints.is_empty() && release_url.is_some() {
-        return Err("choose either a release record URL or legacy signed endpoints".into());
+        return Err(
+            "choose either a release record URL or legacy signed endpoints"
+                .to_owned()
+                .into(),
+        );
     }
     let destination = match destination_arg {
         Some(path) => path.to_owned(),
         None => match std::env::current_exe() {
             Ok(path) => path,
-            Err(error) => return Err(format!("cannot determine current executable: {error}")),
+            Err(error) => {
+                return Err(format!("cannot determine current executable: {error}").into());
+            }
         },
     };
     crate::filesystem::atomic::validate_upgrade_destination(&destination)?;
-    let target = release::release_target();
-    let mut fetcher = release::CurlFetcher;
+    let mut source_report = None;
 
-    let DownloadedRelease {
-        version: manifest_version,
-        artifact_name,
-        bytes,
-        signature_verified,
-        verification_known,
-        recovered,
-        used_fallback,
-    } = if endpoints.is_empty() {
+    let downloaded = if endpoints.is_empty() {
         let keyring = match keyring_path {
             Some(path) => KeyRing::from_embedded_json(&fs::read(&path).map_err(|error| {
                 format!(
@@ -89,7 +212,74 @@ pub(crate) fn run(
                 super::release_record::FALLBACK_URL,
             ],
         };
-        download_record_release(&mut fetcher, &candidates, target, &destination, &keyring)?
+        match download_record_release(fetcher, &candidates, target, &destination, &keyring)? {
+            RecordDownload::Archive(release) => release,
+            RecordDownload::NoBinary {
+                version,
+                used_fallback,
+            } => {
+                // The signed record is valid and names this version, but ships no archive for
+                // this platform. Only this case may build from source; a failed download or
+                // verification never reaches here.
+                if let Some(current) = already_at_version(&destination, &version) {
+                    return Ok(current);
+                }
+                if dry_run {
+                    return Ok(UpgradeReport {
+                        version,
+                        target: target.to_owned(),
+                        destination,
+                        dry_run: true,
+                        signature_verified: true,
+                        verification_known: true,
+                        already_current: false,
+                        recovered: false,
+                        used_fallback,
+                        source_build: Some(SourceBuildReport {
+                            planned: true,
+                            toolchain: None,
+                            installed_toolchain: false,
+                            seconds: 0,
+                        }),
+                    });
+                }
+                if !confirm(&version, target) {
+                    return Err(UpgradeFailure::NeedsSourceBuild {
+                        version,
+                        target: target.to_owned(),
+                    });
+                }
+                let built = build(&version, target, progress).map_err(|error| match error {
+                    source_build::SourceBuildError::CommandLineToolsMissing => {
+                        UpgradeFailure::CommandLineToolsMissing {
+                            version: version.clone(),
+                        }
+                    }
+                    source_build::SourceBuildError::NotPublished { version } => {
+                        UpgradeFailure::NotPublished { version }
+                    }
+                    source_build::SourceBuildError::Failed(message) => {
+                        UpgradeFailure::Message(message)
+                    }
+                })?;
+                source_report = Some(SourceBuildReport {
+                    planned: false,
+                    toolchain: Some(built.toolchain),
+                    installed_toolchain: built.installed_toolchain,
+                    seconds: built.seconds,
+                });
+                DownloadedRelease {
+                    artifact_name: format!("tapid-{version}-{target}.tar.gz"),
+                    version,
+                    bytes: built.archive,
+                    // Built locally: no signature or published checksum covers these bytes.
+                    signature_verified: false,
+                    verification_known: false,
+                    recovered: false,
+                    used_fallback,
+                }
+            }
+        }
     } else {
         let keyring = match keyring_path {
             Some(path) => KeyRing::from_embedded_json(&fs::read(&path).map_err(|error| {
@@ -102,8 +292,17 @@ pub(crate) fn run(
             None => KeyRing::production()
                 .map_err(|error| format!("invalid embedded keyring: {error}"))?,
         };
-        download_release(&mut fetcher, &endpoints, &keyring, target, &destination)?
+        download_release(fetcher, &endpoints, &keyring, target, &destination)?
     };
+    let DownloadedRelease {
+        version: manifest_version,
+        artifact_name,
+        bytes,
+        signature_verified,
+        verification_known,
+        recovered,
+        used_fallback,
+    } = downloaded;
     // Fresh installs have no recovery state yet. The running binary is still a
     // version floor when replacing itself, including an explicit self destination.
     let current_executable = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -115,9 +314,9 @@ pub(crate) fn run(
             .parse()
             .map_err(|error| format!("invalid release version: {error}"))?;
         if selected < running {
-            return Err(format!(
-                "refusing to downgrade running Tapid {running} to {selected}"
-            ));
+            return Err(
+                format!("refusing to downgrade running Tapid {running} to {selected}").into(),
+            );
         }
     }
     let digest = format!("{:x}", Sha256::digest(&bytes));
@@ -170,6 +369,7 @@ pub(crate) fn run(
             already_current,
             recovered,
             used_fallback,
+            source_build: source_report,
         });
     }
     if already_current {
@@ -193,6 +393,7 @@ pub(crate) fn run(
             already_current,
             recovered,
             used_fallback,
+            source_build: source_report,
         });
     }
     match activate_and_persist(
@@ -212,9 +413,19 @@ pub(crate) fn run(
             already_current,
             recovered,
             used_fallback,
+            source_build: source_report,
         }),
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
+}
+
+enum RecordDownload {
+    Archive(DownloadedRelease),
+    /// The verified record names `version` but lists no archive for the requested target.
+    NoBinary {
+        version: String,
+        used_fallback: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -245,13 +456,15 @@ fn fetch_record_and_sidecar<F: Fetcher>(
     Ok((body, sidecar))
 }
 
-/// A release may deliberately ship without its Apple Silicon archive while
-/// hosted macOS runners are unavailable, and no musl archives are published yet.
-/// Say how to install it anyway.
+/// A release may ship without an archive for a platform. Say how to get it anyway.
 fn missing_target_message(target: &str) -> String {
-    if target.ends_with("-apple-darwin") || target.ends_with("-unknown-linux-musl") {
+    if target.ends_with("-unknown-linux-musl") {
         format!(
-            "this release has no prebuilt binary for {target}; install it from source with 'cargo install tapid --locked'"
+            "this release has no prebuilt binary for {target}; build it from source with 'cargo install tapid --locked'"
+        )
+    } else if target.ends_with("-apple-darwin") {
+        format!(
+            "this release has no prebuilt binary for {target}; build it from source with 'tapid upgrade --build-from-source' or 'cargo install tapid --locked'"
         )
     } else {
         format!("this release has no binary for {target}")
@@ -264,7 +477,7 @@ fn download_record_release<F: Fetcher>(
     target: &str,
     destination: &Path,
     keyring: &KeyRing,
-) -> Result<DownloadedRelease, String> {
+) -> Result<RecordDownload, String> {
     if urls
         .iter()
         .any(|url| !super::release_record::https_url(url))
@@ -298,7 +511,7 @@ fn download_record_release<F: Fetcher>(
                         "release discovery unavailable ({last_unavailable}); recovery failed: {recovery}"
                     )
                 })?;
-            return Ok(DownloadedRelease {
+            return Ok(RecordDownload::Archive(DownloadedRelease {
                 version,
                 artifact_name,
                 bytes,
@@ -306,7 +519,7 @@ fn download_record_release<F: Fetcher>(
                 verification_known,
                 recovered: true,
                 used_fallback: false,
-            });
+            }));
         }
     };
     // Sample after the downloads so a record signed while a request waited is
@@ -316,10 +529,22 @@ fn download_record_release<F: Fetcher>(
         .map_err(|error| format!("cannot determine current time: {error}"))?;
     super::release_record::verify_signature(&body, &sidecar, keyring, &now)
         .map_err(|error| error.to_string())?;
-    let record = super::release_record::parse(&body, target).map_err(|error| match error {
-        ReleaseError::TargetNotFound(missing) => missing_target_message(&missing),
-        other => other.to_string(),
-    })?;
+    let record = match super::release_record::parse(&body, target) {
+        Ok(record) => record,
+        // Signed, well-formed and complete, but without this platform's archive.
+        Err(ReleaseError::TargetNotFound(missing)) => {
+            return match super::release_record::version(&body) {
+                Some(version) if source_build::supported_target(&missing) => {
+                    Ok(RecordDownload::NoBinary {
+                        version,
+                        used_fallback,
+                    })
+                }
+                _ => Err(missing_target_message(&missing)),
+            };
+        }
+        Err(other) => return Err(other.to_string()),
+    };
     // A rejected record or download must never become a successful cached upgrade.
     let bytes = fetcher
         .fetch_with_limit(&record.url, record.size)
@@ -334,7 +559,7 @@ fn download_record_release<F: Fetcher>(
     if format!("{:x}", Sha256::digest(&bytes)) != record.sha256 {
         return Err(ReleaseError::ArtifactDigestMismatch.to_string());
     }
-    Ok(DownloadedRelease {
+    Ok(RecordDownload::Archive(DownloadedRelease {
         version: record.version,
         artifact_name: record.name,
         bytes,
@@ -342,7 +567,7 @@ fn download_record_release<F: Fetcher>(
         verification_known: true,
         recovered: false,
         used_fallback,
-    })
+    }))
 }
 
 /// Select signed discovery, outage fallback, or recovery without masking validation errors.
@@ -401,6 +626,42 @@ pub(crate) struct UpgradeReport {
     pub(crate) recovered: bool,
     /// The signed release record came from the GitHub release assets.
     pub(crate) used_fallback: bool,
+    /// Present when this platform has no archive in the signed record and the
+    /// release is built (or, for a dry run, would be built) from source.
+    pub(crate) source_build: Option<SourceBuildReport>,
+}
+
+pub(crate) struct SourceBuildReport {
+    /// A dry run: nothing was built.
+    pub(crate) planned: bool,
+    pub(crate) toolchain: Option<String>,
+    pub(crate) installed_toolchain: bool,
+    pub(crate) seconds: u64,
+}
+
+/// The version already installed at `destination`, when it is the one the signed
+/// record names, so a source build is never repeated for a release already built here.
+fn already_at_version(destination: &Path, version: &str) -> Option<UpgradeReport> {
+    let running_here = std::env::current_exe()
+        .ok()
+        .zip(fs::canonicalize(destination).ok())
+        .is_some_and(|(current, destination)| fs::canonicalize(current).ok() == Some(destination))
+        && env!("CARGO_PKG_VERSION") == version;
+    let recorded = read_release_state(&release_state_path(destination))
+        .is_ok_and(|state| state.last_known_good.version == version)
+        && destination.is_file();
+    (running_here || recorded).then(|| UpgradeReport {
+        version: version.to_owned(),
+        target: release::release_target().to_owned(),
+        destination: destination.to_owned(),
+        dry_run: false,
+        signature_verified: false,
+        verification_known: false,
+        already_current: true,
+        recovered: false,
+        used_fallback: false,
+        source_build: None,
+    })
 }
 
 #[allow(clippy::collapsible_if)]
@@ -651,16 +912,17 @@ fn fetch_verified_release<F: Fetcher>(
 
 #[cfg(test)]
 mod upgrade_tests {
+    #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
     #[test]
     fn missing_optional_archive_names_a_source_install() {
         let message = missing_target_message("aarch64-apple-darwin");
         assert!(message.contains("no prebuilt binary for aarch64-apple-darwin"));
         assert!(!message.contains("brew"));
         assert!(message.contains("cargo install tapid --locked"));
-        assert!(
-            missing_target_message("x86_64-unknown-linux-musl")
-                .contains("cargo install tapid --locked")
-        );
+        let musl = missing_target_message("x86_64-unknown-linux-musl");
+        assert!(musl.contains("cargo install tapid --locked"));
+        assert!(!musl.contains("--build-from-source"), "macOS only: {musl}");
+        assert!(message.contains("tapid upgrade --build-from-source"));
         assert_eq!(
             missing_target_message("x86_64-unknown-linux-gnu"),
             "this release has no binary for x86_64-unknown-linux-gnu"
@@ -821,6 +1083,329 @@ mod upgrade_tests {
             );
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    // --- source-build fallback -------------------------------------------------
+
+    use super::{SourceBuilder, UpgradeFailure, run_with, source_build};
+    use base64::Engine;
+    use ed25519_dalek::SigningKey;
+
+    struct Signed {
+        root: std::path::PathBuf,
+        destination: std::path::PathBuf,
+        keyring: std::path::PathBuf,
+        fetcher: DiscoveryFetcher,
+    }
+
+    /// A destination next to a managed marker, a test keyring and a signed record with the given rows.
+    fn signed_release(label: &str, version: &str, targets: &[&str]) -> Signed {
+        let root = temp(label);
+        let destination = root.join("tapid");
+        fs::write(&destination, b"old executable").unwrap();
+        fs::write(root.join(".tapid-managed"), b"tapid-managed-v1\n").unwrap();
+        let secret = [9_u8; 32];
+        let public_key = SigningKey::from_bytes(&secret).verifying_key().to_bytes();
+        let keyring = root.join("keyring.json");
+        fs::write(
+            &keyring,
+            serde_json::to_vec(&serde_json::json!({
+                "version": tapid_signatures::KEY_RING_VERSION,
+                "keys": [{
+                    "key_id": "test-release-key",
+                    "algorithm": tapid_signatures::SIGNATURE_ALGORITHM,
+                    "public_key": base64::engine::general_purpose::STANDARD.encode(public_key),
+                    "fingerprint": tapid_signatures::digest(&public_key).unwrap(),
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut record = format!("tapid-release-v1\t{version}\n");
+        for target in targets {
+            record.push_str(&format!(
+                "{target}\ttapid-{version}-{target}.tar.gz\t10\t{}\thttps://downloads.example.test/{target}\n",
+                "a".repeat(64)
+            ));
+        }
+        let created = (time::OffsetDateTime::now_utc() - time::Duration::days(3650))
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let sidecar = tapid_signatures::TrustEnvelope::unsigned(
+            "tapid-release-v1",
+            tapid_signatures::digest(record.as_bytes()).unwrap(),
+            serde_json::json!({"schema": "tapid-release-v1-immutable-signature", "created_at": created}),
+        )
+        .sign("test-release-key", &secret)
+        .unwrap();
+        let fetcher = DiscoveryFetcher {
+            responses: [
+                (
+                    "https://example.test/latest.tsv".to_owned(),
+                    record.into_bytes(),
+                ),
+                (
+                    "https://example.test/latest.tsv.sig".to_owned(),
+                    serde_json::to_vec(&sidecar).unwrap(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            calls: vec![],
+        };
+        Signed {
+            root,
+            destination,
+            keyring,
+            fetcher,
+        }
+    }
+
+    fn built_archive(root: &std::path::Path, version: &str) -> Vec<u8> {
+        let dir = root.join("built");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("tapid"), format!("locally built {version}")).unwrap();
+        let archive = root.join("built.tar.gz");
+        assert!(
+            Command::new("tar")
+                .env("COPYFILE_DISABLE", "1")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&dir)
+                .arg("tapid")
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::read(archive).unwrap()
+    }
+
+    struct Attempt {
+        result: Result<super::UpgradeReport, UpgradeFailure>,
+        asked: usize,
+        built: usize,
+    }
+
+    fn attempt(
+        signed: &mut Signed,
+        target: &str,
+        dry_run: bool,
+        consent: bool,
+        outcome: impl Fn(
+            &std::path::Path,
+        ) -> Result<source_build::SourceBuild, source_build::SourceBuildError>,
+    ) -> Attempt {
+        let mut asked = 0;
+        let mut built = 0;
+        let root = signed.root.clone();
+        let result = {
+            let mut confirm = |_: &str, _: &str| {
+                asked += 1;
+                consent
+            };
+            let mut build = |_: &str, _: &str, _: &mut dyn FnMut(&str)| {
+                built += 1;
+                outcome(&root)
+            };
+            let build: &mut SourceBuilder<'_> = &mut build;
+            run_with(
+                &mut signed.fetcher,
+                target,
+                &[],
+                Some("https://example.test/latest.tsv"),
+                Some(&signed.keyring),
+                Some(&signed.destination),
+                dry_run,
+                &mut confirm,
+                &mut |_: &str| {},
+                build,
+            )
+        };
+        Attempt {
+            result,
+            asked,
+            built,
+        }
+    }
+
+    fn fake_build(
+        root: &std::path::Path,
+        version: &str,
+    ) -> Result<source_build::SourceBuild, source_build::SourceBuildError> {
+        Ok(source_build::SourceBuild {
+            archive: built_archive(root, version),
+            toolchain: "rustc 1.99.0 (test)".into(),
+            installed_toolchain: true,
+            seconds: 7,
+        })
+    }
+
+    const DARWIN: &str = "aarch64-apple-darwin";
+    const ONLY_OTHERS: &[&str] = &["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
+
+    #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
+    fn a_signed_record_without_this_mac_asks_before_building() {
+        let mut signed = signed_release("source-ask", "0.0.16", ONLY_OTHERS);
+        let run = attempt(&mut signed, DARWIN, false, false, |root| {
+            fake_build(root, "0.0.16")
+        });
+        assert_eq!((run.asked, run.built), (1, 0));
+        match run.result {
+            Err(UpgradeFailure::NeedsSourceBuild { version, target }) => {
+                assert_eq!((version.as_str(), target.as_str()), ("0.0.16", DARWIN));
+            }
+            other => panic!("unexpected {other:?}", other = other.err()),
+        }
+        assert_eq!(fs::read(&signed.destination).unwrap(), b"old executable");
+        assert!(!super::release_state_path(&signed.destination).exists());
+    }
+
+    #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
+    fn consent_builds_and_installs_through_the_normal_activation_path() {
+        let mut signed = signed_release("source-build", "0.0.16", ONLY_OTHERS);
+        let run = attempt(&mut signed, DARWIN, false, true, |root| {
+            fake_build(root, "0.0.16")
+        });
+        assert_eq!((run.asked, run.built), (1, 1));
+        let report = run.result.unwrap();
+        assert_eq!(report.version, "0.0.16");
+        assert!(!report.signature_verified && !report.verification_known);
+        let build = report.source_build.unwrap();
+        assert!(!build.planned && build.installed_toolchain);
+        assert_eq!(
+            (build.toolchain.as_deref(), build.seconds),
+            (Some("rustc 1.99.0 (test)"), 7)
+        );
+        assert_eq!(
+            fs::read(&signed.destination).unwrap(),
+            b"locally built 0.0.16"
+        );
+        // The release state and cached artifact make the previous-version recovery path work as usual.
+        let state = read_release_state(&super::release_state_path(&signed.destination)).unwrap();
+        assert_eq!(state.last_known_good.version, "0.0.16");
+        assert_eq!(state.verification, "unknown");
+    }
+
+    #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
+    fn a_dry_run_reports_the_plan_without_asking_or_building() {
+        let mut signed = signed_release("source-dry", "0.0.16", ONLY_OTHERS);
+        let run = attempt(&mut signed, DARWIN, true, true, |root| {
+            fake_build(root, "0.0.16")
+        });
+        assert_eq!((run.asked, run.built), (0, 0));
+        let report = run.result.unwrap();
+        assert!(report.dry_run && report.source_build.unwrap().planned);
+        assert_eq!(fs::read(&signed.destination).unwrap(), b"old executable");
+    }
+
+    #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
+    fn a_version_already_installed_here_is_not_rebuilt() {
+        let mut signed = signed_release("source-current", "0.0.16", ONLY_OTHERS);
+        let first = attempt(&mut signed, DARWIN, false, true, |root| {
+            fake_build(root, "0.0.16")
+        });
+        first.result.unwrap();
+        let mut again = signed_release("source-current-2", "0.0.16", ONLY_OTHERS);
+        again.destination = signed.destination.clone();
+        let second = attempt(&mut again, DARWIN, false, true, |root| {
+            fake_build(root, "0.0.16")
+        });
+        assert_eq!((second.asked, second.built), (0, 0));
+        let report = second.result.unwrap();
+        assert!(report.already_current && report.source_build.is_none());
+    }
+
+    #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
+    fn build_failures_keep_their_meaning_and_leave_the_install_alone() {
+        for (outcome, code, status) in [
+            (
+                source_build::SourceBuildError::CommandLineToolsMissing,
+                "command_line_tools_missing",
+                4,
+            ),
+            (
+                source_build::SourceBuildError::NotPublished {
+                    version: "0.0.16".into(),
+                },
+                "not_on_crates_io",
+                5,
+            ),
+            (
+                source_build::SourceBuildError::Failed("cargo install failed".into()),
+                "upgrade_failed",
+                1,
+            ),
+        ] {
+            let mut signed = signed_release("source-fail", "0.0.16", ONLY_OTHERS);
+            let run = attempt(&mut signed, DARWIN, false, true, |_| match &outcome {
+                source_build::SourceBuildError::CommandLineToolsMissing => {
+                    Err(source_build::SourceBuildError::CommandLineToolsMissing)
+                }
+                source_build::SourceBuildError::NotPublished { version } => {
+                    Err(source_build::SourceBuildError::NotPublished {
+                        version: version.clone(),
+                    })
+                }
+                source_build::SourceBuildError::Failed(message) => {
+                    Err(source_build::SourceBuildError::Failed(message.clone()))
+                }
+            });
+            let failure = run.result.err().unwrap();
+            assert_eq!((failure.code(), failure.exit_status()), (code, status));
+            assert_eq!(fs::read(&signed.destination).unwrap(), b"old executable");
+            assert!(!super::release_state_path(&signed.destination).exists());
+        }
+    }
+
+    #[test]
+    fn only_a_complete_signed_record_can_reach_a_build() {
+        // Platforms that cannot build from source keep the plain message.
+        let mut signed = signed_release("source-linux", "0.0.16", &["aarch64-apple-darwin"]);
+        let run = attempt(
+            &mut signed,
+            "x86_64-unknown-linux-gnu",
+            false,
+            true,
+            |root| fake_build(root, "0.0.16"),
+        );
+        assert_eq!((run.asked, run.built), (0, 0));
+        assert_eq!(
+            run.result.err().unwrap().to_string(),
+            "this release has no binary for x86_64-unknown-linux-gnu"
+        );
+        // An outage never builds: with no cached release, discovery fails.
+        let mut outage = signed_release("source-outage", "0.0.16", ONLY_OTHERS);
+        outage.fetcher.responses.clear();
+        let run = attempt(&mut outage, DARWIN, false, true, |root| {
+            fake_build(root, "0.0.16")
+        });
+        assert_eq!((run.asked, run.built), (0, 0));
+        assert!(
+            run.result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("release discovery unavailable")
+        );
+        // A record whose signature does not verify never builds.
+        let mut forged = signed_release("source-forged", "0.0.16", ONLY_OTHERS);
+        let sidecar = forged
+            .fetcher
+            .responses
+            .get_mut("https://example.test/latest.tsv.sig")
+            .unwrap();
+        *sidecar = br#"{"version":1}"#.to_vec();
+        let run = attempt(&mut forged, DARWIN, false, true, |root| {
+            fake_build(root, "0.0.16")
+        });
+        assert_eq!((run.asked, run.built), (0, 0));
+        assert!(run.result.is_err());
     }
 
     fn temp(label: &str) -> std::path::PathBuf {

@@ -626,6 +626,7 @@ fn signed_upgrade_selects_the_host_target_through_the_cli() {
 
     let target = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
         ("linux", "aarch64") if cfg!(target_env = "musl") => "aarch64-unknown-linux-musl",
         ("linux", "x86_64") if cfg!(target_env = "musl") => "x86_64-unknown-linux-musl",
         ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
@@ -722,4 +723,75 @@ fn lifecycle_operations_preserve_project_state() {
         );
     }
     assert_eq!(snapshot(project.path()), before);
+}
+
+#[test]
+fn json_upgrade_reports_a_machine_readable_result() {
+    let fixture = Fixture::new();
+    let output = fixture.upgrade(&["--json"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["schema"], "tapid-upgrade-v1");
+    assert_eq!(result["status"], "upgraded");
+    assert_eq!(result["version"], "0.0.11");
+    assert_eq!(result["verification"], "signature");
+    assert!(result["source_build"].is_null());
+    let again: serde_json::Value =
+        serde_json::from_slice(&fixture.upgrade(&["--json"]).stdout).unwrap();
+    assert_eq!(again["status"], "already_current");
+    let dry: serde_json::Value =
+        serde_json::from_slice(&fixture.upgrade(&["--json", "--dry-run"]).stdout).unwrap();
+    assert_eq!(dry["status"], "dry_run");
+}
+
+#[test]
+fn json_upgrade_failure_is_structured_and_leaves_the_executable_alone() {
+    let fixture = Fixture::new();
+    let output = fixture.upgrade(&[
+        "--json",
+        "--release-url",
+        "https://nowhere.example.test/latest.tsv",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["schema"], "tapid-upgrade-v1");
+    assert_eq!(result["status"], "error");
+    assert_eq!(result["code"], "upgrade_failed");
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("release discovery unavailable")
+    );
+    assert!(result["next_command"].is_null());
+    assert_eq!(
+        fs::read(fixture.root.join("tapid")).unwrap(),
+        b"old executable"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")] // the fixture removes the Linux rows, so only a Linux host lacks an archive
+fn a_platform_without_a_source_build_keeps_the_plain_missing_binary_message() {
+    let fixture = Fixture::new();
+    let record = fs::read_to_string(fixture.root.join("release.tsv")).unwrap();
+    let kept: String = record
+        .lines()
+        .filter(|line| !line.contains("-unknown-linux-gnu"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(fixture.root.join("release.tsv"), kept).unwrap();
+    fixture.resign_record();
+    let output = fixture.upgrade(&["--build-from-source"]);
+    assert_eq!(output.status.code(), Some(1));
+    // Linux hosts never build from source, even when the flag is given.
+    assert!(String::from_utf8_lossy(&output.stderr).contains("this release has no binary for"));
+    assert_eq!(
+        fs::read(fixture.root.join("tapid")).unwrap(),
+        b"old executable"
+    );
 }

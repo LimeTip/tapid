@@ -121,7 +121,36 @@ fn classify_curl_response(code: Option<i32>, bytes: Vec<u8>) -> Result<Vec<u8>, 
     }
 }
 
+/// `sysctl -n sysctl.proc_translated` prints 1 for a process running under Rosetta 2.
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "x86_64")),
+    allow(dead_code)
+)]
+fn output_means_translated(output: &str) -> bool {
+    output.trim() == "1"
+}
+
+/// An Intel build running under Rosetta is on Apple Silicon hardware, and the native
+/// archive (or source build) is the right replacement for it.
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+fn running_under_rosetta() -> bool {
+    std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "sysctl.proc_translated"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && output_means_translated(&String::from_utf8_lossy(&output.stdout))
+        })
+}
+
 pub(crate) fn release_target() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    if running_under_rosetta() {
+        return "aarch64-apple-darwin";
+    }
     let target_env = linux_target_env(cfg!(target_env = "musl"), cfg!(target_env = "gnu"));
     release_target_for(std::env::consts::OS, std::env::consts::ARCH, target_env)
 }
@@ -137,6 +166,7 @@ fn linux_target_env(is_musl: bool, is_gnu: bool) -> &'static str {
 fn release_target_for(os: &str, arch: &str, family: &str) -> &'static str {
     match (os, arch, family) {
         ("macos", "aarch64", _) => "aarch64-apple-darwin",
+        ("macos", "x86_64", _) => "x86_64-apple-darwin",
         ("linux", "aarch64", "musl") => "aarch64-unknown-linux-musl",
         ("linux", "x86_64", "musl") => "x86_64-unknown-linux-musl",
         ("linux", "aarch64", "gnu") => "aarch64-unknown-linux-gnu",
@@ -189,6 +219,14 @@ mod tests {
             super::release_target_for("linux", "x86_64", "unknown"),
             "unsupported-target"
         );
+    }
+
+    #[test]
+    fn rosetta_is_recognised_only_from_the_translated_flag() {
+        assert!(super::output_means_translated("1\n"));
+        assert!(!super::output_means_translated("0\n"));
+        assert!(!super::output_means_translated(""));
+        assert!(!super::output_means_translated("11"));
     }
 
     #[test]
