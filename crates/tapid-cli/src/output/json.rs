@@ -5,6 +5,8 @@ use crate::application::outcome::{
 mod audit;
 mod cache;
 pub(crate) use audit::{audit, audit_value};
+mod check;
+pub(crate) use check::check;
 mod dependency;
 mod dependency_edits;
 pub(crate) use dependency_edits::dependency_edits;

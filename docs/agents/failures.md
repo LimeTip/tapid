@@ -21,6 +21,8 @@ Each result's own `retry` field decides repeat behavior (see the [decision loop]
 | `MANIFEST_ALREADY_EXISTS`, `MANIFEST_WRITE_FAILED` | `init` met an existing file or could not write. `context.io_kind` and `os_code` for the latter | Pick another path or fix permissions |
 | `LOCKFILE_MISSING` | No `tapid.lock` | Run `install` (or `import-package-lock`) to write one *(observed)* |
 | `LOCKFILE_INVALID` | The lock failed validation | Regenerate through a supported command; do not hand-edit. `why` on an imported npm lock returned this in the fixture check *(observed)* |
+| `NPM_LOCKFILE_MISSING` | `check` found no npm lockfile below PATH | Check PATH; do not report the project as clean |
+| `NPM_LOCKFILE_INVALID`, `NPM_LOCKFILE_UNREADABLE`, `NPM_LOCKFILE_UNSUPPORTED` | `check` could not check the lockfiles marked `failed` in `data.lockfiles` | Restore or regenerate them with npm; version 1 needs `npm install --package-lock-only --lockfile-version=3`. Review version changes |
 | `LOCK_MANIFEST_MISMATCH` | Manifest changed since the lock was written. `context.comparison` carries expected and observed SHA-256 digests | Run `install` to resolve and review the diff, or revert the manifest; `install --frozen` and `ci` refuse by design *(observed)* |
 | `PROJECT_CHANGED` | The manifest changed while a lifecycle command planned | Rerun against current inputs |
 | `PROJECT_UNAVAILABLE` | The project directory or workspace cannot be used | Check `--project-dir` and `--workspace` |

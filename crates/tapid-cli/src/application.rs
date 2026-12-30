@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 mod advisory_hints;
 pub(crate) mod audit;
+pub(crate) mod check;
 #[cfg(test)]
 pub(crate) mod dependency_edit_evaluation;
 mod dependency_scripts;
