@@ -139,6 +139,19 @@ function replaceExactly(text: string, anchor: string | RegExp, replacement: stri
   return text.replaceAll(pattern, () => replacement);
 }
 
+/** An unpublished version that main already carries is prepared again unchanged, but only if every reviewed place already names it. */
+function assertReviewed(next: string, files: ReviewedDocumentation): ReviewedDocumentation {
+  const count = (text: string, part: string) => text.split(part).length - 1;
+  const complete = count(files.contracts, `"${next}": {"exit_code": 0}}`) === 2
+    && count(files.contracts, `"${next}"]`) === 1
+    && files.contracts.includes(`and ${next} have reviewed`)
+    && count(files.prose, `"${next}"]`) === 1
+    && count(files.prose, ` and ${next}`) === 2
+    && files.guide.includes(`CLI source version ${next.slice(1)},`);
+  if (!complete) throw new Error(`release documentation reviews ${next} incompletely`);
+  return files;
+}
+
 /**
  * The upgrade journey and agent guide name each released version explicitly, so
  * release preflight refuses a version nobody reviewed. Extending those lists is
@@ -152,7 +165,8 @@ export function reviewReleaseDocumentation(version: string, files: ReviewedDocum
   const expected = contracts.capabilities?.find((entry) => entry.id === "self-upgrade")?.expected_releases;
   const latest = expected?.at(-1);
   if (!latest) throw new Error("release documentation needs the self-upgrade expected_releases list");
-  if (!newer(version, latest.replace(/^v/, ""))) throw new Error(`release documentation already reviews ${latest}`);
+  if (latest === next) return assertReviewed(next, files);
+  if (!newer(version, latest.replace(/^v/, ""))) throw new Error(`release documentation already reviews ${latest}, which is newer than ${next}`);
   const entry = `"${latest}": {"exit_code": 0}}`;
   let text = replaceExactly(files.contracts, entry, `"${latest}": {"exit_code": 0}, "${next}": {"exit_code": 0}}`, 2, "upgrade release expectations");
   text = replaceExactly(text, `"${latest}"]`, `"${latest}", "${next}"]`, 1, "self-upgrade expected_releases");

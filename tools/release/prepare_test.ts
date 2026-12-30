@@ -225,15 +225,20 @@ test("release documentation review adds the new version to every reviewed expect
   match(reviewed.prose, new RegExp(`${escaped(latest)} and ${escaped(next)}`));
   match(reviewed.guide, new RegExp(`CLI source version ${escaped(next.slice(1))},`));
   strictEqual(reviewed.contracts.endsWith("\n"), contracts.endsWith("\n"));
-  throws(() => reviewReleaseDocumentation(latest.slice(1), { contracts, prose, guide }), /already/);
+  deepStrictEqual(reviewReleaseDocumentation(latest.slice(1), { contracts, prose, guide }), { contracts, prose, guide });
+  throws(() => reviewReleaseDocumentation(latest.slice(1), { contracts, prose, guide: guide.replace(/CLI source version [\d.]+,/, "CLI source version 0.0.1,") }), /incompletely/);
+  throws(() => reviewReleaseDocumentation("0.0.1", { contracts, prose, guide }), /newer/);
   throws(() => reviewReleaseDocumentation(next.slice(1), { contracts: contracts.replace("self-upgrade", "renamed"), prose, guide }), /self-upgrade/);
   throws(() => reviewReleaseDocumentation(next.slice(1), { contracts, prose: prose.replaceAll(latest, "v9.9.9"), guide }), /anchor/);
   throws(() => reviewReleaseDocumentation(next.slice(1), { contracts, prose, guide: "no version here" }), /agent guide/);
 });
 
-test("preparation workflow carries the reviewed documentation files through the patch", async () => {
+test("preparation workflow stages and allows each reviewed documentation file separately", async () => {
   const workflow = await readFile(new URL("../../.github/workflows/release-prepare.yml", import.meta.url), "utf8");
+  const staged = workflow.match(/^\s+git add -- (.+)$/m)![1].split(/\s+/);
+  const allowed = workflow.match(/^\s+(Cargo\.toml\|Cargo\.lock\|[^\n]+)\) ;;$/m)![1].split("|");
   for (const path of ["docs/examples/contracts.json", "docs/documentation-contracts.md", "docs/agent-guide.md"]) {
-    strictEqual(workflow.split(path).length - 1 >= 2, true, `${path} must be staged and allowed in the writer`);
+    strictEqual(staged.filter((entry) => entry === path).length, 1, `${path} must be staged exactly once`);
+    strictEqual(allowed.filter((entry) => entry === path).length, 1, `${path} must be allowed in the writer exactly once`);
   }
 });
