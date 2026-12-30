@@ -697,7 +697,8 @@ fn named_record(name: &str, version: &str, dependencies: &[(&str, &str)]) -> Pac
         platform: PackagePlatform::unrestricted(),
         fixture: false,
         published_at: None,
-        release_age_hold: false,
+        release_age_hold: ReleaseAgeHold::None,
+        publication_times_unavailable: false,
     }
 }
 
@@ -1892,6 +1893,57 @@ fn an_agent_sees_why_every_candidate_was_held_back_and_how_to_proceed() {
     let reasons =
         context["candidate_exclusions"]["packages"][0]["candidates"][0]["reason_code"].clone();
     assert_eq!(reasons, "release_age_cooldown");
+}
+
+#[test]
+fn versions_whose_times_could_not_be_fetched_are_held_back_and_named() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![timed("pkg", "1.0.0", None), timed("pkg", "1.1.0", None)];
+    for record in &mut records {
+        record.publication_times_unavailable = true;
+    }
+    let locked: BTreeSet<_> = [(
+        records[0].registry.clone(),
+        records[0].name.clone(),
+        records[0].version.clone(),
+    )]
+    .into();
+    apply_release_age(&mut records, &config, &locked, NOW);
+    // The locked version stays; the new one is held back, not passed as unchecked.
+    assert!(normalize_record(&records[0]).is_ok());
+    let rejection = normalize_record(&records[1]).err().unwrap();
+    assert_eq!(
+        rejection.reason,
+        crate::application::outcome::ExclusionReason::ReleaseAgeTimesUnavailable
+    );
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["times_unavailable_count"], 1);
+    assert_eq!(report["unchecked_count"], 0);
+    assert_eq!(
+        report["rejected"][0]["code"],
+        "POLICY_RELEASE_AGE_TIMES_UNAVAILABLE"
+    );
+
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "pkg".parse().unwrap(),
+        "1.1.0".parse().unwrap(),
+    )];
+    let error = resolution::resolve_with_fetch_routed_and_overrides(
+        &roots,
+        |parent, _| Ok(parent.clone()),
+        &BTreeMap::new(),
+        |_, _| Ok(records.clone()),
+        |_| {},
+    )
+    .err()
+    .expect("the only candidate is held back");
+    let message = error.to_string();
+    assert!(
+        message.contains("publication times could not be fetched"),
+        "{message}"
+    );
+    assert!(message.contains("tapid.toml"), "{message}");
 }
 
 #[test]

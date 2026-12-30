@@ -168,6 +168,26 @@ impl Reporter {
                 }
             }
         }
+        if report.times_unavailable_count > 0 {
+            lines.push(format!(
+                "Release age: publication times could not be fetched for {} version(s), so they were not checked and are {}: {}",
+                report.times_unavailable_count,
+                if report.mode == tapid_policy::RuleMode::Enforce {
+                    "held back"
+                } else {
+                    "kept with a warning"
+                },
+                list(
+                    &report
+                        .rejected
+                        .iter()
+                        .chain(&report.warned)
+                        .filter(|f| f.code == tapid_policy::release_age::REASON_TIMES_UNAVAILABLE)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                )
+            ));
+        }
         if report.unchecked_count > 0 {
             lines.push(format!(
                 "Release age: {} version(s) have no publication time and were not checked: {}",
@@ -277,6 +297,7 @@ mod tests {
             version: "1.3.1",
             published_at: Some(1_000),
             lowest_fixed_versions: &[],
+            times_unavailable: false,
         };
         let verdict = policy.evaluate(&candidate, 1_060);
         let mut tally = Tally::default();

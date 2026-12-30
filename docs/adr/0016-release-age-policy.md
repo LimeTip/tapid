@@ -76,6 +76,13 @@ expiring exception.
   which is never earlier than any version's publication. When `modified` is older than
   the cooldown, every version is at least that old and the abbreviated response is
   enough; each version is stamped with `modified`, which can only understate its age.
+  A package whose full document exceeds the response bound, with times that exist but
+  cannot be fetched, is a different case from a registry that sends none. A publisher
+  can provoke it, and it arises exactly when a new version has just been published, so
+  it is not allowed silently: under `enforce` versions that are not in `tapid.lock` are
+  held back with `POLICY_RELEASE_AGE_TIMES_UNAVAILABLE` (exclusion
+  `release_age_times_unavailable`), under `warn` they are kept with a warning, and an
+  exception still allows one version. The report counts them in `times_unavailable_count`.
   Only packages touched inside the cooldown, 1 of 114 in the vite fixture, fetch the
   full packument (react 7.2 MB, `@types/node` 11 MB, vite 39 MB). Lock replay, offline
   and frozen installs fetch nothing extra. In the vite fixture the rule adds no
