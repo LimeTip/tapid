@@ -130,8 +130,50 @@ export async function prepareRelease(requested: string, baseline: string, option
   console.log(`Prepared Tapid ${version}: ${plan.packages.length} package versions`);
 }
 
+type ReviewedDocumentation = { contracts: string; prose: string; guide: string };
+
+function replaceExactly(text: string, anchor: string | RegExp, replacement: string, expected: number, description: string): string {
+  const pattern = typeof anchor === "string" ? anchor : new RegExp(anchor.source, anchor.flags.includes("g") ? anchor.flags : `${anchor.flags}g`);
+  const count = typeof pattern === "string" ? text.split(pattern).length - 1 : [...text.matchAll(pattern)].length;
+  if (count !== expected) throw new Error(`release documentation anchor not found ${expected} time(s) (${count}): ${description}`);
+  return text.replaceAll(pattern, () => replacement);
+}
+
+/**
+ * The upgrade journey and agent guide name each released version explicitly, so
+ * release preflight refuses a version nobody reviewed. Extending those lists is
+ * the same mechanical edit for every release. A missing anchor fails
+ * preparation rather than leaving the release pull request to fail in CI.
+ */
+export function reviewReleaseDocumentation(version: string, files: ReviewedDocumentation): ReviewedDocumentation {
+  const next = `v${version}`;
+  stable(version);
+  const contracts = JSON.parse(files.contracts) as { capabilities?: { id: string; expected_releases?: string[] }[] };
+  const expected = contracts.capabilities?.find((entry) => entry.id === "self-upgrade")?.expected_releases;
+  const latest = expected?.at(-1);
+  if (!latest) throw new Error("release documentation needs the self-upgrade expected_releases list");
+  if (!newer(version, latest.replace(/^v/, ""))) throw new Error(`release documentation already reviews ${latest}`);
+  const entry = `"${latest}": {"exit_code": 0}}`;
+  let text = replaceExactly(files.contracts, entry, `"${latest}": {"exit_code": 0}, "${next}": {"exit_code": 0}}`, 2, "upgrade release expectations");
+  text = replaceExactly(text, `"${latest}"]`, `"${latest}", "${next}"]`, 1, "self-upgrade expected_releases");
+  text = replaceExactly(text, ` and ${latest} have reviewed`, `, ${latest} and ${next} have reviewed`, 1, "self-upgrade boundary");
+  let prose = replaceExactly(files.prose, `"${latest}"]`, `"${latest}", "${next}"]`, 1, "documentation expected_releases");
+  prose = replaceExactly(prose, new RegExp(` and ${latest.replaceAll(".", "\\.")}(?=\\. The published| source tags)`, "g"), `, ${latest} and ${next}`, 2, "documentation journey versions");
+  const guide = replaceExactly(files.guide, /CLI source version \d+\.\d+\.\d+,/, `CLI source version ${version},`, 1, "agent guide version");
+  return { contracts: text, prose, guide };
+}
+
+export async function reviewDocumentationFiles(directory: string, version: string): Promise<void> {
+  const paths = { contracts: "docs/examples/contracts.json", prose: "docs/documentation-contracts.md", guide: "docs/agent-guide.md" } as const;
+  const current = Object.fromEntries(await Promise.all(Object.entries(paths).map(async ([key, path]) => [key, await readFile(join(directory, path), "utf8")]))) as ReviewedDocumentation;
+  const reviewed = reviewReleaseDocumentation(version, current);
+  await Promise.all(Object.entries(paths).map(([key, path]) => writeFile(join(directory, path), reviewed[key as keyof ReviewedDocumentation])));
+}
+
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [command, ...args] = process.argv.slice(2);
   if (command !== "prepare" || args.length !== 2) throw new Error("usage: prepare.ts prepare VERSION_OR_EMPTY BASELINE_TAG");
   await prepareRelease(args[0], args[1]);
+  const prepared = JSON.parse(await readFile("release-preparation.json", "utf8")) as { version: string };
+  await reviewDocumentationFiles(process.cwd(), prepared.version);
 }

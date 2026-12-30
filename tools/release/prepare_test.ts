@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { nextProductVersion, preparationFiles, prepareRelease, refreshLockfiles } from "./prepare.ts";
+import { nextProductVersion, preparationFiles, prepareRelease, refreshLockfiles, reviewReleaseDocumentation } from "./prepare.ts";
 
 test("product defaults to next patch and accepts only a newer stable explicit version", () => {
   strictEqual(nextProductVersion("0.0.11", ""), "0.0.12");
@@ -206,4 +206,33 @@ test("already-bumped preparation preserves reviewed notes and refreshes the rele
     await rejects(prepareRelease("", "v0.0.11", options), /main.*baseline/);
     strictEqual(commands.includes("release-plz update"), false);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("release documentation review adds the new version to every reviewed expectation and the agent guide", async () => {
+  const read = (path: string) => readFile(new URL(`../../${path}`, import.meta.url), "utf8");
+  const [contracts, prose, guide] = await Promise.all(["docs/examples/contracts.json", "docs/documentation-contracts.md", "docs/agent-guide.md"].map(read));
+  const latest = JSON.parse(contracts).capabilities.find((entry: { id: string }) => entry.id === "self-upgrade").expected_releases.at(-1) as string;
+  const next = `v0.0.${Number(latest.split(".")[2]) + 1}`;
+  const reviewed = reviewReleaseDocumentation(next.slice(1), { contracts, prose, guide });
+  const parsed = JSON.parse(reviewed.contracts);
+  const upgrade = (id: string) => parsed.examples.find((entry: { id: string }) => entry.id === id);
+  deepStrictEqual(upgrade("upgrade").release_expectations[next], { exit_code: 0 });
+  deepStrictEqual(upgrade("upgrade-help").release_expectations[next], { exit_code: 0 });
+  strictEqual(parsed.capabilities.find((entry: { id: string }) => entry.id === "self-upgrade").expected_releases.at(-1), next);
+  const escaped = (value: string) => value.replaceAll(".", "\\.");
+  match(reviewed.contracts, new RegExp(`${escaped(latest)} and ${escaped(next)} have reviewed upgrade expectations`));
+  match(reviewed.prose, new RegExp(`${escaped(latest)} and ${escaped(next)}`));
+  match(reviewed.guide, new RegExp(`CLI source version ${escaped(next.slice(1))},`));
+  strictEqual(reviewed.contracts.endsWith("\n"), contracts.endsWith("\n"));
+  throws(() => reviewReleaseDocumentation(latest.slice(1), { contracts, prose, guide }), /already/);
+  throws(() => reviewReleaseDocumentation(next.slice(1), { contracts: contracts.replace("self-upgrade", "renamed"), prose, guide }), /self-upgrade/);
+  throws(() => reviewReleaseDocumentation(next.slice(1), { contracts, prose: prose.replaceAll(latest, "v9.9.9"), guide }), /anchor/);
+  throws(() => reviewReleaseDocumentation(next.slice(1), { contracts, prose, guide: "no version here" }), /agent guide/);
+});
+
+test("preparation workflow carries the reviewed documentation files through the patch", async () => {
+  const workflow = await readFile(new URL("../../.github/workflows/release-prepare.yml", import.meta.url), "utf8");
+  for (const path of ["docs/examples/contracts.json", "docs/documentation-contracts.md", "docs/agent-guide.md"]) {
+    strictEqual(workflow.split(path).length - 1 >= 2, true, `${path} must be staged and allowed in the writer`);
+  }
 });
