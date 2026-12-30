@@ -13,6 +13,8 @@ mod online;
 mod osv;
 mod time;
 
-pub use online::{OSV_API, OnlineError, OsvRequest, https_transport, query_npm};
+pub use online::{
+    MalwareAnswer, OSV_API, OnlineError, OsvRequest, https_transport, query_npm, query_npm_malware,
+};
 
 pub use osv::{OsvSnapshot, PackageCheck, SnapshotError};

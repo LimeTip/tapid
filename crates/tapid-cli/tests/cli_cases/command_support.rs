@@ -38,6 +38,8 @@ pub(super) fn command_in_home(
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("XDG_CACHE_HOME", home)
-        .env("LOCALAPPDATA", home);
+        .env("LOCALAPPDATA", home)
+        // Cleared environments lose the value Cargo sets; tests never ask OSV.
+        .env("TAPID_TEST_OSV_MALWARE", "clean");
     command
 }

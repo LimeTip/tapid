@@ -501,6 +501,7 @@ mod tests {
         let report = crate::application::install::InstallReport {
             release_age: Some(policy.report(&tally)),
             provenance: None,
+            malware: None,
             candidate_exclusions: Default::default(),
             package_count: 1,
             replayed: false,

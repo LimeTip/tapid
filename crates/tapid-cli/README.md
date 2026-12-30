@@ -335,6 +335,40 @@ flags. If the comparison is not possible, the version is allowed and the output 
 A malicious version built by the package's own compromised workflow is not detected. See
 [ADR 0022](../../docs/adr/0022-provenance-source-comparison.md).
 
+### Known malware
+
+Every install, add, update, `ci` and tool install asks [OSV](https://osv.dev) whether a
+selected version is reported as malware (a `MAL-` record). The rule is on by default.
+A reported version is left out of a new selection, so another version is used or the
+install fails. If a lockfile already selects it, the install stops with
+`POLICY_KNOWN_MALWARE` before anything is downloaded; `tapid update` selects other
+versions.
+
+```toml
+[policy.malware]
+mode = "enforce"
+when-unavailable = "stop"
+
+[[policy.malware.exceptions]]
+package = "left-pad"
+version = "1.3.0"
+reason = "false report, reviewed in SEC-12"
+expires = "2027-01-15T00:00:00Z"
+```
+
+`mode` is `enforce`, `warn` or `off`; `off` sends nothing. When OSV gives no answer, the
+install goes on and warns that versions were not checked, unless
+`when-unavailable = "stop"`. `--offline` asks nothing and says so. No flag weakens the
+rule; it changes only in `tapid.toml`. Tool installs always use the default.
+
+Tapid sends the exact names and versions selected from `https://registry.npmjs.org` to
+`api.osv.dev`, which Google runs. It never sends packages from other registries,
+workspace packages, credentials or paths, nor scoped packages whose registry route has a
+`token-env`, because those may be private. OSV data is unsigned and a clean answer does
+not prove that a package is safe. Malware that only GitHub has reported is found by
+`tapid audit --advisory-online`, not here. See
+[ADR 0021](../../docs/adr/0021-known-malware-check.md).
+
 ### Organization rules
 
 An organization can set the release-age and provenance rules once, in the Tapid portal,

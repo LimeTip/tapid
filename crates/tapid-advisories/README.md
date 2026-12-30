@@ -23,10 +23,15 @@ name/version pairs, through an injected transport; `https_transport` is the
 production adapter (no credentials, no redirects, one collection deadline). Any
 failure, paginated result or malformed record fails the whole query.
 
+`query_npm_malware` returns only `MAL-` record ids, read from the batch response without
+fetching records. It keeps the answers it got when a later request fails, because a
+report must still block. GitHub-only malware records are not recognised here.
+
 OSV data is unsigned. Only apply it to packages locked from
-`https://registry.npmjs.org`; the crate does not see origins. Only `query_npm` uses the
+`https://registry.npmjs.org`; the crate does not see origins. Only the two queries use the
 network, and nothing writes files. [ADR 0014](../../docs/adr/0014-osv-public-advisory-source.md)
-records the decision.
+records the decision for audit, and
+[ADR 0021](../../docs/adr/0021-known-malware-check.md) for installs.
 
 ```text
 node --experimental-strip-types scripts/dev.ts test -p tapid-advisories --locked

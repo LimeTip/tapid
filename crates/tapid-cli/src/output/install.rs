@@ -135,6 +135,65 @@ impl Reporter {
     pub(crate) fn policy_lines(report: &InstallReport) -> Vec<String> {
         let mut lines = Self::release_age_lines(report.release_age.as_ref());
         lines.extend(Self::provenance_lines(report.provenance.as_deref()));
+        lines.extend(Self::malware_lines(report.malware.as_deref()));
+        lines
+    }
+
+    /// Names versions refused or warned about as malware, and an install that did
+    /// not ask because it was offline.
+    fn malware_lines(report: Option<&tapid_policy::malware::MalwareReport>) -> Vec<String> {
+        let Some(report) = report else {
+            return Vec::new();
+        };
+        let list = |findings: &[tapid_policy::malware::Finding]| {
+            findings
+                .iter()
+                .take(5)
+                .map(|f| {
+                    crate::application::outcome::sanitize(&crate::application::malware::describe(f))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut lines = Vec::new();
+        if report.held_back > 0 {
+            lines.push(format!(
+                "Malware: left out {} version(s) reported as malware on osv.dev and used another version: {}",
+                report.held_back,
+                list(&report.rejected)
+            ));
+        }
+        if !report.warned.is_empty() {
+            lines.push(format!(
+                "Malware: kept {} version(s) reported as malware on osv.dev, because [policy.malware] only warns: {}",
+                report.warned.len(),
+                list(&report.warned)
+            ));
+        }
+        let locked = report
+            .rejected
+            .iter()
+            .filter(|f| f.locked)
+            .cloned()
+            .collect::<Vec<_>>();
+        if !locked.is_empty() {
+            lines.push(format!(
+                "Malware: tapid.lock had selected {}. If it was installed before, treat the computer and its credentials as exposed.",
+                list(&locked)
+            ));
+        }
+        for bypass in report.bypasses.iter().take(5) {
+            lines.push(crate::application::outcome::sanitize(&format!(
+                "Malware: {}@{} is reported as malware but allowed by an exception in tapid.toml: {}",
+                bypass.package, bypass.version, bypass.reason
+            )));
+        }
+        if report.unchecked_reason == Some(crate::application::malware::OFFLINE) {
+            lines.push(format!(
+                "Malware: {} version(s) were not checked, because an offline install asks nothing.",
+                report.unchecked_count
+            ));
+        }
         lines
     }
 
@@ -387,7 +446,9 @@ impl Reporter {
 
     pub(crate) fn failure(&self, mut failure: OperationFailure) {
         let phase = match failure.error.kind {
-            ErrorKind::SecurityEvidenceUnavailable => "security policy evaluation",
+            ErrorKind::SecurityEvidenceUnavailable | ErrorKind::KnownMalware => {
+                "security policy evaluation"
+            }
             ErrorKind::InvalidRequest
             | ErrorKind::Project
             | ErrorKind::ProjectChanged

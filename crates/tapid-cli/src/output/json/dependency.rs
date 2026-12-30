@@ -14,6 +14,9 @@ pub(crate) fn installed(report: &InstallReport, operation: &str) -> ExitCode {
     if let Some(provenance) = &report.provenance {
         rules.push(json!(provenance));
     }
+    if let Some(malware) = &report.malware {
+        rules.push(json!(malware));
+    }
     if !rules.is_empty() {
         result["data"]["policy"] = json!({ "rules": rules });
     }

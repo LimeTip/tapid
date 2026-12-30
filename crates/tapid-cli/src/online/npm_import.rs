@@ -74,6 +74,21 @@ pub(crate) fn fetch_imported(
             ).with_diagnostic(DiagnosticContext::comparison("registry_identity", None, origin, &package.registry)).for_package(identity));
         }
     }
+    let candidates = selected
+        .iter()
+        .map(|path| &graph.packages[path])
+        .map(|package| crate::application::malware::Candidate {
+            source: package.registry.to_string(),
+            name: package.name.to_string(),
+            version: package.version.to_string(),
+            locked: true,
+        })
+        .collect();
+    crate::application::malware::refuse_locked(&registry_config.malware_check().refused(
+        registry_config,
+        candidates,
+        crate::application::malware::Evidence::of(offline, fixture_path.is_some()),
+    )?)?;
     let fixture: Option<Fixture> = fixture_path
         .map(|path| {
             fs::read(path)

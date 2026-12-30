@@ -18,6 +18,7 @@ pub(crate) use lifecycle::LifecycleReport;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ErrorKind {
     SecurityEvidenceUnavailable,
+    KnownMalware,
     InvalidRequest,
     Project,
     ProjectChanged,
@@ -76,6 +77,7 @@ impl ErrorKind {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::SecurityEvidenceUnavailable => "POLICY_SECURITY_EVIDENCE_UNAVAILABLE",
+            Self::KnownMalware => "POLICY_KNOWN_MALWARE",
             Self::InvalidRequest => "INVALID_REQUEST",
             Self::Project => "PROJECT_UNAVAILABLE",
             Self::ProjectChanged => "PROJECT_CHANGED",
@@ -386,6 +388,11 @@ impl fmt::Display for LifecycleIdentity {
 pub(crate) enum Warning {
     CachedOrganizationRules,
     SecurityEvidenceUnavailable,
+    /// OSV gave no answer for this many versions; the code says why.
+    MalwareNotChecked {
+        versions: u64,
+        reason: &'static str,
+    },
     UnapprovedDependencyScriptsAllowed,
     DependencyScriptsWithoutContainment,
     UpdateGraphChange {
@@ -407,6 +414,7 @@ impl Warning {
         match self {
             Self::CachedOrganizationRules => "ORGANIZATION_RULES_CACHED",
             Self::SecurityEvidenceUnavailable => "POLICY_SECURITY_EVIDENCE_UNAVAILABLE",
+            Self::MalwareNotChecked { reason, .. } => reason,
             Self::UnapprovedDependencyScriptsAllowed => "UNAPPROVED_DEPENDENCY_SCRIPTS_ALLOWED",
             Self::DependencyScriptsWithoutContainment => "DEPENDENCY_SCRIPTS_WITHOUT_CONTAINMENT",
             Self::UpdateGraphChange { .. } => "UPDATE_GRAPH_CHANGE",
@@ -421,6 +429,12 @@ impl Warning {
 }
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::MalwareNotChecked { versions, .. } = self {
+            return write!(
+                f,
+                "{versions} package version(s) were not checked for known malware because OSV (https://api.osv.dev) gave no usable answer; to stop instead, set when-unavailable = \"stop\" in [policy.malware] in tapid.toml"
+            );
+        }
         if let Self::UpdateGraphChange { package, reason } = self {
             return write!(f, "update graph change for {package}: {reason}");
         }
@@ -443,7 +457,7 @@ impl fmt::Display for Warning {
             Self::DependencyScriptsWithoutContainment => "dependency hooks execute without containment; they can access the host and leave surviving descendants; generated outputs will not enter the verified build cache",
             Self::UnverifiedRegistryArtifactsAllowed => "npm artifacts without registry integrity are not authenticated against a registry-declared digest",
             Self::PreviousTransactionRecovered => "recovered an interrupted project transaction before this operation",
-            Self::UpdateGraphChange { .. } | Self::DependencyLifecycleHookSkipped { .. } | Self::DependencyLifecycleDiscoveryFailed { .. } => unreachable!(),
+            Self::MalwareNotChecked { .. } | Self::UpdateGraphChange { .. } | Self::DependencyLifecycleHookSkipped { .. } | Self::DependencyLifecycleDiscoveryFailed { .. } => unreachable!(),
         })
     }
 }

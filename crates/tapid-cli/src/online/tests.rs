@@ -63,6 +63,7 @@ fn fetched_locked_versions_fill_missing_registry_urls_without_changing_pins() {
             Default::default(),
             |_, _| Default::default(),
             |_| {},
+            |_| Ok(BTreeSet::new()),
         )
         .unwrap();
         let preserved = &records[&(NPM.into(), "plugin".into(), "1.0.0".into())];
@@ -124,6 +125,7 @@ fn fetched_locked_versions_refresh_only_peer_metadata() {
         Default::default(),
         |_, _| Default::default(),
         |_| {},
+        |_| Ok(BTreeSet::new()),
     )
     .unwrap();
     let preserved = &records[&(NPM.into(), "plugin".into(), "1.0.0".into())];
@@ -1214,6 +1216,7 @@ fn dist_tag_peers_fetch_metadata_for_locked_root_providers() {
         Default::default(),
         |_, _| Default::default(),
         |_| {},
+        |_| Ok(BTreeSet::new()),
     )
     .unwrap();
     assert!(fetched_host);
@@ -1559,6 +1562,7 @@ fn candidate_exclusions_count_without_retaining_unbounded_history() {
                 Default::default(),
                 |_, _| Default::default(),
                 |_| {},
+                |_| Ok(BTreeSet::new()),
             )
             .unwrap();
             serde_json::to_value(evidence).unwrap()
@@ -1635,6 +1639,7 @@ fn terminal_conflict_exclusions_ignore_unrelated_history_and_other_origins() {
             Default::default(),
             |_, _| Default::default(),
             |_| {},
+            |_| Ok(BTreeSet::new()),
         )
         .err()
         .expect("conflict")
@@ -1705,6 +1710,7 @@ fn candidate_exclusions_keep_primary_reason_and_dependency_category() {
         Default::default(),
         |_, _| Default::default(),
         |_| {},
+        |_| Ok(BTreeSet::new()),
     )
     .unwrap();
     let value = serde_json::to_value(evidence).unwrap();
@@ -2513,6 +2519,7 @@ fn a_failed_resolution_names_who_can_allow_a_held_back_version() {
             config.organization_exceptions(),
             |_, _| Default::default(),
             |_| {},
+            |_| Ok(BTreeSet::new()),
         )
         .err()
         .expect("held back")
@@ -2558,4 +2565,67 @@ fn prefetch_predicts_the_dependencies_of_the_highest_stable_version_only() {
     );
     let jsr: PackageSource = JSR.parse().unwrap();
     assert!(graph::predicted_dependencies(&config, &jsr, &records).is_empty());
+}
+
+#[test]
+fn a_refused_version_is_replaced_and_its_siblings_are_asked_about_together() {
+    let root = |name: &str, range: &str| {
+        Dependency::new(
+            NPM.parse().unwrap(),
+            name.parse().unwrap(),
+            range.parse().unwrap(),
+        )
+    };
+    let mut asked = Vec::new();
+    let mut fetched = Vec::new();
+    // evil 1.0.3, 1.0.2 and 1.0.1 are reported; the locked record is evil 1.0.3.
+    let (resolution, _, exclusions) = resolution::resolve_with_preferences(
+        &[root("app-dep", "^1")],
+        |parent, _| Ok(parent.clone()),
+        &BTreeMap::new(),
+        |_, name| {
+            fetched.push(name.to_string());
+            Ok(match name.as_str() {
+                "app-dep" => vec![named_record("app-dep", "1.0.0", &[("evil", "^1.0.0")])],
+                _ => ["1.0.0", "1.0.1", "1.0.2", "1.0.3"]
+                    .map(|version| named_record("evil", version, &[]))
+                    .to_vec(),
+            })
+        },
+        &tapid_resolver::ResolutionPreferences::default(),
+        vec![named_record("evil", "1.0.3", &[])],
+        Default::default(),
+        |_, _| Default::default(),
+        |_| {},
+        |keys| {
+            let versions = keys
+                .into_iter()
+                .filter(|key| key.1 == "evil")
+                .collect::<Vec<_>>();
+            asked.push(versions.iter().map(|key| key.2.clone()).collect::<Vec<_>>());
+            Ok(versions
+                .into_iter()
+                .filter(|key| key.2 != "1.0.0")
+                .collect())
+        },
+    )
+    .unwrap();
+    let selected = resolution
+        .selected
+        .iter()
+        .map(|id| format!("{}@{}", id.name, id.version))
+        .collect::<Vec<_>>();
+    assert_eq!(selected, ["app-dep@1.0.0", "evil@1.0.0"]);
+    // The locked record is refused, then stays refused once the full list arrives.
+    assert_eq!(fetched, ["app-dep", "evil"]);
+    assert_eq!(asked[0], ["1.0.3"]);
+    assert_eq!(asked.last().unwrap(), &["1.0.0"]);
+    assert!(asked.len() <= 5, "{asked:?}");
+    assert_eq!(exclusions.total_candidates, 3);
+    assert!(
+        exclusions.packages[0]
+            .candidates
+            .iter()
+            .all(|c| c.reason_code == crate::application::outcome::ExclusionReason::KnownMalware)
+    );
 }

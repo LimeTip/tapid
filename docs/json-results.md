@@ -336,7 +336,7 @@ An incompatible-provider result identifies the existing provider declaration:
 }
 ```
 
-Operational codes are `INVALID_REQUEST`, `PROJECT_UNAVAILABLE`, `PROJECT_CHANGED`, `MANIFEST_INVALID`, `MANIFEST_ALREADY_EXISTS`, `MANIFEST_WRITE_FAILED`, `LOCKFILE_INVALID`, `LOCKFILE_MISSING`, `LOCK_MANIFEST_MISMATCH`, `REGISTRY_CONFIGURATION_INVALID`, `REGISTRY_AUTH_MISSING`, `REGISTRY_METADATA_INVALID`, `REGISTRY_METADATA_UNAVAILABLE`, `REGISTRY_TRANSPORT_FAILED`, `RESOLUTION_FAILED`, `PEER_DEPENDENCY_UNSATISFIED`, `INTEGRITY_MISMATCH`, `ARCHIVE_INVALID`, `STORE_FAILED`, `STORE_CONTENT_UNAVAILABLE`, `STORE_BUSY`, `PROJECT_BUSY`, `MATERIALIZATION_FAILED`, `TRANSACTION_FAILED`, `RECOVERY_FAILED`, and `INVALID_DATA`. Protocol codes are `ARGUMENT_INVALID` and `JSON_UNSUPPORTED_COMMAND`. Warning codes are `UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED` and `PREVIOUS_TRANSACTION_RECOVERED`.
+Operational codes are `POLICY_KNOWN_MALWARE`, `INVALID_REQUEST`, `PROJECT_UNAVAILABLE`, `PROJECT_CHANGED`, `MANIFEST_INVALID`, `MANIFEST_ALREADY_EXISTS`, `MANIFEST_WRITE_FAILED`, `LOCKFILE_INVALID`, `LOCKFILE_MISSING`, `LOCK_MANIFEST_MISMATCH`, `REGISTRY_CONFIGURATION_INVALID`, `REGISTRY_AUTH_MISSING`, `REGISTRY_METADATA_INVALID`, `REGISTRY_METADATA_UNAVAILABLE`, `REGISTRY_TRANSPORT_FAILED`, `RESOLUTION_FAILED`, `PEER_DEPENDENCY_UNSATISFIED`, `INTEGRITY_MISMATCH`, `ARCHIVE_INVALID`, `STORE_FAILED`, `STORE_CONTENT_UNAVAILABLE`, `STORE_BUSY`, `PROJECT_BUSY`, `MATERIALIZATION_FAILED`, `TRANSACTION_FAILED`, `RECOVERY_FAILED`, and `INVALID_DATA`. Protocol codes are `ARGUMENT_INVALID` and `JSON_UNSUPPORTED_COMMAND`. Warning codes are `UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED` and `PREVIOUS_TRANSACTION_RECOVERED`.
 
 `PROJECT_CHANGED` means the starting manifest changed after dependency planning or while preparing a preview. Lifecycle commands compare the expected semantic manifest with the current manifest under the project lock before writing an override. This failure uses unchanged state and `retry: "after_correction"`; rerun against current inputs. It does not claim protection against uncooperative writers changing files throughout a transaction.
 
@@ -888,6 +888,31 @@ or reconstruct historical ownership or ordering. Optional operation IDs and dura
 completion records are deferred; no historical operation query is provided. The
 [controlled workflow evaluation](testing.md#bounded-wait-and-lost-response-evaluation)
 does not measure production response-loss frequency.
+
+## Known-malware policy report
+
+`data.policy.rules` has an entry for the rule `malware` while it is active, which is the default:
+
+```json
+{"rule":"malware","mode":"enforce","source":"default","service":"osv","authenticated":false,
+ "when_unavailable":"continue","evaluated":120,"unchecked_count":0,"unchecked_reason":null,
+ "private_count":2,"held_back":1,"rejected":[{"package":"left-pad","version":"1.3.1",
+ "code":"POLICY_KNOWN_MALWARE","advisories":["MAL-2025-1"],"locked":false}],"warned":[],
+ "bypasses":[],"omitted":0}
+```
+
+`evaluated` counts versions OSV answered for. Read it with `unchecked_count`: an empty
+`rejected` list says nothing about unchecked versions. `unchecked_reason` is
+`MALWARE_CHECK_UNAVAILABLE` (no answer), `MALWARE_CHECK_RESPONSE_INVALID`,
+`MALWARE_CHECK_OFFLINE` or `MALWARE_CHECK_FIXTURE`. The first two also appear in `warnings`,
+for dry runs too. `private_count` counts packages kept from OSV because they may be private.
+`locked` is true when `tapid.lock` had already selected the version, so it may have been
+installed. A held-back candidate can appear under `candidate_exclusions` with reason `known_malware`.
+
+A lockfile that selects a reported version fails with `POLICY_KNOWN_MALWARE`. The error's
+`context.package` names the first one and `context.candidate_exclusions` lists up to 100.
+With `when-unavailable = "stop"`, a missing answer fails with
+`POLICY_SECURITY_EVIDENCE_UNAVAILABLE`.
 
 ## Provenance policy report
 

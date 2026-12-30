@@ -29,6 +29,8 @@ pub(crate) struct ExecutionOverrides {
     /// Flag layer and report collector for the provenance-downgrade rule.
     pub(crate) provenance: tapid_policy::provenance::Overlay,
     pub(crate) provenance_sink: crate::registry::ProvenanceSink,
+    /// Asks about known malware once per version and collects what the rule did.
+    pub(crate) malware_check: super::malware::MalwareCheck,
     /// Fixed versions from authenticated advisory evidence; empty keeps the fast path closed.
     pub(crate) fix_index: tapid_policy::release_age::FixIndex,
 }

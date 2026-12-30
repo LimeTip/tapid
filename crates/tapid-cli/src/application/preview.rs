@@ -226,6 +226,13 @@ fn inspect(
     } else {
         false
     };
+    let require_clean = |lock: &Lockfile| {
+        config.malware_check().require_clean_lock(
+            config,
+            lock,
+            super::malware::Evidence::of(offline, fixture.is_some()),
+        )
+    };
     let (next, metadata_lookups, metadata_source) = if offline || frozen {
         let lock = previous.as_ref().ok_or_else(|| {
             OperationalError::new(
@@ -253,13 +260,12 @@ fn inspect(
                 "locked packages target a different platform; regenerate tapid.lock",
             ));
         }
+        require_clean(lock)?;
         (GraphSnapshot::from_lock(lock)?, 0, "lockfile")
     } else if preserve && matching {
-        (
-            GraphSnapshot::from_lock(previous.as_ref().expect("matching lock"))?,
-            0,
-            "lockfile",
-        )
+        let lock = previous.as_ref().expect("matching lock");
+        require_clean(lock)?;
+        (GraphSnapshot::from_lock(lock)?, 0, "lockfile")
     } else {
         // A preview writes nothing, so it reads cached organization rules without refreshing them.
         let config = &super::organization::apply(
@@ -336,6 +342,10 @@ fn inspect(
         .collect();
     let mut outcome = OperationOutcome::unchanged(project);
     outcome.warnings.extend(organization_warnings);
+    let malware = config.malware_check().report();
+    outcome
+        .warnings
+        .extend(malware.as_ref().and_then(super::malware::not_checked));
     if allow_unverified {
         outcome
             .warnings
