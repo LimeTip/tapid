@@ -276,7 +276,10 @@ After approval every stage works from the approved list instead of a hardcoded o
 
 A published release is immutable and signed, so the Apple Silicon archive cannot be added to it later. It returns with the next release, which builds it again when a runner is available.
 
-On a Mac with no archive, `install.sh` and `tapid upgrade` stop with a message that points to `cargo install tapid --locked` (builds from source).
+On a Mac with no archive, both ways to install still work without one:
+
+- `install.sh` builds the version it was published with from crates.io. It does not ask first, because running the installer is the request. It uses a Rust 1.88+ on `PATH` when one targets Apple Silicon, and otherwise downloads `rustup-init`, checks its published SHA-256, and installs a private toolchain in the temporary directory that is removed on exit. It stops and names the next step when Apple's Command Line Tools are missing or crates.io does not list the version yet. A custom `TAPID_RELEASE_RECORD_URL` or another `--version` never triggers a build. The release state records the result as unverified, because no signature covers locally built bytes; crates.io and TLS are the trust root.
+- `tapid upgrade` does the same after asking, or with `--build-from-source`.
 
 ### Apple Silicon archive built on Linux
 

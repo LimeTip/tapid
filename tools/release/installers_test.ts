@@ -1,7 +1,7 @@
 import { strictEqual as equal, rejects, match, ok } from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { arch, env as processEnv, platform } from "node:process";
@@ -40,7 +40,7 @@ async function fixture() {
   await mkdir(install);
   const fixtureHome = join(directory, "fixture-home");
   await mkdir(fixtureHome);
-  await writeFile(join(payload, "tapid"), "#!/bin/sh\nif [ \"$1\" = __verify-release-record ]; then exit \"${FIXTURE_SIGNATURE_STATUS:-0}\"; fi\nif [ \"$1\" = __prepare-release-install ]; then exit \"${FIXTURE_INSTALL_POLICY_STATUS:-0}\"; fi\nprintf 'tapid 1.2.3\\n'\n");
+  await writeFile(join(payload, "tapid"), "#!/bin/sh\nif [ \"$1\" = __verify-release-record ]; then exit \"${FIXTURE_SIGNATURE_STATUS:-0}\"; fi\nif [ \"$1\" = __prepare-release-install ]; then printf '%s\\n' \"$@\" > \"$INSTALLER_FIXTURE/policy-args\"; exit \"${FIXTURE_INSTALL_POLICY_STATUS:-0}\"; fi\nprintf 'tapid 1.2.3\\n'\n");
   await chmod(join(payload, "tapid"), 0o755);
   await run("tar", ["-czf", join(directory, archive), "-C", payload, "tapid"]);
   const bytes = await readFile(join(directory, archive));
@@ -112,6 +112,7 @@ test("Unix installer follows owned discovery and provider-neutral artifact URLs"
   const f = await fixture();
   try {
     await f.installShell();
+    ok(!(await readFile(join(f.directory, "policy-args"), "utf8")).includes("--local-build"));
     equal((await run(join(f.install, "tapid"), ["--version"])).stdout.trim(), "tapid 1.2.3");
     equal(await f.requests(), `https://tapid.dev/releases/v1/latest.tsv\nhttps://gitlab.example/releases/${archive}\n`);
     await writeFile(join(f.directory, "record.tsv"), f.record(`https://downloads.example.org/files/${archive}`));
@@ -1530,5 +1531,134 @@ try {
       env: { ...processEnv, TAPID_FIXTURE_EXE: process.execPath, TAPID_FIXTURE_VERSION: process.version, TAPID_FIXTURE_UNINSTALLER: join(root, "scripts/uninstall.ps1") },
     });
     match(result.stdout, /Native Windows fresh-session resolution verified/);
+  } finally { await f.cleanup(); }
+});
+
+/** A Mac whose release has no Apple Silicon archive, with stubbed system tools and crates.io. */
+async function macWithoutArchive(options: { rust?: "none" | "old" | "current"; published?: string } = {}) {
+  const f = await fixture();
+  const bin = join(f.directory, "bin");
+  const script = async (path: string, body: string) => { await writeFile(path, `#!/bin/sh\n${body}\n`); await chmod(path, 0o755); };
+  const assets = join(f.directory, "mac-assets");
+  await mkdir(assets);
+  for (const name of ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"]) {
+    await writeFile(join(assets, `tapid-${version}-${name}.tar.gz`), f.bytes);
+  }
+  await renderInstallers(assets, version, "https://bootstrap.example/releases/v1.2.3", undefined, ["aarch64-apple-darwin"]);
+  await script(join(bin, "uname"), 'case "$1" in -s) echo Darwin ;; -m) echo "${FIXTURE_MACHINE:-arm64}" ;; esac');
+  await script(join(bin, "sysctl"), '[ "$*" = "-n sysctl.proc_translated" ] && echo "${FIXTURE_TRANSLATED:-0}"');
+  await script(join(bin, "xcode-select"), 'exit "${FIXTURE_XCODE_STATUS:-0}"');
+  await writeFile(join(f.directory, "tapid"), options.published ?? `{"name":"tapid","vers":"${version}","yanked":false}\n`);
+  const rustc = (release: string) => `printf 'release: ${release}\\nhost: aarch64-apple-darwin\\n'`;
+  // Records how it was called, then "installs" the fixture executable into --root.
+  const cargo = `[ "$1" != --version ] || { echo cargo; exit 0; }
+printf '%s\\n' "$@" > '${f.directory}/cargo-args'
+env > '${f.directory}/cargo-env'
+cat > '${f.directory}/cargo-stdin'
+while [ "$1" != --root ]; do shift; done
+mkdir -p "$2/bin"
+cp '${f.directory}/payload/tapid' "$2/bin/tapid"`;
+  const init = `#!/bin/sh
+printf '%s\\n' "$@" > '${f.directory}/rustup-args'
+printf '%s' "$CARGO_HOME" > '${f.directory}/private-cargo-home'
+mkdir -p "$CARGO_HOME/bin"
+cat > "$CARGO_HOME/bin/rustc" <<'END'
+#!/bin/sh
+${rustc("1.90.0")}
+END
+cat > "$CARGO_HOME/bin/cargo" <<'END'
+#!/bin/sh
+${cargo}
+END
+chmod 755 "$CARGO_HOME/bin/rustc" "$CARGO_HOME/bin/cargo"
+`;
+  await writeFile(join(f.directory, "rustup-init"), init);
+  await writeFile(join(f.directory, "rustup-init.sha256"), `${createHash("sha256").update(init).digest("hex")} *rustup-init\n`);
+  await script(join(bin, "rustc"), options.rust === "current" ? rustc("1.88.0") : options.rust === "old" ? rustc("1.87.0") : "exit 1");
+  if (options.rust === "current") await script(join(bin, "cargo"), cargo);
+  const temporary = join(f.directory, "temporary");
+  await mkdir(temporary);
+  const installer = join(assets, "install.sh");
+  return { ...f, temporary, installer,
+    // The documented command pipes the script, so build steps must not read its standard input.
+    install: f.install,
+    pipe: (args: string[] = [], additions: Record<string, string> = {}) =>
+      run("/bin/sh", ["-c", 'script="$1"; shift; cat "$script" | /bin/sh -s -- "$@"', "pipe", installer, "--install-dir", f.install, ...args],
+        { env: { ...f.env, TMPDIR: temporary, ...additions } }),
+    read: (name: string) => readFile(join(f.directory, name), "utf8"),
+  };
+}
+
+const unixOnly = { skip: platform === "win32" };
+
+test("a Mac without a prebuilt archive gets a build with a temporary checked Rust", unixOnly, async () => {
+  for (const rust of ["none", "old"] as const) {
+    const f = await macWithoutArchive({ rust });
+    try {
+      const result = await f.pipe([], { RUSTFLAGS: "-C injected", CARGO_REGISTRY_TOKEN: "secret" });
+      equal((await run(join(f.install, "tapid"), ["--version"])).stdout.trim(), "tapid 1.2.3");
+      equal(await readFile(join(f.install, ".tapid-managed"), "utf8"), "tapid-managed-v1\n");
+      match(result.stdout, /Installed Tapid v1\.2\.3/);
+      match(await f.read("rustup-args"), /--no-modify-path\n[\s\S]*--default-host\naarch64-apple-darwin\n/);
+      const args = await f.read("cargo-args");
+      ok(args.startsWith("install\ntapid\n--version\n=1.2.3\n--locked\n--target\naarch64-apple-darwin\n"));
+      const buildEnv = await f.read("cargo-env");
+      ok(!/RUSTFLAGS|CARGO_REGISTRY_TOKEN/.test(buildEnv));
+      ok((await f.read("private-cargo-home")).startsWith(f.temporary));
+      equal(await f.read("cargo-stdin"), "");
+      match(await f.read("policy-args"), /\n--local-build\n$/);
+      equal((await readdir(f.temporary)).length, 0);
+      // Nothing is taken from metadata whose signature this Mac cannot check yet.
+      ok(!(await f.read("requests")).includes("latest.tsv"));
+    } finally { await f.cleanup(); }
+  }
+});
+
+test("a Mac without a prebuilt archive reuses a suitable Rust", unixOnly, async () => {
+  const f = await macWithoutArchive({ rust: "current" });
+  try {
+    await f.pipe();
+    equal((await run(join(f.install, "tapid"), ["--version"])).stdout.trim(), "tapid 1.2.3");
+    ok(!(await f.read("requests")).includes("rustup"));
+    ok((await f.read("cargo-env")).includes(`CARGO_HOME=${f.temporary}`));
+    // Repeating the command must not rebuild the version that is already there.
+    await rm(join(f.directory, "cargo-args"));
+    match((await f.pipe()).stdout, /already installed/);
+    await rejects(() => f.read("cargo-args"), { code: "ENOENT" });
+  } finally { await f.cleanup(); }
+});
+
+test("a translated shell on Apple Silicon is not treated as an Intel Mac", unixOnly, async () => {
+  const f = await macWithoutArchive({ rust: "current" });
+  try {
+    await rejects(() => f.pipe([], { FIXTURE_MACHINE: "x86_64" }), /Intel macOS is no longer supported/);
+    await f.pipe([], { FIXTURE_MACHINE: "x86_64", FIXTURE_TRANSLATED: "1" });
+    ok((await f.read("cargo-args")).includes("aarch64-apple-darwin"));
+  } finally { await f.cleanup(); }
+});
+
+test("a Mac source build stops before installing when a precondition or check fails", unixOnly, async () => {
+  const cases: Array<[Parameters<typeof macWithoutArchive>[0], string[], Record<string, string>, RegExp]> = [
+    [{}, [], { FIXTURE_XCODE_STATUS: "2" }, /xcode-select --install/],
+    [{ published: `{"name":"tapid","vers":"1.2.3","yanked":true}\n{"name":"tapid","vers":"1.2.2","yanked":false}\n` }, [], {}, /not on crates\.io yet/],
+    [{}, ["--version", "1.2.2"], {}, /only build v1\.2\.3/],
+    [{}, [], { TAPID_RELEASE_RECORD_URL: "https://mirror.example/latest.tsv" }, /no prebuilt binary/],
+    [{ rust: "current" }, [], { FIXTURE_INSTALL_POLICY_STATUS: "1" }, /release policy rejected/],
+  ];
+  for (const [options, args, additions, expected] of cases) {
+    const f = await macWithoutArchive(options);
+    try {
+      await rejects(() => f.pipe(args, additions), expected);
+      await rejects(() => access(join(f.install, "tapid")), { code: "ENOENT" });
+      equal((await readdir(f.temporary)).length, 0);
+    } finally { await f.cleanup(); }
+  }
+  const f = await macWithoutArchive();
+  try {
+    await writeFile(join(f.directory, "rustup-init"), `#!/bin/sh\ntouch '${f.directory}/executed-untrusted'\n`);
+    await rejects(() => f.pipe(), /rustup-init checksum mismatch/);
+    await rejects(() => f.read("executed-untrusted"), { code: "ENOENT" });
+    await writeFile(join(f.directory, "rustup-init.sha256"), "not a checksum\n");
+    await rejects(() => f.pipe(), /rustup-init checksum is malformed/);
   } finally { await f.cleanup(); }
 });
