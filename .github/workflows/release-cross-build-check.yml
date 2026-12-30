@@ -1,0 +1,35 @@
+name: Release cross-build check
+
+# Builds the Apple Silicon executable on Linux with the release commands and checks its Mach-O shape.
+# It publishes nothing and reads only the repository, so pull requests that change the release tooling
+# exercise the same steps the release uses.
+on:
+  pull_request:
+    paths:
+      - 'tools/release/**'
+      - '.github/workflows/release-cross-build-check.yml'
+      - '.github/workflows/release-publication.yml'
+      - 'Cargo.lock'
+      - 'crates/tapid-runner/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Apple Silicon cross-build (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+      - name: Cross-build and check
+        run: tools/release/cross-build.sh aarch64-apple-darwin "$RUNNER_TEMP/out"
