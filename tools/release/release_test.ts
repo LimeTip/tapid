@@ -838,13 +838,22 @@ test("cross-build tooling is pinned by hash and the workflows inspect the archiv
   const pin = await text("tools/release/zig-pin.env");
   assertMatch(pin, /^ZIG_WHEEL_SHA256=[0-9a-f]{64}$/m);
   assertMatch(pin, /^ZIG_WHEEL_URL=https:\/\/files\.pythonhosted\.org\/packages\/.+\.whl$/m);
+  const script = await text("tools/release/cross-build.sh");
+  assert(script.includes(". \"$root/tools/release/zig-pin.env\""));
+  assert(script.includes("sha256sum -c -"));
+  assert(!script.includes("pip install"));
+  assert(script.includes("cargo install cargo-zigbuild --locked --version 0.25.1"));
+  assert(script.includes('MACOSX_DEPLOYMENT_TARGET=11.0 RUSTFLAGS="-L $root/tools/release/macos-stubs"'));
+  assert(script.includes("cargo zigbuild --release --locked"));
+  assert(script.includes("macho_check.ts"));
+  // The release build and the pull request check run the same script.
   const publication = await text(".github/workflows/release-publication.yml");
-  assert(publication.includes(". tools/release/zig-pin.env"));
-  assert(publication.includes('sha256sum -c -'));
-  assert(!publication.includes("pip install"));
-  assert(publication.includes("cargo install cargo-zigbuild --locked --version 0.25.1"));
-  assert(publication.includes('MACOSX_DEPLOYMENT_TARGET=11.0 RUSTFLAGS="-L $PWD/tools/release/macos-stubs" cargo zigbuild --release --locked'));
-  assert(publication.includes("macho_check.ts"));
+  assert(publication.includes('tools/release/cross-build.sh "$TARGET" staging'));
+  assert(!publication.includes("cargo zigbuild"));
+  const check = await text(".github/workflows/release-cross-build-check.yml");
+  assert(check.includes("tools/release/cross-build.sh aarch64-apple-darwin"));
+  assert(check.includes("permissions:\n  contents: read"));
+  assert(!check.includes("secrets."));
   const verify = await text(".github/workflows/release-draft-verify.yml");
   assert(verify.includes('select(.builder == "native")'));
   assert(verify.includes('release.ts cross-built "$VERSION" "$OMITTED_TARGETS"'));

@@ -98,6 +98,57 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           targets: ${{ matrix.target }}
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+      - id: version
+        env:
+          TAG: ${{ inputs.release_tag }}
+          TAG_COMMIT: ${{ inputs.commit_sha }}
+          TAG_OBJECT: ${{ inputs.tag_object }}
+          OMITTED_TARGETS: ${{ inputs.omitted_targets }}
+        run: |
+          set -euo pipefail
+          verified_commit="$(bash tools/release/verify-source.sh "$TAG" "$TAG_COMMIT" "$TAG_OBJECT")"
+          source_dir="$RUNNER_TEMP/tapid-verified-source"
+          git worktree add --detach "$source_dir" "$verified_commit"
+          # Execute the trusted workflow's helper against the verified source.
+          version="$(cd "$source_dir" && node --experimental-strip-types "$GITHUB_WORKSPACE/tools/release/release.ts" check-tag "$TAG")"
+          # Targets come from the trusted workflow's helper: a release ships exactly the archives it declares.
+          build_matrix="$(node --experimental-strip-types "$GITHUB_WORKSPACE/tools/release/release.ts" build-matrix "$version" "$OMITTED_TARGETS")"
+          printf 'version=%s\ntag_commit=%s\nbuild_matrix=%s\n' "$version" "$verified_commit" "$build_matrix" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.release_id == ''
+    permissions:
+      contents: read
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out verified release commit
+        shell: bash
+        env:
+          TAG_COMMIT: ${{ needs.prepare.outputs.tag_commit }}
+          TAG: ${{ needs.prepare.outputs.release_tag }}
+          TAG_OBJECT: ${{ inputs.tag_object }}
+        run: |
+          set -euo pipefail
+          verified_commit="$(bash tools/release/verify-source.sh "$TAG" "$TAG_COMMIT" "$TAG_OBJECT")"
+          git checkout --detach "$verified_commit"
+          test "$(git rev-parse HEAD)" = "$verified_commit"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: ${{ matrix.target }}
       - name: Install pinned cross-compilation tools
         if: matrix.builder == 'zigbuild'
         shell: bash
@@ -125,18 +176,13 @@ jobs:
           BUILDER: ${{ matrix.builder }}
         run: |
           set -euo pipefail
+          mkdir staging release
           if [ "$BUILDER" = zigbuild ]; then
-            # Apple Silicon archive built on Linux: no macOS SDK, only the checked-in libsandbox link stub.
-            MACOSX_DEPLOYMENT_TARGET=11.0 RUSTFLAGS="-L $PWD/tools/release/macos-stubs" cargo zigbuild --release --locked --bin tapid --target "$TARGET"
+            # Apple Silicon archive built on Linux; the script also checks the Mach-O shape.
+            tools/release/cross-build.sh "$TARGET" staging
           else
             cargo build --release --locked --bin tapid --target "$TARGET"
-          fi
-          mkdir staging release
-          cp "target/$TARGET/release/$BINARY" "staging/$BINARY"
-          if [ "$BUILDER" = zigbuild ]; then
-            # This binary cannot run here; the shape check is early feedback and draft verification repeats it.
-            node --experimental-strip-types tools/release/macho_check.ts "staging/$BINARY"
-          else
+            cp "target/$TARGET/release/$BINARY" "staging/$BINARY"
             "staging/$BINARY" --version | grep -Fx "tapid $VERSION"
           fi
           tar -czf "release/tapid-$VERSION-$TARGET.tar.gz" -C staging "$BINARY"
