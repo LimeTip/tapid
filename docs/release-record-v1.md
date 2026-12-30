@@ -22,18 +22,17 @@ TARGET<TAB>ARCHIVE_NAME<TAB>SIZE_DECIMAL<TAB>SHA256_LOWERHEX<TAB>HTTPS_URL<LF>
 - `SHA256_LOWERHEX` is exactly 64 lowercase hexadecimal characters and binds the downloaded archive bytes.
 - `HTTPS_URL` is an absolute ASCII URL beginning with `https://`. The authority matches `[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?`, covering ordinary DNS names and IPv4 addresses with an optional decimal port. IPv6 literals are outside v1. Whitespace, control characters, credentials, `@`, backslashes, query strings, and fragments are forbidden. The publisher supplies a version-specific immutable download URL. Readers do not infer provider-specific URL paths.
 
-The current publisher requires exactly these six regular, nonempty archives and emits rows in this order:
+The current publisher requires exactly these five regular, nonempty archives and emits rows in this order:
 
 ```text
 aarch64-apple-darwin
 aarch64-pc-windows-msvc
 aarch64-unknown-linux-gnu
-x86_64-apple-darwin
 x86_64-pc-windows-msvc
 x86_64-unknown-linux-gnu
 ```
 
-`tools/release/release.ts metadata DIRECTORY VERSION BASE_URL` generates the record from archive bytes. `BASE_URL` is the immutable directory for that exact version. The release workflow generates `SHA256SUMS` and the record beside the same six archives, generates both installers with archive hashes pinned by `tools/release/bootstrap.ts`, uploads all eleven assets to one draft, and reads back the asset names. Draft review must compare the record's version, URLs, sizes, and hashes with downloaded assets before publication.
+`tools/release/release.ts metadata DIRECTORY VERSION BASE_URL` generates the record from archive bytes. `BASE_URL` is the immutable directory for that exact version. The release workflow generates `SHA256SUMS` and the record beside the same five archives, generates both installers with archive hashes pinned by `tools/release/bootstrap.ts`, uploads all ten assets to one draft, and reads back the asset names. Draft review must compare the record's version, URLs, sizes, and hashes with downloaded assets before publication.
 
 ## Public addresses
 
@@ -48,7 +47,7 @@ If `tapid.dev` is unreachable, the installers and `tapid upgrade` fall back to t
 
 The sidecar is a JSON `tapid-trust-envelope-v1` with subject `tapid-release-v1`, artifact digest `sha256-*` over the exact record bytes, and exactly two claims, `{ "schema": "tapid-release-v1-immutable-signature", "created_at": "..." }`. The client and installer verifier require a valid creation timestamp that is not in the future, the record digest, and an Ed25519 signature from the embedded production keyring before parsing rows or downloading the selected installation archive. Immutable release signatures do not expire. The former time-limited schema and any `expires_at` claim are rejected rather than reinterpreted as permanent authorization.
 
-Both single-file installers use the native Tapid verifier, with no Python or other language runtime required. Release CI generates the published installers from source templates and embeds all six archive checksums, the fixed bootstrap version, and the immutable download base URL. Before execution, the installer checks the bootstrap archive against its embedded checksum and validates the archive's single regular executable. It runs that authenticated binary's hidden `__verify-release-record` command against the production keyring, then selects and verifies the installation archive. The requested release may differ from the bootstrap release. No downloaded executable runs before checksum authentication. Source templates deliberately fail closed if their bootstrap pins have not been generated.
+Both single-file installers use the native Tapid verifier, with no Python or other language runtime required. Release CI generates the published installers from source templates and embeds all five archive checksums, the fixed bootstrap version, and the immutable download base URL. Before execution, the installer checks the bootstrap archive against its embedded checksum and validates the archive's single regular executable. It runs that authenticated binary's hidden `__verify-release-record` command against the production keyring, then selects and verifies the installation archive. The requested release may differ from the bootstrap release. No downloaded executable runs before checksum authentication. Source templates deliberately fail closed if their bootstrap pins have not been generated.
 
 The signature authenticates the immutable record; it does not establish that a `latest.tsv` redirect points to the newest release. The client's persisted release floor and installed-version checks retain their existing rollback protection. Fresh installations have no prior floor. The legacy signed-manifest protocol selected by `--endpoint` retains its time-limited validity rules. [ADR 0006](adr/0006-immutable-release-signatures.md) records this decision.
 

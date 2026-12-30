@@ -12,6 +12,11 @@ on:
         description: Recovery tag; empty prepares the intent at this main commit
         required: false
         type: string
+      omit_apple_silicon:
+        description: Ship without the Apple Silicon archive because hosted macOS runners are unavailable; the release then ships nine assets. A recovery run of a release that omitted it must set this again.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -30,6 +35,7 @@ jobs:
       tag_commit: ${{ steps.source.outputs.commit }}
       release_tag: ${{ steps.source.outputs.tag }}
       version: ${{ steps.source.outputs.version }}
+      omitted_targets: ${{ steps.omit.outputs.omitted_targets }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -44,6 +50,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node --experimental-strip-types tools/release/policy.ts check
+      - id: omit
+        name: Declare omitted release targets
+        env:
+          OMIT_APPLE_SILICON: ${{ inputs.omit_apple_silicon }}
+        run: |
+          set -euo pipefail
+          omitted=""
+          if [ "$OMIT_APPLE_SILICON" = true ]; then omitted="aarch64-apple-darwin"; fi
+          # Fails unless every declared target is one a release may omit.
+          node --experimental-strip-types tools/release/release.ts targets 9.9.9 "$omitted" >/dev/null
+          printf 'omitted_targets=%s\n' "$omitted" >> "$GITHUB_OUTPUT"
       - name: Resolve reviewed main source and release intent
         id: source
         env:
@@ -147,6 +164,7 @@ jobs:
       commit_sha: ${{ needs.preflight.outputs.tag_commit }}
       release_id: ${{ needs.select.outputs.release_id }}
       tag_object: ${{ needs.select.outputs.tag_object }}
+      omitted_targets: ${{ needs.preflight.outputs.omitted_targets }}
     secrets: inherit
 
   verify:
@@ -158,6 +176,7 @@ jobs:
       release_tag: ${{ needs.preflight.outputs.release_tag }}
       release_id: ${{ needs.candidate.outputs.release_id }}
       commit_sha: ${{ needs.preflight.outputs.tag_commit }}
+      omitted_targets: ${{ needs.preflight.outputs.omitted_targets }}
       allow_public: true
 
   promote:
@@ -165,6 +184,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -174,6 +194,10 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 22
+      - name: Require an authorized releaser for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --experimental-strip-types tools/release/evidence.ts check-actor
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ needs.candidate.outputs.artifact_id }}
@@ -202,6 +226,7 @@ jobs:
     environment: crates-io-release
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -212,6 +237,10 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 22
+      - name: Require an authorized releaser for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --experimental-strip-types tools/release/evidence.ts check-actor
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:

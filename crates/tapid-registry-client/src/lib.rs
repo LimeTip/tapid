@@ -19,7 +19,7 @@ pub use models::{
     FetchMode, PackageMetadata, RawPackageMetadata, RawRegistrySnapshot, RegistryArtifact,
     RegistryKind, RegistryPackageId, RegistrySnapshot,
 };
-pub use npm::{NpmPackageEvidence, NpmRegistry};
+pub use npm::{NPM_ATTESTATION_MAX_BYTES, NpmPackageEvidence, NpmRegistry};
 pub use tls::{CA_BUNDLE_VARIABLES, extra_root_certificates, with_extra_roots};
 pub use transport::{HttpResponse, HttpTransport, HttpsTransport};
 

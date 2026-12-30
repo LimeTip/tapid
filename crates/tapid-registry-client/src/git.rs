@@ -1,7 +1,5 @@
 //! Credential-free HTTPS Git transport. No checkout or package code executes.
-use crate::transport::{
-    STANDARD_ARTIFACT_MAX_RESPONSE_BYTES, STANDARD_METADATA_MAX_RESPONSE_BYTES,
-};
+use crate::transport::{GIT_METADATA_MAX_RESPONSE_BYTES, STANDARD_ARTIFACT_MAX_RESPONSE_BYTES};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -73,7 +71,7 @@ impl GitDependency {
             .args(["init", "--bare", "--template="])
             .arg(format!("--object-format={}", pack.format))
             .arg(&bare);
-        run(&mut command, STANDARD_METADATA_MAX_RESPONSE_BYTES)?;
+        run(&mut command, GIT_METADATA_MAX_RESPONSE_BYTES)?;
         let pack_path = scratch.join("artifact.pack");
         fs::write(&pack_path, &pack.bytes).map_err(|_| "cannot stage bounded Git pack")?;
         drop(pack.bytes);
@@ -93,7 +91,7 @@ impl GitDependency {
             .stdin(Stdio::from(
                 fs::File::open(&pack_path).map_err(|_| "cannot read bounded Git pack")?,
             ));
-        run(&mut command, STANDARD_METADATA_MAX_RESPONSE_BYTES)?;
+        run(&mut command, GIT_METADATA_MAX_RESPONSE_BYTES)?;
         fs::remove_file(&pack_path).map_err(|_| "cannot remove staged Git pack")?;
         let mut command = git_command(&program, scratch, &empty_config);
         command
@@ -101,7 +99,7 @@ impl GitDependency {
             .arg(&bare)
             .args(["rev-parse", "--verify"])
             .arg(format!("{}^{{commit}}", pack.object));
-        let commit = String::from_utf8(run(&mut command, STANDARD_METADATA_MAX_RESPONSE_BYTES)?)
+        let commit = String::from_utf8(run(&mut command, GIT_METADATA_MAX_RESPONSE_BYTES)?)
             .map_err(|_| "Git returned an invalid commit")?
             .trim()
             .to_owned();
@@ -124,7 +122,7 @@ impl GitDependency {
             .arg(&bare)
             .args(["ls-tree", "-r"])
             .arg(&commit);
-        if run(&mut command, STANDARD_METADATA_MAX_RESPONSE_BYTES)?
+        if run(&mut command, GIT_METADATA_MAX_RESPONSE_BYTES)?
             .split(|byte| *byte == b'\n')
             .any(|line| line.starts_with(b"160000 "))
         {
