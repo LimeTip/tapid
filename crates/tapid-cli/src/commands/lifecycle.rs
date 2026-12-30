@@ -407,11 +407,22 @@ fn report(
                 return crate::output::json::installed(&report, operation);
             }
             crate::output::report_warnings(&report.outcome.warnings);
-            println!("{action} ({} package(s))", report.package_count);
+            for line in installed_lines(&report, action) {
+                println!("{line}");
+            }
             ExitCode::SUCCESS
         }
         Err(error) => crate::output::json::failure_or_human(&error, operation, json),
     }
+}
+
+fn installed_lines(
+    report: &crate::application::install::InstallReport,
+    action: &str,
+) -> Vec<String> {
+    let mut lines = vec![format!("{action} ({} package(s))", report.package_count)];
+    lines.extend(crate::output::install::Reporter::policy_lines(report));
+    lines
 }
 
 #[cfg(test)]
@@ -472,6 +483,41 @@ mod tests {
         );
         assert!(project.join("tapid.lock").is_file());
         fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn a_changed_dependency_names_the_version_that_was_held_back() {
+        use tapid_policy::release_age::{Candidate, ReleaseAgePolicy, Tally};
+        let policy = ReleaseAgePolicy::built_in();
+        let candidate = Candidate {
+            package: "left-pad",
+            version: "1.3.1",
+            published_at: Some(1_000),
+            lowest_fixed_versions: &[],
+            times_unavailable: false,
+        };
+        let mut tally = Tally::default();
+        tally.record(&candidate, &policy.evaluate(&candidate, 1_060));
+        let report = crate::application::install::InstallReport {
+            release_age: Some(policy.report(&tally)),
+            provenance: None,
+            candidate_exclusions: Default::default(),
+            package_count: 1,
+            replayed: false,
+            package_changes: None,
+            outcome: crate::application::outcome::OperationOutcome::unchanged(
+                std::path::Path::new("."),
+            ),
+        };
+        let lines = installed_lines(&report, "Updated dependencies");
+        assert_eq!(lines[0], "Updated dependencies (1 package(s))");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("held back 1 version(s)")
+                    && line.contains("left-pad@1.3.1")),
+            "{lines:?}"
+        );
     }
 
     #[test]

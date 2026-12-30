@@ -294,7 +294,8 @@ replay never change. A new version that fixes an advisory skips the cooldown onl
 `--credential-mode`) and the version is the lowest fix; otherwise it waits. `tapid install` accepts `--release-age`,
 `--min-release-age` and `--release-age-bypass NAME@VERSION=REASON`. Without a
 terminal, or when `CI` is set, these flags may only tighten the committed policy;
-weakening needs a reviewed change to `tapid.toml`. With `--json`, `data.policy.rules`
+weakening needs a reviewed change to `tapid.toml`. `add`, `update` and `remove` take no
+policy flags but name held-back versions in their output like `install`. With `--json`, `data.policy.rules`
 lists the rule, its mode and cooldown, how many candidates it held back, warnings, and each
 bypass with its source and reason. Only npm-protocol registry metadata is evaluated for
 publication time; `--registry-fixture` and copied sources are operator-supplied and
