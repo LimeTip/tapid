@@ -493,7 +493,7 @@ function assertWindowsHandoff(ci: string) {
   assert.doesNotMatch(download + verify, /\n        if:/);
   const fixture = verifier.slice(verifier.indexOf('      - name: Install and reject archive fixtures'));
   // Fixture snapshot includes the TypeScript signer; installer/security assertions and cleanup are retained.
-  assert.equal(createHash('sha256').update(fixture).digest('hex'), '3fa2d311751b9ef3a8d66ed82e627051e7e10d5bb7620e00bb22b4771debaaca');
+  assert.equal(createHash('sha256').update(fixture).digest('hex'), '8959ca12e3bdab0a2c698f94bb45418de970fce8d769e2bbd93bb9a7dd44b4ea');
 }
 
 test('Windows-only consumer handoff retains real verifier and same-attempt fail-closed ownership', async () => {

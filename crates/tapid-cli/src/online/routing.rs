@@ -1,6 +1,8 @@
 //! Route selection and origin-scoped metadata/artifact transport caches.
 use crate::application::outcome::{ErrorKind, OperationalError};
 
+use std::sync::Arc;
+
 use super::{
     BTreeMap, HttpsTransport, JSR, PackageName, PackageSource, RegistryOrigin, Requirement,
 };
@@ -47,12 +49,25 @@ fn package_registry_route(
     Ok(route)
 }
 
+/// Transports are shared so background metadata workers use the same
+/// origin-scoped credentials as the consumer, never a wider set.
+pub(super) type TransportCache = BTreeMap<(String, String), Arc<HttpsTransport>>;
+
 pub(super) fn transport_for_route<'a>(
-    cache: &'a mut BTreeMap<(String, String), HttpsTransport>,
+    cache: &'a mut TransportCache,
     route: crate::registry::RegistryRoute,
     allowed_origins: &[String],
     artifact: bool,
 ) -> Result<&'a HttpsTransport, OperationalError> {
+    shared_transport_for_route(cache, route, allowed_origins, artifact).map(|shared| &**shared)
+}
+
+fn shared_transport_for_route<'a>(
+    cache: &'a mut TransportCache,
+    route: crate::registry::RegistryRoute,
+    allowed_origins: &[String],
+    artifact: bool,
+) -> Result<&'a Arc<HttpsTransport>, OperationalError> {
     let origin = route.origin.to_string();
     let key = (origin.clone(), route.policy);
     if !cache.contains_key(&key) {
@@ -69,15 +84,26 @@ pub(super) fn transport_for_route<'a>(
             OperationalError::from_source(ErrorKind::RegistryTransport, error)
                 .context("cannot create registry transport")
         })?;
-        cache.insert(key.clone(), transport);
+        cache.insert(key.clone(), Arc::new(transport));
     }
     Ok(cache
         .get(&key)
         .expect("transport cache entry was just found or inserted"))
 }
 
+pub(super) fn metadata_transport_handle_for_package(
+    cache: &mut TransportCache,
+    registry_config: &crate::registry::RegistryConfig,
+    registry: &RegistryOrigin,
+    name: &PackageName,
+    allowed_origins: &[String],
+) -> Result<Arc<HttpsTransport>, OperationalError> {
+    let route = package_registry_route(registry_config, registry, name)?;
+    shared_transport_for_route(cache, route, allowed_origins, false).map(Arc::clone)
+}
+
 pub(crate) fn metadata_transport_for_package<'a>(
-    cache: &'a mut BTreeMap<(String, String), HttpsTransport>,
+    cache: &'a mut TransportCache,
     registry_config: &crate::registry::RegistryConfig,
     registry: &RegistryOrigin,
     name: &PackageName,
@@ -88,7 +114,7 @@ pub(crate) fn metadata_transport_for_package<'a>(
 }
 
 pub(super) fn artifact_transport_for_package<'a>(
-    cache: &'a mut BTreeMap<(String, String), HttpsTransport>,
+    cache: &'a mut TransportCache,
     registry_config: &crate::registry::RegistryConfig,
     registry: &RegistryOrigin,
     name: &PackageName,

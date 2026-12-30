@@ -1,0 +1,12 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-macos ]
+install-name:    '/usr/lib/libsandbox.1.dylib'
+current-version: 1
+compatibility-version: 1
+exports:
+  - targets:         [ arm64-macos ]
+    symbols:         [ _sandbox_apply, _sandbox_compile_string, _sandbox_create_params,
+                       _sandbox_free_error, _sandbox_free_params, _sandbox_free_profile,
+                       _sandbox_set_param ]
+...
