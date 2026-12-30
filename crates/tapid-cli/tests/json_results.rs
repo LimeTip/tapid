@@ -1032,7 +1032,6 @@ fn json_unsupported_results_preserve_canonical_command_names() {
     for (args, operation) in [
         (vec!["--json", "run", "test"], "run"),
         (vec!["--json", "license"], "license"),
-        (vec!["--json", "upgrade"], "upgrade"),
         (vec!["--json"], "none"),
     ] {
         let (output, result) = invoke(&project, &args);
