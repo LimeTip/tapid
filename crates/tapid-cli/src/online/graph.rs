@@ -120,6 +120,8 @@ pub(super) fn resolve_package_graph(
                     published_at: None,
                     release_age_hold: ReleaseAgeHold::None,
                     publication_times_unavailable: false,
+                    has_attestation: false,
+                    provenance_hold: false,
                 },
             );
         }
