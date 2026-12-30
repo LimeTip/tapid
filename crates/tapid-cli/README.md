@@ -283,7 +283,9 @@ expires = "2027-01-15T00:00:00Z"
 Online resolution treats a held-back version as absent, so a compatible older
 version is chosen or resolution fails with candidate exclusion `release_age_cooldown`.
 A version with no registry publication time is allowed and listed as unchecked, unless
-`unknown-publication-time = "deny"`. Versions already in `tapid.lock`, offline and frozen
+`unknown-publication-time = "deny"`. If a registry has times but they cannot be fetched
+(the package's full document exceeds the 96 MiB response bound), new versions are held back
+under `enforce` and named in the output, and an exception allows one. Versions already in `tapid.lock`, offline and frozen
 replay never change. A new version that fixes an advisory skips the cooldown only when
 `tapid install` is given the security provider inputs of `tapid audit`
 (`--provider-config`, `--inventory-consent`, `--provider-trust`, `--replay-state`,

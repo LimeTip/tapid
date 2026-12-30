@@ -118,7 +118,8 @@ pub(super) fn resolve_package_graph(
                     platform: PackagePlatform::unrestricted(),
                     fixture: true,
                     published_at: None,
-                    release_age_hold: false,
+                    release_age_hold: ReleaseAgeHold::None,
+                    publication_times_unavailable: false,
                 },
             );
         }

@@ -432,7 +432,9 @@ struct PackageRecord {
     /// Registry-reported publication time (Unix seconds); unverified.
     published_at: Option<i64>,
     /// Set when the release-age rule holds this candidate back from resolution.
-    release_age_hold: bool,
+    release_age_hold: ReleaseAgeHold,
+    /// Publication times exist but were not fetched; see `ReleaseAgeHold::TimesUnavailable`.
+    publication_times_unavailable: bool,
 }
 
 fn digest(data: &[u8]) -> ArtifactDigest {
@@ -851,6 +853,16 @@ fn fixture(path: &Path) -> Result<Fixture, String> {
 /// Evaluates the release-age rule for freshly fetched registry candidates and marks
 /// held-back ones so resolution treats them as absent. Locked selections never pass
 /// through here, so an existing lock keeps its versions.
+/// Why the release-age rule kept a candidate out of resolution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ReleaseAgeHold {
+    None,
+    /// Published inside the cooldown.
+    Cooldown,
+    /// Publication times could not be fetched, so age cannot be shown.
+    TimesUnavailable,
+}
+
 fn apply_release_age(
     records: &mut [PackageRecord],
     config: &crate::registry::RegistryConfig,
@@ -867,7 +879,7 @@ fn apply_release_age(
             record.version.clone(),
         )) {
             // The existing lock already chose it; an update must not drop to an older version.
-            record.release_age_hold = false;
+            record.release_age_hold = ReleaseAgeHold::None;
             config.record_locked_release_age();
             continue;
         }
@@ -880,10 +892,18 @@ fn apply_release_age(
             version: &version,
             published_at: record.published_at,
             lowest_fixed_versions: &fixes,
+            times_unavailable: record.publication_times_unavailable,
         };
         let verdict = policy.evaluate(&candidate, now);
-        record.release_age_hold =
-            matches!(verdict, tapid_policy::release_age::Verdict::Rejected { .. });
+        record.release_age_hold = match &verdict {
+            tapid_policy::release_age::Verdict::Rejected { code }
+                if *code == tapid_policy::release_age::REASON_TIMES_UNAVAILABLE =>
+            {
+                ReleaseAgeHold::TimesUnavailable
+            }
+            tapid_policy::release_age::Verdict::Rejected { .. } => ReleaseAgeHold::Cooldown,
+            _ => ReleaseAgeHold::None,
+        };
         config.record_release_age(&candidate, &verdict);
     }
 }
@@ -961,7 +981,8 @@ fn remote_records(
             platform: a.platform,
             fixture: false,
             published_at: a.published_at,
-            release_age_hold: false,
+            publication_times_unavailable: a.publication_times_unavailable,
+            release_age_hold: ReleaseAgeHold::None,
         })
         .collect();
     apply_release_age(

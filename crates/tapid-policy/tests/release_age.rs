@@ -22,6 +22,7 @@ fn candidate(published_at: Option<i64>) -> Candidate<'static> {
         version: "1.3.0",
         published_at,
         lowest_fixed_versions: &[],
+        times_unavailable: false,
     }
 }
 
@@ -249,6 +250,7 @@ fn tally_reports_rules_run_held_back_warned_and_bypasses() {
             version,
             published_at: at,
             lowest_fixed_versions: if fix { &["3.0.1"] } else { &[] },
+            times_unavailable: false,
         };
         tally.record(&candidate, &policy.evaluate(&candidate, NOW));
     };
@@ -283,6 +285,7 @@ fn enforce_counts_held_back_candidates_without_listing_every_one() {
             version: &version,
             published_at: Some(NOW),
             lowest_fixed_versions: &[],
+            times_unavailable: false,
         };
         tally.record(&candidate, &policy.evaluate(&candidate, NOW));
     }
@@ -395,6 +398,7 @@ fn unchecked_and_locked_candidates_are_counted_in_the_report() {
             version,
             published_at: None,
             lowest_fixed_versions: &[],
+            times_unavailable: false,
         };
         tally.record(&c, &policy.evaluate(&c, NOW));
     }
@@ -492,5 +496,45 @@ fn fix_index_feeds_the_fast_path_for_the_exact_fix_only() {
     assert!(matches!(
         policy.evaluate(&fix, NOW),
         Verdict::Rejected { .. }
+    ));
+}
+
+#[test]
+fn times_that_exist_but_could_not_be_fetched_are_held_back_not_allowed_as_unknown() {
+    // The default lets a registry that sends no times through as unchecked. Times that
+    // exist but were not fetched can be provoked by a publisher, so they are not.
+    let policy = ReleaseAgePolicy::built_in();
+    let mut candidate = candidate(None);
+    candidate.times_unavailable = true;
+    assert_eq!(
+        policy.evaluate(&candidate, NOW),
+        Verdict::Rejected {
+            code: "POLICY_RELEASE_AGE_TIMES_UNAVAILABLE"
+        }
+    );
+    let mut tally = tapid_policy::release_age::Tally::default();
+    tally.record(&candidate, &policy.evaluate(&candidate, NOW));
+    let report = serde_json::to_value(policy.report(&tally)).unwrap();
+    assert_eq!(report["times_unavailable_count"], 1);
+    assert_eq!(report["held_back"], 1);
+    assert_eq!(report["unchecked_count"], 0);
+    assert_eq!(
+        report["rejected"][0]["code"],
+        "POLICY_RELEASE_AGE_TIMES_UNAVAILABLE"
+    );
+
+    // Warn mode keeps it and says so; an unexpired exception still allows it.
+    let warn = ReleaseAgePolicy::built_in()
+        .layered(
+            &Overlay {
+                mode: Some(RuleMode::Warn),
+                ..Overlay::default()
+            },
+            Invocation::Interactive,
+        )
+        .unwrap();
+    assert!(matches!(
+        warn.evaluate(&candidate, NOW),
+        Verdict::Warned { .. }
     ));
 }
