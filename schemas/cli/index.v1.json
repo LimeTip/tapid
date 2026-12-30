@@ -19,7 +19,8 @@
     {"id": "outdated", "operations": ["outdated"], "data": "outdated.data.v1.schema.json"},
     {"id": "tool", "operations": ["tool"], "data": "tool.data.v1.schema.json"},
     {"id": "explain", "operations": ["explain"], "data": "explain.data.v1.schema.json"},
-    {"id": "audit", "operations": ["audit"], "data": "audit.data.v1.schema.json"}
+    {"id": "audit", "operations": ["audit"], "data": "audit.data.v1.schema.json"},
+    {"id": "check", "operations": ["check"], "data": "check.data.v1.schema.json"}
   ],
   "unschematized": [
     {"operations": ["lock"], "reason": "lock inspect and lock compare return paginated graph observations; their data schema is not published yet"},
