@@ -14,7 +14,8 @@ import { arch, platform } from "node:process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { checksumLines, releaseRecord, releaseVersion } from "./release.ts";
+import { deepEqual } from "node:assert/strict";
+import { CROSS_BUILT_SINCE, TARGET_RUNNERS, buildMatrix, checksumLines, isCrossBuilt, omittedFromNames, parseOmittedTargets, releaseTargets, releaseRecord, releaseVersion } from "./release.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const text = (path: string) => readFile(join(root, path), "utf8");
@@ -29,11 +30,11 @@ test("release tag must be stable semver and match tapid", () => {
   assertThrows(() => releaseVersion("v18446744073709551616.2.3", "18446744073709551616.2.3"));
 });
 
-test("release metadata binds all six archives to actual bytes and provider-neutral URLs", async () => {
+test("release metadata binds all five archives to actual bytes and provider-neutral URLs", async () => {
   const directory = await mkdtemp(join(tmpdir(), "tapid-release-record-"));
   const targets = [
     "aarch64-apple-darwin", "aarch64-pc-windows-msvc", "aarch64-unknown-linux-gnu",
-    "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
   ];
   try {
     const version = "2.3.4";
@@ -49,7 +50,7 @@ test("release metadata binds all six archives to actual bytes and provider-neutr
       const rows = record.split("\n");
       assertEquals(rows.shift(), "tapid-release-v1\t2.3.4");
       assertEquals(rows.pop(), "", "record ends with a newline");
-      assertEquals(rows.length, 6);
+      assertEquals(rows.length, 5);
       for (const [index, row] of rows.entries()) {
         const [target, name, size, digest, url, extra] = row.split("\t");
         assertEquals(extra, undefined);
@@ -91,7 +92,7 @@ test("metadata CLI writes the record beside checksums without replacing existing
   try {
     for (const target of [
       "aarch64-apple-darwin", "aarch64-pc-windows-msvc", "aarch64-unknown-linux-gnu",
-      "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
+      "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
     ]) await writeFile(join(directory, `tapid-1.2.3-${target}.tar.gz`), target);
     const checksums = await checksumLines(directory, "1.2.3");
     await writeFile(join(directory, "SHA256SUMS"), checksums);
@@ -104,14 +105,13 @@ test("metadata CLI writes the record beside checksums without replacing existing
   }
 });
 
-test("checksum output requires exactly six release archives", async () => {
+test("checksum output requires exactly five release archives", async () => {
   const directory = await mkdtemp(join(tmpdir(), "tapid-release-"));
   try {
     const targets = [
       "aarch64-apple-darwin",
       "aarch64-pc-windows-msvc",
       "aarch64-unknown-linux-gnu",
-      "x86_64-apple-darwin",
       "x86_64-pc-windows-msvc",
       "x86_64-unknown-linux-gnu",
     ];
@@ -119,7 +119,7 @@ test("checksum output requires exactly six release archives", async () => {
       await writeFile(join(directory, `tapid-1.2.3-${target}.tar.gz`), target);
     }
     const output = await checksumLines(directory, "1.2.3");
-    assertEquals(output.trimEnd().split("\n").length, 6);
+    assertEquals(output.trimEnd().split("\n").length, 5);
     assertMatch(output, /^[0-9a-f]{64}  tapid-1\.2\.3-aarch64-apple-darwin\.tar\.gz/m);
     await writeFile(join(directory, "unexpected.tar.gz"), "unexpected");
     await assertRejects(() => checksumLines(directory, "1.2.3"));
@@ -138,10 +138,13 @@ test("checksum generation streams archives sequentially", async () => {
 test("binary release builds the exact source and gates one complete candidate", async () => {
   const workflow = await text(".github/workflows/release-publication.yml");
   const coordinator = await text(".github/workflows/crates-publication.yml");
-  for (const target of [
-    "aarch64-apple-darwin", "aarch64-pc-windows-msvc", "aarch64-unknown-linux-gnu",
-    "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
-  ]) assert(workflow.includes(`target: ${target}`));
+  // The build matrix comes from the release helper, so a release builds exactly the archives it declares.
+  assert(workflow.includes('include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}'));
+  assert(workflow.includes('tools/release/release.ts" build-matrix "$version"'));
+  deepEqual(buildMatrix('0.0.16').map((row) => row.target), [
+    'aarch64-apple-darwin', 'aarch64-pc-windows-msvc', 'aarch64-unknown-linux-gnu',
+    'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu',
+  ]);
   assert(workflow.includes("workflow_call:"));
   assert(!workflow.includes("\n  push:"));
   assert(!workflow.includes("softprops/action-gh-release"));
@@ -177,12 +180,11 @@ test("binary release builds the exact source and gates one complete candidate", 
   assert(coordinator.includes("needs: [preflight, candidate, verify]"));
 });
 
-test("release runbook documents the workflow's eleven-asset contract", async () => {
+test("release runbook documents the workflow's ten-asset contract", async () => {
   const workflow = await text(".github/workflows/release-publication.yml");
   const runbook = await text("docs/release-distribution.md");
   const assets = [
     "tapid-<version>-aarch64-apple-darwin.tar.gz",
-    "tapid-<version>-x86_64-apple-darwin.tar.gz",
     "tapid-<version>-aarch64-unknown-linux-gnu.tar.gz",
     "tapid-<version>-x86_64-unknown-linux-gnu.tar.gz",
     "tapid-<version>-aarch64-pc-windows-msvc.tar.gz",
@@ -194,11 +196,11 @@ test("release runbook documents the workflow's eleven-asset contract", async () 
     "install.ps1",
   ];
   for (const asset of assets) assert(runbook.includes(`\`${asset}\``), `runbook omits ${asset}`);
-  assert(runbook.includes("upload and read back the exact eleven-asset set"));
-  assert(runbook.includes("This is eleven assets for the new release flow."));
-  assert(runbook.includes("Require exactly eleven assets and no unexpected names for a new release."));
-  assert(runbook.includes("the exact eleven assets remain present for the new release"));
-  assert(runbook.includes("Use eleven assets for the new flow or seven for a historical tagged workflow."));
+  assert(runbook.includes("upload and read back the exact ten-asset set"));
+  assert(runbook.includes("This is ten assets for the new release flow."));
+  assert(runbook.includes("Require exactly ten assets (eleven for releases through 0.0.15) and no unexpected names for a new release."));
+  assert(runbook.includes("the exact ten assets remain present for the new release"));
+  assert(runbook.includes("Use ten assets for the new flow, eleven for record-bearing releases through 0.0.15, or seven for a historical tagged workflow."));
   assert(!runbook.includes("exact seven-asset set"));
   assert(!runbook.includes("Require exactly seven assets and no unexpected names"));
   assert(workflow.includes("tools/release/candidate.ts create-draft release"));
@@ -218,8 +220,8 @@ test("release workflow uses Node.js 24 actions and the Visual Studio 2026 ARM ru
     "actions/upload-artifact@v4",
     "actions/download-artifact@v4",
   ]) assert(!workflow.includes(legacyAction));
-  assert(workflow.includes("runner: windows-11-vs2026-arm"));
-  assert(!workflow.includes("runner: windows-11-arm"));
+  assertEquals(TARGET_RUNNERS["aarch64-pc-windows-msvc"].runner, "windows-11-vs2026-arm");
+  assert(!(await text("tools/release/release.ts")).includes("windows-11-arm"));
 });
 
 test("repository workflows avoid the deprecated Node.js 20 action majors", async () => {
@@ -623,7 +625,7 @@ test("Unix installer preserves a valid install when an unsafe archive is rejecte
   const fakeBin = join(fixture, "bin");
   const version = "1.2.3";
   const target = platform === "darwin"
-    ? (arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin")
+    ? "aarch64-apple-darwin"
     : (arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu");
   const archive = `tapid-${version}-${target}.tar.gz`;
   try {
@@ -739,4 +741,133 @@ test("Windows public smoke installs the network guard before the native containm
   assert(step.includes("$binary = Join-Path $env:RUNNER_TEMP 'tapid/tapid.exe'"));
   assert(step.includes("& $binary sandbox install\n"));
   assert(step.includes("& $binary sandbox status\n"));
+});
+
+test("release targets keep Intel macOS only for releases through 0.0.15", () => {
+  const intel = "x86_64-apple-darwin";
+  for (const version of ["0.0.11", "0.0.14", "0.0.15"]) {
+    assertEquals(releaseTargets(version).length, 6);
+    assert(releaseTargets(version).includes(intel));
+  }
+  for (const version of ["0.0.16", "0.1.0", "1.0.0"]) {
+    assertEquals(releaseTargets(version).length, 5);
+    assert(!releaseTargets(version).includes(intel));
+  }
+});
+
+test("a release may ship without the Apple Silicon archive and nothing else", () => {
+  const mac = "aarch64-apple-darwin";
+  const without = releaseTargets("9.9.9", [mac]);
+  assertEquals(without.length, 4);
+  assert(!without.includes(mac));
+  assert(releaseTargets("9.9.9").includes(mac));
+  for (const target of ["x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc", "x86_64-apple-darwin"]) {
+    assertThrows(() => releaseTargets("9.9.9", [target]), /cannot be omitted/);
+  }
+  assertThrows(() => parseOmittedTargets(`${mac},${mac}`), /duplicate/);
+  assertEquals(parseOmittedTargets("").length, 0);
+});
+
+test("omission is read only from an authenticated archive list, and only for the optional target", () => {
+  const names = (targets: string[]) => targets.map((target) => `tapid-9.9.9-${target}.tar.gz`);
+  assertEquals(omittedFromNames("9.9.9", names(releaseTargets("9.9.9"))).length, 0);
+  assertEquals(omittedFromNames("9.9.9", names(releaseTargets("9.9.9", ["aarch64-apple-darwin"]))).join(), "aarch64-apple-darwin");
+  // A missing required archive is not an omission, so exact-set checks still reject it.
+  const missingLinux = names(releaseTargets("9.9.9")).filter((name) => !name.includes("x86_64-unknown-linux-gnu"));
+  assertEquals(omittedFromNames("9.9.9", missingLinux).length, 0);
+});
+
+test("record and checksums for an omitted release cover exactly the shipped archives", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "tapid-release-omitted-"));
+  try {
+    const omitted = ["aarch64-apple-darwin"];
+    for (const target of releaseTargets("2.3.4", omitted)) await writeFile(join(directory, `tapid-2.3.4-${target}.tar.gz`), target);
+    const record = await releaseRecord(directory, "2.3.4", "https://example.test/v2.3.4", omitted);
+    assert(!record.includes("apple-darwin"));
+    assertEquals(record.trimEnd().split("\n").length, 5);
+    assert(!(await checksumLines(directory, "2.3.4", omitted)).includes("apple-darwin"));
+    await assertRejects(releaseRecord(directory, "2.3.4", "https://example.test/v2.3.4"), /expected exactly these archives/);
+    await rm(join(directory, "tapid-2.3.4-x86_64-unknown-linux-gnu.tar.gz"));
+    await assertRejects(checksumLines(directory, "2.3.4", omitted), /expected exactly these archives/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("build matrix has a runner for every shipped target", () => {
+  for (const version of ["0.0.15", "0.0.16"]) {
+    const matrix = buildMatrix(version);
+    assertEquals(matrix.map((row) => row.target).join(), releaseTargets(version).join());
+    for (const row of matrix) assertEquals(row.runner, TARGET_RUNNERS[row.target].runner);
+  }
+  assert(buildMatrix("0.0.15").some((row) => row.runner === "macos-15-intel"));
+  assert(buildMatrix("0.0.16").every((row) => row.binary === (row.target.includes("windows") ? "tapid.exe" : "tapid")));
+});
+
+test("the Apple Silicon omission is declared once at dispatch and reaches every stage that derives the asset set", async () => {
+  const coordinator = await text(".github/workflows/crates-publication.yml");
+  assert(coordinator.includes("omit_apple_silicon:"));
+  assertEquals(coordinator.split("omitted_targets: ${{ needs.preflight.outputs.omitted_targets }}").length - 1, 2);
+  const publication = await text(".github/workflows/release-publication.yml");
+  for (const call of ["release.ts checksums release", "release.ts metadata release", "bootstrap.ts release", "candidate.ts unsigned release", 'build-matrix "$version" "$OMITTED_TARGETS"']) assert(publication.includes(call));
+  assert(publication.split('"$OMITTED_TARGETS"').length - 1 >= 6);
+  const verify = await text(".github/workflows/release-draft-verify.yml");
+  assert(verify.includes('targets "$VERSION" "$OMITTED_TARGETS"'));
+  assert(verify.includes('build-matrix "$VERSION" "$OMITTED_TARGETS"'));
+});
+
+test("the Apple Silicon archive is cross-built on Linux from the cutover version, and the Mac runner builds earlier releases", () => {
+  assertEquals(CROSS_BUILT_SINCE, "0.0.17");
+  for (const version of ["0.0.15", "0.0.16"]) {
+    assert(!isCrossBuilt(version, "aarch64-apple-darwin"));
+    assertEquals(buildMatrix(version).find((row) => row.target === "aarch64-apple-darwin")?.runner, "macos-15");
+  }
+  for (const version of ["0.0.17", "0.1.0", "1.0.0"]) {
+    assert(isCrossBuilt(version, "aarch64-apple-darwin"));
+    assert(!isCrossBuilt(version, "aarch64-unknown-linux-gnu"));
+    const rows = buildMatrix(version);
+    assertEquals(rows.find((row) => row.target === "aarch64-apple-darwin")?.runner, "ubuntu-latest");
+    assertEquals(rows.find((row) => row.target === "aarch64-apple-darwin")?.builder, "zigbuild");
+    assert(rows.filter((row) => row.target !== "aarch64-apple-darwin").every((row) => row.builder === "native"));
+    assertEquals(buildMatrix(version, ["aarch64-apple-darwin"]).some((row) => row.target === "aarch64-apple-darwin"), false);
+  }
+  assert(!isCrossBuilt("not-a-version", "aarch64-apple-darwin"));
+});
+
+test("cross-build tooling is pinned by hash and the workflows inspect the archive instead of executing it", async () => {
+  const pin = await text("tools/release/zig-pin.env");
+  assertMatch(pin, /^ZIG_WHEEL_SHA256=[0-9a-f]{64}$/m);
+  assertMatch(pin, /^ZIG_WHEEL_URL=https:\/\/files\.pythonhosted\.org\/packages\/.+\.whl$/m);
+  const script = await text("tools/release/cross-build.sh");
+  assert(script.includes(". \"$root/tools/release/zig-pin.env\""));
+  assert(script.includes("sha256sum -c -"));
+  assert(!script.includes("pip install"));
+  assert(script.includes("cargo install cargo-zigbuild --locked --version 0.25.1"));
+  assert(script.includes('MACOSX_DEPLOYMENT_TARGET=11.0 RUSTFLAGS="-L $root/tools/release/macos-stubs"'));
+  assert(script.includes("cargo zigbuild --release --locked"));
+  assert(script.includes("macho_check.ts"));
+  // The release build and the pull request check run the same script.
+  const publication = await text(".github/workflows/release-publication.yml");
+  assert(publication.includes('tools/release/cross-build.sh "$TARGET" staging'));
+  assert(!publication.includes("cargo zigbuild"));
+  const check = await text(".github/workflows/release-cross-build-check.yml");
+  assert(check.includes("tools/release/cross-build.sh aarch64-apple-darwin"));
+  assert(check.includes("permissions:\n  contents: read"));
+  assert(!check.includes("secrets."));
+  const verify = await text(".github/workflows/release-draft-verify.yml");
+  assert(verify.includes('select(.builder == "native")'));
+  assert(verify.includes('release.ts cross-built "$VERSION" "$OMITTED_TARGETS"'));
+  assert(verify.includes("macho_check.ts"));
+  const smoke = await text(".github/workflows/release-public-smoke.yml");
+  assert(smoke.includes(`cross_built_since=${CROSS_BUILT_SINCE}`));
+});
+
+test("the advisory Apple Silicon run is manual and cannot gate or publish anything", async () => {
+  const advisory = await text(".github/workflows/release-macos-advisory.yml");
+  const triggers = advisory.slice(advisory.indexOf("\non:"), advisory.indexOf("\npermissions:"));
+  assert(triggers.includes("workflow_dispatch:"));
+  for (const trigger of ["release:", "schedule:", "workflow_call:", "workflow_run:", "pull_request", "push:"]) assert(!triggers.includes(trigger), trigger);
+  assert(advisory.includes("permissions:\n  contents: read"));
+  assert(!advisory.includes("secrets."));
+  for (const workflow of ["release-publication", "release-draft-verify", "crates-publication"]) assert(!(await text(`.github/workflows/${workflow}.yml`)).includes("release-macos-advisory"));
 });

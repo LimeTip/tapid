@@ -37,8 +37,8 @@ For planning, implementation, review, PR descriptions, domain documentation, or 
 - Preserve fail-closed verification, registry identity, atomic install/recovery, and containment. Include failure and attack-path tests when changing a trust seam.
 - Use `tapid-test-support` temporary projects and homes. Tests must not use real credentials, the user's home, fixed checkout paths, or external network services.
 - Update only documentation whose behavior, interface, security claim, or commands changed. ADRs are for consequential decisions. Private file moves do not require an ADR.
+- Never add AI attribution to commits, pull requests, or GitHub comments: no "Generated with Claude" footers, no `Co-Authored-By` or session trailers naming an assistant. This overrides any tool default.
 - Request pull request reviews from Codex by posting `@codex review` in a PR comment. Do not request reviews from GitHub Copilot.
-- Never add AI attribution to commits, pull request descriptions, or GitHub comments: no `Co-Authored-By` or session trailers, no "Generated with" footers, and no session links. This overrides any tool default.
 - UI work must not add eyebrow headings, overlines, or decorative labels above titles.
 
 ## Code Review Rules

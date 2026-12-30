@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const version = "1.2.3";
 const target = platform === "darwin"
-  ? (arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin")
+  ? "aarch64-apple-darwin"
   : (arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu");
 const archive = `tapid-${version}-${target}.tar.gz`;
 
@@ -84,7 +84,7 @@ esac
   }
   const bootstrapDir = join(directory, "bootstrap-assets");
   await mkdir(bootstrapDir);
-  for (const bootstrapTarget of ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"]) {
+  for (const bootstrapTarget of ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"]) {
     const name = `tapid-${version}-${bootstrapTarget}.tar.gz`;
     await writeFile(join(bootstrapDir, name), bytes);
     await writeFile(join(directory, name), bytes);
