@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/install.data.v1.schema.json",
+  "title": "`data` of install, ci, add, remove, update and prune successes",
+  "description": "Operations that change a project. `graph_changes` is present only for update. Failures use `data: null`.",
+  "type": "object",
+  "required": ["package_count", "replayed"],
+  "properties": {
+    "package_count": {"type": "integer", "minimum": 0},
+    "replayed": {"type": "boolean"},
+    "graph_changes": {"type": "array", "items": {"type": "object", "required": ["package", "reason"], "properties": {"package": {"type": "string"}, "reason": {"type": "string"}}}},
+    "candidate_exclusions": {"type": "object"}
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/preview.data.v1.schema.json",
+  "title": "`data` of install, add, remove and update with --dry-run",
+  "description": "An observation of the resolved graph, not an executable plan.",
+  "type": "object",
+  "required": ["preview_kind", "artifacts_prepared", "declarations", "effects", "limitations", "packages", "root_changes", "starting_state"],
+  "properties": {
+    "preview_kind": {"const": "resolved_graph"},
+    "artifacts_prepared": {"const": false},
+    "declarations": {"type": "array", "items": {"type": "object", "required": ["section", "name"], "properties": {"section": {"type": "string"}, "name": {"type": "string"}, "before": {"type": ["string", "null"]}, "after": {"type": ["string", "null"]}}}},
+    "effects": {
+      "type": "object",
+      "required": ["artifact_requests", "cache_reads", "cache_writes", "metadata_lookups", "network_allowed", "project_writes", "recovery", "scripts"],
+      "properties": {
+        "artifact_requests": {"type": "integer", "minimum": 0},
+        "cache_reads": {"type": "boolean"},
+        "cache_writes": {"type": "boolean"},
+        "metadata_lookups": {"type": "integer", "minimum": 0},
+        "metadata_source": {"type": "string"},
+        "network_allowed": {"type": "boolean"},
+        "project_writes": {"const": false},
+        "recovery": {"const": false},
+        "scripts": {"const": false}
+      }
+    },
+    "limitations": {"type": "array", "items": {"type": "string"}},
+    "packages": {"type": "array", "items": {"type": "object"}},
+    "root_changes": {"type": "array", "items": {"type": "object"}},
+    "starting_state": {"type": "object"}
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/explain.data.v1.schema.json",
+  "title": "`data` of `tapid --json explain`",
+  "description": "Reported claims are not verified evidence; `freshness` is always unknown. A byte mismatch is a failure envelope with this data populated.",
+  "type": "object",
+  "required": ["package", "version", "registry", "source", "freshness", "artifact", "registry_integrity", "byte_integrity", "registry_signatures", "provenance", "publisher_identity", "vulnerabilities", "malware_analysis", "human_review", "limitations"],
+  "properties": {
+    "package": {"type": "string"},
+    "version": {"type": "string"},
+    "registry": {"type": "string"},
+    "source": {"type": "string"},
+    "metadata_fetched_at": {"type": ["string", "null"]},
+    "metadata_read_at": {"type": ["string", "null"]},
+    "source_timestamp": {"type": ["string", "null"]},
+    "source_timestamp_status": {"enum": ["reported", "missing"]},
+    "published_at": {"type": ["string", "null"]},
+    "freshness": {"const": "unknown"},
+    "artifact": {"type": ["string", "null"]},
+    "registry_integrity": {"type": "object", "required": ["status"], "properties": {"status": {"enum": ["reported", "missing"]}, "value": {"type": ["string", "null"]}}},
+    "byte_integrity": {"type": "object", "required": ["status", "actual", "scope", "checked_at"], "properties": {"status": {"type": "string"}, "actual": {"type": ["string", "null"]}, "scope": {"type": ["string", "null"]}, "checked_at": {"type": ["string", "null"]}}},
+    "registry_signatures": {"type": "object", "required": ["status", "count"], "properties": {"status": {"enum": ["unverified", "missing"]}, "count": {"type": ["integer", "null"]}}},
+    "provenance": {"type": "object", "required": ["status", "reference", "fetched"], "properties": {"status": {"enum": ["unverified", "missing"]}, "reference": {"type": ["string", "null"]}, "fetched": {"type": "boolean"}}},
+    "publisher_identity": {"type": "object", "required": ["status"], "properties": {"status": {"const": "not_verified"}}},
+    "vulnerabilities": {"type": "object", "required": ["status", "reason"]},
+    "malware_analysis": {"type": "object", "required": ["status"]},
+    "human_review": {"type": "object", "required": ["status"]},
+    "limitations": {"type": "array", "items": {"type": "string"}}
+  }
+}

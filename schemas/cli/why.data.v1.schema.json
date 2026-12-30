@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/why.data.v1.schema.json",
+  "title": "`data` of `tapid --json why`",
+  "description": "A confirmed empty match has `not_found: true` and exit 1. A bounded empty search is `truncated: true`, `not_found: false`, outcome partial and exit 0.",
+  "type": "object",
+  "required": ["package", "paths", "truncated", "not_found", "graph_warnings"],
+  "properties": {
+    "package": {"type": "string"},
+    "paths": {"type": "array", "items": {"type": "object", "required": ["steps"], "properties": {"steps": {"type": "array", "items": {"type": "object"}}}}},
+    "truncated": {"type": "boolean"},
+    "not_found": {"type": "boolean"},
+    "graph_warnings": {"type": "array"}
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/audit.data.v1.schema.json",
+  "title": "`data` of `tapid --json audit`",
+  "description": "A result without a verified source is `not_checked`, exits 3 and is never a clean assessment. `complete: false` means coverage is incomplete, whatever `assessment` says. OSV findings are labelled `authenticated: false`. Statuses 0, 1, 2 and 3 are audit's own contract and are unchanged by TAPID_EXIT_CODES.",
+  "type": "object",
+  "required": ["assessment", "provider", "coverage", "findings", "checked_at", "freshness", "live_requests"],
+  "properties": {
+    "assessment": {"enum": ["not_checked", "no_known_findings", "below_threshold", "findings", "incomplete"]},
+    "provider": {"enum": ["unavailable", "verified_evidence", "osv_snapshot", "osv_online"]},
+    "authenticated": {"const": false},
+    "threshold": {"enum": ["any", "low", "moderate", "high", "critical"]},
+    "live_requests": {"type": ["integer", "null"], "minimum": 0},
+    "checked_at": {"type": ["string", "null"]},
+    "freshness": {"type": "string"},
+    "coverage": {"type": "object", "required": ["complete", "advisory", "reported_malware", "artifact"], "properties": {"complete": {"type": "boolean"}, "advisory": {"type": "string"}, "reported_malware": {"type": "string"}, "artifact": {"type": "string"}}},
+    "findings": {"type": "array", "items": {"type": "object"}},
+    "evidence": {"type": "array", "items": {"type": "object"}},
+    "failures": {},
+    "not_checked": {},
+    "lock_format": {},
+    "recorded_subjects": {"type": "integer", "minimum": 0},
+    "reachable_subjects": {"type": "integer", "minimum": 0},
+    "graph_coverage": {"type": "object"}
+  }
+}

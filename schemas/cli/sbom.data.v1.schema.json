@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/sbom.data.v1.schema.json",
+  "title": "`data` of `tapid --json sbom`",
+  "description": "`document` is a CycloneDX or SPDX document; validate it against that format's own schema. `component_count` excludes the project itself.",
+  "type": "object",
+  "required": ["format", "spec_version", "component_count", "document", "limitations"],
+  "properties": {
+    "format": {"enum": ["cyclonedx", "spdx"]},
+    "spec_version": {"type": "string", "minLength": 1},
+    "component_count": {"type": "integer", "minimum": 0},
+    "document": {"type": "object"},
+    "limitations": {"type": "array", "items": {"type": "string"}}
+  }
+}
