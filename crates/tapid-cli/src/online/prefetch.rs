@@ -8,6 +8,7 @@
 //! not use. A worker error is kept until the consumer asks for that package; a
 //! prediction that resolution never needs costs bandwidth and nothing else.
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 
@@ -45,6 +46,8 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     done: Condvar,
+    /// Set when the prefetcher is dropped: queued requests are then discarded.
+    shutdown: AtomicBool,
 }
 
 type FetchFn = dyn Fn(&Job) -> Fetched + Send + Sync;
@@ -73,6 +76,7 @@ impl Prefetcher {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             done: Condvar::new(),
+            shutdown: AtomicBool::new(false),
         });
         let (jobs, queue) = mpsc::channel::<Job>();
         let queue = Arc::new(Mutex::new(queue));
@@ -88,6 +92,9 @@ impl Prefetcher {
                             Err(_) => return,
                         };
                         let Ok(job) = job else { return };
+                        if shared.shutdown.load(Ordering::Acquire) {
+                            return;
+                        }
                         // A panic drops the slot, so the consumer fetches it directly
                         // instead of waiting for a result that will never arrive.
                         let fetched =
@@ -115,7 +122,8 @@ impl Prefetcher {
         }
     }
 
-    /// Queues a request unless it is already queued, finished, or the bound is reached.
+    /// Queues a request unless it is already queued or finished, or the bound is
+    /// reached by requests that are all still running.
     pub(super) fn request(
         &self,
         registry: &PackageSource,
@@ -131,8 +139,24 @@ impl Prefetcher {
         let Ok(mut state) = self.shared.state.lock() else {
             return;
         };
-        if state.slots.contains_key(&key) || state.slots.len() >= MAX_OUTSTANDING {
+        if state.slots.contains_key(&key) {
             return;
+        }
+        if state.slots.len() >= MAX_OUTSTANDING {
+            // Finished results that resolution has not asked for are speculation
+            // that may never be used; drop one rather than stop prefetching.
+            // Running requests are never evicted.
+            let evictable = state
+                .slots
+                .iter()
+                .find(|(_, slot)| matches!(slot, Slot::Done(_)))
+                .map(|(key, _)| key.clone());
+            match evictable {
+                Some(evicted) => {
+                    state.slots.remove(&evicted);
+                }
+                None => return,
+            }
         }
         state.slots.insert(key.clone(), Slot::Pending);
         let job = Job {
@@ -168,7 +192,8 @@ impl Prefetcher {
 
 impl Drop for Prefetcher {
     fn drop(&mut self) {
-        // Closing the queue stops idle workers; running requests finish first.
+        // Requests that have not started are discarded; running ones finish first.
+        self.shared.shutdown.store(true, Ordering::Release);
         self.jobs.take();
         for worker in self.workers.drain(..) {
             let _ = worker.join();
@@ -180,7 +205,7 @@ impl Drop for Prefetcher {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn source(name: &str) -> (PackageSource, PackageName) {
         (
@@ -229,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn requests_beyond_the_outstanding_bound_are_left_to_the_ordinary_fetch() {
+    fn running_requests_are_never_evicted_and_finished_speculation_is_reclaimed() {
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let gate = Arc::clone(&release);
         let prefetcher = Prefetcher::with_fetch(move |_| {
@@ -245,15 +270,47 @@ mod tests {
             let (registry, name) = source(&format!("pkg-{n}"));
             prefetcher.request(&registry, &name, Arc::clone(&transport), false, None);
         }
+        // Nothing has finished yet, so the extra requests found no room.
+        let (registry, name) = source(&format!("pkg-{}", MAX_OUTSTANDING + 7));
+        assert!(prefetcher.take(&registry, &name).is_none());
         {
             let (open, changed) = &*release;
             *open.lock().unwrap() = true;
             changed.notify_all();
         }
-        let (registry, name) = source(&format!("pkg-{}", MAX_OUTSTANDING + 7));
-        assert!(prefetcher.take(&registry, &name).is_none());
         let (registry, name) = source("pkg-0");
         assert!(prefetcher.take(&registry, &name).unwrap().is_ok());
+        // Every earlier request is finished and unconsumed, so a new one evicts one.
+        for n in 100..100 + MAX_OUTSTANDING {
+            let (registry, name) = source(&format!("later-{n}"));
+            prefetcher.request(&registry, &name, Arc::clone(&transport), false, None);
+        }
+        let (registry, name) = source(&format!("later-{}", 100 + MAX_OUTSTANDING - 1));
+        assert!(prefetcher.take(&registry, &name).unwrap().is_ok());
+    }
+
+    #[test]
+    fn dropping_the_prefetcher_discards_requests_that_have_not_started() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&started);
+        let prefetcher = Prefetcher::with_fetch(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            Ok(Vec::new())
+        });
+        let transport = transport();
+        for n in 0..MAX_OUTSTANDING {
+            let (registry, name) = source(&format!("pkg-{n}"));
+            prefetcher.request(&registry, &name, Arc::clone(&transport), false, None);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        let begun = Instant::now();
+        drop(prefetcher);
+        assert!(
+            begun.elapsed() < Duration::from_millis(350),
+            "drop waited for queued requests"
+        );
+        assert!(started.load(Ordering::SeqCst) <= WORKERS + WORKERS);
     }
 
     #[test]

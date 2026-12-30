@@ -256,7 +256,21 @@ pub(super) fn resolve_package_graph(
     // still consumes them one package at a time, in its own order.
     let prefetcher = fixture.is_none().then(prefetch::Prefetcher::new);
     if let Some(prefetcher) = &prefetcher {
-        for root in roots.iter().filter(|root| !root.requirement.is_alias()) {
+        // Roots the lock already satisfies need no document, and a named update
+        // fetches the packages it refreshes itself.
+        let named_update = update.is_some_and(|request| request.named);
+        let needs_metadata = |root: &tapid_resolver::Dependency| {
+            !named_update
+                && !root.requirement.is_alias()
+                && !seed.iter().any(|record| {
+                    record.registry == root.registry
+                        && record.name == root.name
+                        && root
+                            .requirement
+                            .matches_tagged_version(&record.version, &record.dist_tags)
+                })
+        };
+        for root in roots.iter().filter(|root| needs_metadata(root)) {
             request_prefetch(
                 prefetcher,
                 &mut metadata_transports,
@@ -301,9 +315,18 @@ pub(super) fn resolve_package_graph(
                 name,
                 &configured_origins,
             )?;
+            // A result that fell back because the document was too large depended
+            // on the cutoff in force when it was queued; fetch it again now.
             let prefetched = prefetcher
                 .as_ref()
-                .and_then(|prefetcher| prefetcher.take(&key.0, &key.1));
+                .and_then(|prefetcher| prefetcher.take(&key.0, &key.1))
+                .filter(|fetched| {
+                    fetched.as_ref().map_or(true, |artifacts| {
+                        !artifacts
+                            .iter()
+                            .any(|artifact| artifact.publication_times_unavailable)
+                    })
+                });
             let records = remote_records(
                 transport,
                 registry_config,
