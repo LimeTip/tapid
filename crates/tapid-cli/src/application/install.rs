@@ -431,7 +431,13 @@ fn load_layered_config(
     project_dir: &Path,
     overrides: &super::dependency_scripts::ExecutionOverrides,
 ) -> Result<crate::registry::RegistryConfig, String> {
-    layer_flags(load_reporting_config(project_dir, overrides)?, overrides)
+    let config = load_reporting_config(project_dir, overrides)?;
+    // Whether a flag weakens the rule depends on the organization's, which only
+    // resolution reads; [`load_resolution_config`] judges the flags then.
+    if super::organization::token().is_some() {
+        return Ok(config);
+    }
+    layer_flags(config, overrides)
 }
 
 fn load_reporting_config(
@@ -735,9 +741,13 @@ fn perform_install(
         session.outcome.lifecycle.as_mut().unwrap().reason = Some("imported_lock");
     }
     if imported.is_some() || !offline && !frozen && !replay_existing {
-        let registry_config =
+        // An imported lock already pins every version, so hydrating it resolves nothing.
+        let registry_config = if imported.is_some() {
+            load_layered_config(&project_dir, &overrides)
+        } else {
             load_resolution_config(&project_dir, &overrides, &mut session.outcome.warnings)
-                .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
+        }
+        .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
         let online::PreparedInstall {
             candidate_exclusions,
             mut lock,

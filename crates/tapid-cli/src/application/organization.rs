@@ -49,14 +49,17 @@ enum Fetch {
     Unavailable,
 }
 
+pub(crate) fn token() -> Option<std::ffi::OsString> {
+    std::env::var_os(TOKEN_VARIABLE).filter(|token| !token.is_empty())
+}
+
 /// Puts the organization's rules over the committed ones when a token is set.
 pub(crate) fn apply(
     config: RegistryConfig,
     cache: Cache,
     warnings: &mut Vec<Warning>,
 ) -> Result<RegistryConfig, String> {
-    let token = std::env::var_os(TOKEN_VARIABLE).filter(|token| !token.is_empty());
-    let Some(token) = token else {
+    let Some(token) = token() else {
         if config.organization_required() {
             return Err(format!(
                 "tapid.toml requires your organization's rules, but {TOKEN_VARIABLE} is not set"
