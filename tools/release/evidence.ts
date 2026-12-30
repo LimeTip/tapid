@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { candidateFingerprint, validateUnsignedCandidate, validateCandidate, validateReleaseIntent, type UnsignedCandidate } from './candidate.ts';
 import { isPublished, type Package } from './publish.ts';
 import { githubAdapter } from './candidate_github.ts';
-import { TARGETS, TARGET_RUNNERS, omittedFromNames, releaseTargets } from './release.ts';
+import { TARGETS, TARGET_RUNNERS, isCrossBuilt, omittedFromNames, releaseTargets } from './release.ts';
 
 export type RunContext = { repository: string; run_id: number; attempt: number; workflow_sha: string };
 export type Authorization = RunContext & {
@@ -103,9 +103,12 @@ const stages = ['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke'
 /** Native jobs a release must pass: one per shipped target, plus the public smoke installers. */
 export function platformJobs(tag?: string, assetNames: readonly string[] = []): string[] {
   const targets: readonly string[] = tag ? releaseTargets(tag.slice(1), omittedFromNames(tag.slice(1), assetNames)) : TARGETS;
-  const hasMacos = targets.includes('aarch64-apple-darwin');
+  // A cross-built archive cannot be executed by the gating workflows: it is inspected statically inside the
+  // resolve-and-verify job, and running it on a Mac is advisory (release-macos-advisory.yml), never required.
+  const executed = targets.filter(target => !tag || !isCrossBuilt(tag.slice(1), target));
+  const hasMacos = executed.includes('aarch64-apple-darwin');
   return [
-    ...[...new Set(targets.map(target => TARGET_RUNNERS[target].runner))].map(runner => `verify / Install and execute (${runner})`),
+    ...[...new Set(executed.map(target => TARGET_RUNNERS[target].runner))].map(runner => `verify / Install and execute (${runner})`),
     'smoke / Unix installer (ubuntu-latest)', ...(hasMacos ? ['smoke / Unix installer (macos-latest)'] : []), 'smoke / Windows installer',
   ];
 }

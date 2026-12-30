@@ -116,9 +116,19 @@ test('aggregation fails for absent, unsuccessful or mismatched platform evidence
   const noMacReports = [{ ...report('Linux'), identity: noMac }, { ...report('Windows'), identity: noMac }];
   const jobs = { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' };
   strictEqual(aggregateSmoke({ ...inventory, identity: noMac, assets: inventory.assets.filter((asset: any) => !asset.name.includes('aarch64-apple-darwin')) }, noMacReports, jobs, '123/1').status, 'passed');
-  strictEqual(aggregateSmoke({ ...inventory, identity: noMac }, noMacReports, jobs, '123/1').status, 'failed');
+  // v1.2.3 is cross-built on Linux, so no Mac runner gates it: its archive is present and macOS coverage is still not required.
+  strictEqual(aggregateSmoke({ ...inventory, identity: noMac }, noMacReports, jobs, '123/1').status, 'passed');
   strictEqual(aggregateSmoke({ ...inventory, identity: { ...identity, platforms: [] } }, [],
     { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'skipped' }, '123/1').status, 'failed');
+});
+
+test('a release built on a Mac runner still requires macOS coverage when its archive is present', async () => {
+  const { aggregateSmoke } = await import('./public_smoke.ts');
+  const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux', 'Windows'] }, transport(release('v0.0.16')).fetch);
+  const report = (platform: string) => ({ schema: 'tapid-public-smoke-platform-v1', identity, platform,
+    checks: { install_published: 'success', selected_consumer: 'success', install_public: 'success', install_latest: 'success', latest_consumer: 'success', upgrade: 'success', previous_repeat: 'success' } });
+  const inventory = { schema: 'tapid-public-smoke-inventory-v1', status: 'passed', identity, assets: expectedAssets('v0.0.16').map(name => ({ tag: 'v0.0.16', name, size: 100, sha256: 'c'.repeat(64), url: `https://github.com/LimeTip/tapid/releases/download/v0.0.16/${name}` })) };
+  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('Windows')], { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' }, '123/1').status, 'failed');
 });
 
 test('public inventory binds generated records, checksums, discovery and installers to archive bytes', async () => {
