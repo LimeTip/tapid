@@ -135,13 +135,13 @@ The automatic lane uses these boundaries:
 1. A normal release PR reviews versions, dependency requirements, lockfiles, notes, and release intent.
 2. Merging starts candidate preparation on protected `main`; it does not immediately publish.
 3. The candidate summary binds the selected source commit, archive and installer bytes, notes, and exact crate plan. Required checks and package compatibility run before approval. The required `Release intent freshness` PR status and strict up-to-date protection prevent merging an intent analyzed from stale `main`.
-4. A `stable-release` reviewer authorizes the entire candidate, including later GitHub and crates.io publication. The reviewer may be the maintainer who started the run ([ADR 0012](adr/0012-maintainer-self-approved-releases.md)).
+4. A listed releaser (`docs/releases/authorized-releasers.json`, [ADR 0018](adr/0018-releaser-allowlist-authorization.md)) who starts the run authorizes the entire candidate, including later GitHub and crates.io publication. An optional `stable-release` reviewer adds an approval wait.
 5. The workflow signs, creates or safely resumes the draft, and verifies its exact assets before automatic promotion.
 6. Public installer and upgrade smoke must pass before automatic crates.io publication.
 7. The main-only `crates-io-release` environment retains its OIDC identity. Once the reviewed setup is active, it has no second reviewer requirement.
 8. Independent public and registry read-back determine completion.
 
-This deliberately replaces the former separate publication approvals. Do not remove an environment reviewer until the reviewed automatic gate is live and its configuration is verified. See [ADR 0007](adr/0007-one-candidate-one-release-approval.md).
+This deliberately replaces the former separate publication approvals. The releaser allowlist replaced the `stable-release` approval in ADR 0018; remove that reviewer only after the allowlist change is on `main`. See [ADR 0007](adr/0007-one-candidate-one-release-approval.md).
 
 ## Historical manual procedure and recovery checks
 
@@ -285,16 +285,16 @@ On a Mac with no archive, `install.sh` and `tapid upgrade` stop with a message t
 Before publication:
 
 1. Require `draft=true`, `prerelease=false`, the exact tag, and the expected release ID.
-2. Require exactly ten assets (eleven for releases through 0.0.15) and no unexpected names for a new release.
+2. Require exactly ten assets (eleven for releases through 0.0.15) and no unexpected names for a new release. A release that declared the Apple Silicon omission has nine.
 3. Record every asset ID, name, and provider-reported size.
 4. Download every asset from GitHub by numeric asset ID into a fresh directory.
 5. Compare each downloaded size with the provider-reported size.
-6. Verify all five archives against the downloaded `SHA256SUMS`. Regenerate both installers with `tools/release/bootstrap.ts` from these downloaded archives and the exact release download base URL, then compare their bytes with the draft's installer assets.
+6. Verify every archive the release lists (five, or four when Apple Silicon was omitted) against the downloaded `SHA256SUMS`. Regenerate both installers with `tools/release/bootstrap.ts` from these downloaded archives and the exact release download base URL, then compare their bytes with the draft's installer assets.
 7. Require each archive to contain exactly one regular file named `tapid` or `tapid.exe`, as appropriate.
 8. Execute the locally compatible downloaded binary and require `tapid <version>`.
 9. Correlate the other binaries with successful native build jobs that executed the version check.
 10. Review `docs/releases/<version>.md` and require the draft body to match it exactly.
-11. Parse the release record and compare all five rows with the downloaded archive names, byte counts, SHA-256 values, and immutable public download URLs. Require its version to match the tag.
+11. Parse the release record and compare every row (five, or four when Apple Silicon was omitted) with the downloaded archive names, byte counts, SHA-256 values, and immutable public download URLs. Require its version to match the tag.
 
 On macOS, checksum verification can use:
 
@@ -467,7 +467,7 @@ Review the exact missing package/version sequence. Every package in that plan mu
 The GitHub environment must:
 
 - allow the workflow run from `main`;
-- require approval from a configured reviewer, who may be the dispatching maintainer.
+- require the run to be started by a listed releaser (and an approval, only if an optional reviewer is configured).
 
 Dispatch the trusted workflow from `main` only after separate explicit approval:
 
