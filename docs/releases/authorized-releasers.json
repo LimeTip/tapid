@@ -1,0 +1,6 @@
+{
+  "schema": "tapid-authorized-releasers-v1",
+  "releasers": [
+    { "login": "arvid-berndtsson", "id": 103070833 }
+  ]
+}

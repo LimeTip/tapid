@@ -61,7 +61,7 @@ Help results contain `data.text`, the selected command's help text with no ANSI 
 
 Successful `update` results include `data.graph_changes`, an array of changed package instances with `package` and `reason`. Reasons identify requiring dependency or peer edges, or explain removal of an unreachable instance. The envelope includes `UPDATE_GRAPH_CHANGE` when this array is nonempty. Strings use the usual display limits and truncation pointers. Named updates retain unrelated valid pins; these entries explain changes required by selected updates.
 
-`explain` successful `data` contains `package`, `version`, `registry`, `source`, `metadata_fetched_at`, `metadata_read_at`, `source_timestamp`, `source_timestamp_status`, `published_at`, `freshness`, `artifact`, `registry_integrity`, `byte_integrity`, `registry_signatures`, `provenance`, `publisher_identity`, `vulnerabilities`, `malware_analysis`, `human_review`, and `limitations`; shortened display values are listed in the envelope's `truncated_fields`. The nested fields are `registry_integrity.status/value`, `byte_integrity.status/actual/scope/checked_at`, `registry_signatures.status/count`, `provenance.status/reference/fetched`, `publisher_identity.status`, `vulnerabilities.status/reason`, `malware_analysis.status`, and `human_review.status`. Reported claims are not treated as verified evidence, and freshness is `unknown`. The serializer does not emit `data.not_found`: an operational error, including unavailable or invalid requested metadata, uses the standard `failure` envelope with `data: null`, a typed `errors` entry, and exit status 1. With `--artifact-file`, a byte mismatch is a failure result with populated evidence data and `INTEGRITY_MISMATCH`; a match remains `success`. `--registry-metadata` records a local snapshot source rather than contacting the registry.
+`explain` successful `data` contains `package`, `version`, `registry`, `source`, `metadata_fetched_at`, `metadata_read_at`, `source_timestamp`, `source_timestamp_status`, `published_at`, `freshness`, `artifact`, `registry_integrity`, `byte_integrity`, `registry_signatures`, `provenance`, `publisher_identity`, `vulnerabilities`, `malware_analysis`, `human_review`, and `limitations`; shortened display values are listed in the envelope's `truncated_fields`. The nested fields are `registry_integrity.status/value`, `byte_integrity.status/actual/scope/checked_at`, `registry_signatures.status/count`, `provenance.status/reference/document_source/fetched` (`document_source` is `registry` or `local_file`, and `fetched` is true only for a registry request; with `--provenance` or `--attestations-file`, `status` is `verified`, `failed`, or `missing` when the registry reports no attestation (outcome `success`, exit 0); verified adds `trust_root`, `digest_bound_to`, `source_repository`, `source_commit`, `source_ref`, `workflow_path`, `build_type`, `signer_identity`, `oidc_issuer`, `transparency_log.index/integrated_time`, and `publisher_identity.status` becomes `oidc_identity_verified`; failed adds a stable `PROVENANCE_*` `code` and `message`, makes `outcome` `failure`, and exits 1), `publisher_identity.status`, `vulnerabilities.status/reason`, `malware_analysis.status`, and `human_review.status`. Reported claims are not treated as verified evidence unless provenance verification is requested, and freshness is `unknown`. The serializer does not emit `data.not_found`: an operational error, including unavailable or invalid requested metadata, uses the standard `failure` envelope with `data: null`, a typed `errors` entry, and exit status 1. With `--artifact-file`, a byte mismatch is a failure result with populated evidence data and `INTEGRITY_MISMATCH`; a match remains `success`. `--registry-metadata` records a local snapshot source rather than contacting the registry.
 
 `why` data contains `package`, deterministic `paths`, `truncated`, `not_found`, and `graph_warnings`. Each path contains `steps` with package identity, incoming dependency name and kind, and source kind (`registry`, `workspace`, or `copied`). A confirmed missing match is an unchanged successful operation envelope with `data.not_found: true`, but the command exits 1 to preserve its CLI no-match contract. If traversal reaches a safety bound before finding a path, the envelope outcome is `partial`, `data.truncated` is true, `data.not_found` is false, and the command exits 0. Operational errors use the standard `failure` envelope and typed `errors` entry.
 
@@ -738,6 +738,14 @@ has `outcome: "failure"`, `data: null`, incomplete coverage, and a hook with
 `reason: "authenticated_output_missing_or_mismatched"`. Earlier observations stay
 in the report, while `changes.state` describes preservation or rollback.
 
+The initial package-security gate emits
+`POLICY_SECURITY_EVIDENCE_UNAVAILABLE` as an operational error when any configured
+security rule is required. `changes.state` is `unchanged` and dependency hooks
+have not executed. Advisory-only requirements use the same code in `warnings`
+and do not block installation; no security coverage is established. There is no
+evidence-backed allow result or per-package security coverage report yet. The
+[policy configuration](../crates/tapid-policy/README.md) documents this initial
+implementation's limits.
 ## Structured dependency edits
 
 `tapid --json edit-dependencies --file edits.json` accepts one regular UTF-8 JSON
@@ -836,3 +844,56 @@ or reconstruct historical ownership or ordering. Optional operation IDs and dura
 completion records are deferred; no historical operation query is provided. The
 [controlled workflow evaluation](testing.md#bounded-wait-and-lost-response-evaluation)
 does not measure production response-loss frequency.
+
+## Provenance policy report
+
+`data.policy.rules` gains an entry for the rule `provenance` while it is active, which is the default:
+
+```json
+{"rule":"provenance","mode":"enforce","source":"default","window":2592000,"evaluated":122,
+ "kept_locked":0,"aged_count":0,"aged":[],"consequence":"A held-back version is left out of resolution, so the install uses another compatible version, possibly an older one, or stops. An older version may lack recent fixes, including security fixes.",
+ "held_back":1,"rejected":[{"package":"left-pad","version":"1.3.1","code":"PROVENANCE_DOWNGRADE",
+ "attested_before":"1.3.0"}],"warned":[],"unchecked_count":0,"unchecked":[],"bypasses":[],"omitted":0}
+```
+
+`window` is the seconds a version without provenance stays held back, or `"always"`.
+`aged` lists versions that lost provenance but are older than the window, so were allowed.
+`consequence` is present when something was held back. `attested_before` is the latest earlier version in the same release line that reported
+provenance. For a new highest version it can instead be the latest earlier version of any
+release line, so it does not by itself show same-line history. `unchecked` lists candidates whose registry entry has no publication time, so their order is
+unknown, when their line has provenance history or they could be a new highest version; they are allowed. A
+held-back candidate usually appears under `candidate_exclusions` with reason
+`provenance_downgrade`. A candidate that the release-age rule also holds back is listed with
+`release_age_cooldown`, and the exclusion lists are bounded, so not every held-back candidate
+appears there. `source`, `bypasses`, `omitted` and the listing bound follow the
+release-age report below.
+
+## Release-age policy report
+
+While the rule is active, which is the default, install, add and update results carry
+`data.policy.rules`, a list with one entry for the rule `release-age`:
+
+```json
+{"rule":"release-age","mode":"enforce","source":"default","cooldown_seconds":86400,
+ "unknown_publication_time":"report","evaluated":42,"kept_locked":120,"unchecked_count":1,
+ "unchecked":[{"package":"some-pkg","version":"2.0.0","code":"POLICY_RELEASE_AGE_UNKNOWN"}],
+ "fast_path_unavailable":"RELEASE_AGE_FAST_PATH_NO_PROVIDER","held_back":3,"rejected":[{"package":"left-pad","version":"1.3.1","code":"POLICY_RELEASE_AGE_COOLDOWN"}],
+ "warned":[],"fast_path":[],"bypasses":[{"package":"left-pad","version":"1.3.0",
+ "reason":"hotfix reviewed in SEC-12","source":"policy_file"}],"omitted":0}
+```
+
+With `advisory-hints = "osv"`, `hints` lists held-back versions that unsigned OSV data says
+fix an advisory in the locked version (`package`, `held_back_version`, `locked_version`,
+`advisories`), and `hints_unavailable` carries a stable code when OSV could not be used.
+Hints never change what was selected or held back. `times_unavailable_count` counts candidates whose publication times exist but could not
+be fetched (the full document exceeded the response bound). They are held back under
+`enforce`, with `rejected[].code` `POLICY_RELEASE_AGE_TIMES_UNAVAILABLE`, and are not
+counted as unchecked. `source` is `default` or `project_file`. `evaluated` and `held_back` count candidate
+versions fetched this run, not selected packages; `kept_locked` counts candidates the
+existing lockfile selected, which are never held back. `unchecked` lists candidates
+allowed without a publication time, and `fast_path_unavailable` is `null` when
+authenticated advisory evidence was supplied. `rejected`, `warned`, `fast_path` and `bypasses` list at most 100 entries
+each; `omitted` counts the rest. `source` is `policy_file` or `flag`. `code` is
+`POLICY_RELEASE_AGE_COOLDOWN`, or `POLICY_RELEASE_AGE_UNKNOWN` when the registry gave no
+publication time. A held-back candidate also appears under `candidate_exclusions` with
+reason `release_age_cooldown` when it matters to a failed or narrowed resolution.
