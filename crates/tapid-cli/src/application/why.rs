@@ -41,23 +41,7 @@ pub(crate) fn explain(
         })?;
     let selection = resolve_workspace(project_dir, workspace)?;
     let root_manifest_path = selection.root_dir.join("package.json");
-    let root_manifest_bytes = fs::read(&root_manifest_path).map_err(|error| {
-        OperationalError::from_source(ErrorKind::Manifest, error)
-            .context("cannot read root package.json")
-    })?;
-    let root_digest = digest_bytes(&root_manifest_bytes);
-    let lock_path = selection.root_dir.join("tapid.lock");
-    let lock_bytes = fs::read_to_string(&lock_path).map_err(|error| {
-        let kind = if error.kind() == std::io::ErrorKind::NotFound {
-            ErrorKind::LockfileMissing
-        } else {
-            ErrorKind::Lockfile
-        };
-        OperationalError::from_source(kind, error).context("cannot read tapid.lock")
-    })?;
-    let lock = Lockfile::from_json(&lock_bytes).map_err(OperationalError::from)?;
-    lock.validate_replay(&root_digest)
-        .map_err(|error| OperationalError::from(error).at_manifest(&root_manifest_path))?;
+    let lock = read_validated_lock(&selection.root_dir)?;
 
     let roots = if selection.manifest_path == root_manifest_path {
         direct_roots(&lock, &selection.manifest, &selection.root_dir)?
@@ -101,6 +85,30 @@ pub(crate) fn explain(
         paths: state.paths,
         truncated: state.truncated,
     })
+}
+
+/// Read `tapid.lock` and require it to match the root `package.json`, without
+/// resolving, touching the store, or recovering transactions.
+pub(super) fn read_validated_lock(root_dir: &Path) -> Result<Lockfile, OperationalError> {
+    let root_manifest_path = root_dir.join("package.json");
+    let root_manifest_bytes = fs::read(&root_manifest_path).map_err(|error| {
+        OperationalError::from_source(ErrorKind::Manifest, error)
+            .context("cannot read root package.json")
+    })?;
+    let root_digest = digest_bytes(&root_manifest_bytes);
+    let lock_path = root_dir.join("tapid.lock");
+    let lock_bytes = fs::read_to_string(&lock_path).map_err(|error| {
+        let kind = if error.kind() == std::io::ErrorKind::NotFound {
+            ErrorKind::LockfileMissing
+        } else {
+            ErrorKind::Lockfile
+        };
+        OperationalError::from_source(kind, error).context("cannot read tapid.lock")
+    })?;
+    let lock = Lockfile::from_json(&lock_bytes).map_err(OperationalError::from)?;
+    lock.validate_replay(&root_digest)
+        .map_err(|error| OperationalError::from(error).at_manifest(&root_manifest_path))?;
+    Ok(lock)
 }
 
 fn direct_roots(

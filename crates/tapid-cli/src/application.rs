@@ -17,6 +17,7 @@ pub(crate) mod preview;
 mod release_record;
 pub(crate) mod release_verification;
 pub(crate) mod replay;
+pub(crate) mod sbom;
 pub(crate) mod status;
 
 pub(crate) mod tools;
