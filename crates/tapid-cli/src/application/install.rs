@@ -391,7 +391,9 @@ pub(crate) fn run_with_execution(
     let provenance_sink = overrides.provenance_sink.clone();
     match perform_install(&mut session, request, overrides, report_replay_progress) {
         Ok((package_count, replayed)) => Ok(InstallReport {
-            release_age: release_age_sink.report(),
+            release_age: release_age_sink
+                .report()
+                .map(|report| with_advisory_hints(report, &session.outcome.project_dir)),
             provenance: provenance_sink.report().map(Box::new),
             candidate_exclusions: session.candidate_exclusions,
             package_count,
@@ -401,6 +403,26 @@ pub(crate) fn run_with_execution(
         }),
         Err(error) => Err(session.fail(error)),
     }
+}
+
+/// Adds the opt-in OSV notice to the release-age report. It only informs; nothing it
+/// finds changes what was selected or held back.
+fn with_advisory_hints(
+    mut report: tapid_policy::release_age::ReleaseAgeReport,
+    project_dir: &Path,
+) -> tapid_policy::release_age::ReleaseAgeReport {
+    if report.advisory_hints != tapid_policy::release_age::AdvisoryHints::Osv {
+        return report;
+    }
+    match super::advisory_hints::collect(
+        project_dir,
+        &report.rejected,
+        &mut super::advisory_hints::osv_online,
+    ) {
+        Ok(hints) => report.hints = hints,
+        Err(code) => report.hints_unavailable = Some(code.to_owned()),
+    }
+    report
 }
 
 /// Loads project configuration and applies this invocation's release-age flags.

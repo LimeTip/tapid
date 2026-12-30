@@ -61,6 +61,15 @@ report carries `fast_path_unavailable` with a stable code, and an urgent fix wai
 the cooldown. Teams that need fast security fixes configure a provider or add an
 expiring exception.
 
+Advisory hints. `advisory-hints = "osv"` in `[policy.release-age]` (default `"off"`) makes
+`tapid install` ask OSV, after resolution, whether a held-back version fixes an advisory
+in the version the project uses, and print that as a notice. It sends the exact name and
+locked version of packages that had a version held back, at most 100, only for the
+public npm registry, and nothing otherwise. OSV is unsigned and a maintainer can publish
+an advisory, so the notice never releases a version, never adds an exception and never
+feeds the fast path. If OSV is unreachable the report says so and nothing else changes.
+There is deliberately no setting that lets OSV release a version.
+
 ## Trust boundaries and limits
 
 - Publication times are registry claims. Unknown time is reported, and denied only
