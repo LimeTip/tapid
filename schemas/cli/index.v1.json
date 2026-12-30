@@ -15,6 +15,7 @@
     {"id": "init", "operations": ["init"], "data": "init.data.v1.schema.json"},
     {"id": "cache", "operations": ["cache", "clean"], "data": "cache.data.v1.schema.json"},
     {"id": "why", "operations": ["why"], "data": "why.data.v1.schema.json"},
+    {"id": "sbom", "operations": ["sbom"], "data": "sbom.data.v1.schema.json"},
     {"id": "outdated", "operations": ["outdated"], "data": "outdated.data.v1.schema.json"},
     {"id": "tool", "operations": ["tool"], "data": "tool.data.v1.schema.json"},
     {"id": "explain", "operations": ["explain"], "data": "explain.data.v1.schema.json"},

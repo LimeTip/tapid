@@ -311,6 +311,8 @@ fn real_results_conform_to_the_published_schemas() {
         ("status", with(&["--json", "status"], &[])),
         ("why", with(&["--json", "why", "h3"], &[])),
         ("why", with(&["--json", "why", "absent-package"], &[])),
+        ("sbom", with(&["--json", "sbom"], &[])),
+        ("sbom", with(&["--json", "sbom", "--format", "spdx"], &[])),
         ("audit", with(&["--json", "audit"], &[])),
         (
             "cache",
@@ -372,6 +374,7 @@ fn real_results_conform_to_the_published_schemas() {
         "preview",
         "install",
         "why",
+        "sbom",
         "audit",
         "cache",
         "tool",
