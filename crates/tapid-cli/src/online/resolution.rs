@@ -126,6 +126,12 @@ pub(super) fn normalize_record(
     package: &PackageRecord,
 ) -> Result<NormalizedRecord, CandidateRejection> {
     use DependencyCategory::*;
+    if package.release_age_hold {
+        return Err(CandidateRejection::new(
+            ExclusionReason::ReleaseAgeCooldown,
+            None,
+        ));
+    }
     if !current_platform_matches(&package.platform) {
         return Err(CandidateRejection::new(
             ExclusionReason::PlatformMismatch,

@@ -215,6 +215,8 @@ fn record(source: PackageSource, bytes: Vec<u8>) -> Result<PackageRecord, Operat
             libc: platform_list("libc")?,
         },
         fixture: false,
+        published_at: None,
+        release_age_hold: false,
         copied_archive: Some(std::sync::Arc::new(bytes)),
     })
 }
