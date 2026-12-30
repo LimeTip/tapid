@@ -1,6 +1,6 @@
 use crate::{
     HttpResponse, HttpTransport, MetadataError, PackagePlatform, RegistryArtifact,
-    RegistryClientError, RegistryKind, RegistryPackageId,
+    RegistryClientError, RegistryKind, RegistryPackageId, TransportError,
     artifact::download_artifact,
     response::{json_object, json_response},
     transport::request_url_is_safe,
@@ -13,7 +13,7 @@ const NPM_INSTALL_V1_ACCEPT: &str = "application/vnd.npm.install-v1+json";
 const NPM_FULL_METADATA_ACCEPT: &str = "application/json";
 
 mod inspection;
-pub use inspection::NpmPackageEvidence;
+pub use inspection::{NPM_ATTESTATION_MAX_BYTES, NpmPackageEvidence};
 
 /// Read-only npm metadata and artifact client over an injected transport.
 pub struct NpmRegistry<T> {
