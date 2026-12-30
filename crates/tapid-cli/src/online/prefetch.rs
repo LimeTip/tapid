@@ -280,7 +280,19 @@ mod tests {
         }
         let (registry, name) = source("pkg-0");
         assert!(prefetcher.take(&registry, &name).unwrap().is_ok());
-        // Every earlier request is finished and unconsumed, so a new one evicts one.
+        // Wait until every earlier request has finished without being consumed.
+        while prefetcher
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .slots
+            .values()
+            .any(|slot| matches!(slot, Slot::Pending))
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // They are finished and unconsumed, so each new request evicts one.
         for n in 100..100 + MAX_OUTSTANDING {
             let (registry, name) = source(&format!("later-{n}"));
             prefetcher.request(&registry, &name, Arc::clone(&transport), false, None);
@@ -295,7 +307,7 @@ mod tests {
         let counter = Arc::clone(&started);
         let prefetcher = Prefetcher::with_fetch(move |_| {
             counter.fetch_add(1, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(250));
             Ok(Vec::new())
         });
         let transport = transport();
@@ -307,7 +319,7 @@ mod tests {
         let begun = Instant::now();
         drop(prefetcher);
         assert!(
-            begun.elapsed() < Duration::from_millis(350),
+            begun.elapsed() < Duration::from_millis(700),
             "drop waited for queued requests"
         );
         assert!(started.load(Ordering::SeqCst) <= WORKERS + WORKERS);
