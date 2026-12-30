@@ -44,6 +44,21 @@ pub(crate) enum OsvSource<'a> {
 pub(crate) type OnlineQuery<'a> =
     dyn FnMut(&[(String, String)]) -> Result<OsvSnapshot, &'static str> + 'a;
 
+/// The live [`OnlineQuery`]. Callers must require an explicit opt-in and pass only
+/// packages from the public npm registry.
+pub(crate) fn query_live(packages: &[(String, String)]) -> Result<OsvSnapshot, &'static str> {
+    let mut transport = tapid_advisories::https_transport(
+        tapid_advisories::OSV_API,
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(120),
+    )
+    .map_err(|_| "AUDIT_ADVISORY_UNAVAILABLE")?;
+    tapid_advisories::query_npm(packages, &mut transport).map_err(|error| match error {
+        tapid_advisories::OnlineError::Unavailable => "AUDIT_ADVISORY_UNAVAILABLE",
+        _ => "AUDIT_ADVISORY_RESPONSE_INVALID",
+    })
+}
+
 pub(crate) struct OsvAudit {
     /// True when records were fetched live for this audit.
     pub(crate) online: bool,

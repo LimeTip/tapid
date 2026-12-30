@@ -91,7 +91,7 @@ Exit statuses default to 0 for success, 2 for invalid arguments, and 1 for other
 | 4 | `retry: after_contention` |
 | 5 | `retry: recover_first` |
 | 6 | `retry: do_not_repeat` |
-| 8 | `outcome: success` with a negative answer, such as `why` confirming absence or `check --fail-on-blocked` finding blocked packages |
+| 8 | `outcome: success` with a negative answer, such as `why` confirming absence or `check --fail-on-findings` reporting findings |
 
 Class mode affects only JSON results. Human output, `tapid run` (which forwards the child status), `tapid audit` (whose 0, 1, 2 and 3 statuses are already its contract), and cancellation (130) are unchanged. `TAPID_EXIT_CODES=default` selects the default mode explicitly. Any other value exits 2 before the command runs. Statuses 7 and 9 to 63 are reserved; treat an unknown status as an unclassified failure and read the envelope.
 
@@ -123,12 +123,15 @@ Reason codes: `PLATFORM_UNSUPPORTED`, `ASSURANCE_LEVEL_UNSUPPORTED`, `LANDLOCK_U
 | --- | --- |
 | `lockfiles` | One entry per lockfile, sorted by path. `path` is relative to PATH and uses `/` on every platform; `status` is `checked` or `failed` |
 | `lockfiles[].packages` | Number of distinct name and version pairs in a checked lockfile, excluding the project and its workspace members. A linked local folder outside the workspace patterns counts |
-| `lockfiles[].blocked` | Blocked packages in a checked lockfile, each with `package`, `version` (null when npm recorded none), and `reasons`. The only reason today is `INSTALL_SCRIPT` |
+| `lockfiles[].blocked` | Blocked packages in a checked lockfile, each with `package`, `version` (null when npm recorded none), and `reasons`: `INSTALL_SCRIPT`, and with `--online` also `POLICY_RELEASE_AGE_COOLDOWN`, `POLICY_RELEASE_AGE_TIMES_UNAVAILABLE`, or `PROVENANCE_DOWNGRADE` |
+| `lockfiles[].vulnerable` | With `--online`, packages with active OSV records, each with `package`, `version`, and `advisories` (`id`, `classification` of `advisory` or `reported_malware`, `severity` or null, `summary`, `fixed_versions`). Null when advisories were not evaluated |
+| `lockfiles[].not_checked` | With `--online`, packages an online rule could not decide about, each with `package`, `version`, and `reason`: `OTHER_SOURCE` (not recorded from the public npm registry; not sent), `VERSION_NOT_FOUND`, `PUBLICATION_TIME_UNKNOWN`, or `ADVISORY_UNSUPPORTED`. A package can appear once per reason. Null without `--online` |
 | `lockfiles[].error` | Error code for a failed lockfile |
 | `blocked` | Total of all `blocked` lists. A package in two lockfiles counts twice |
-| `rules` | `evaluated` or `not_evaluated` for `install_scripts`, `release_age`, `provenance`, and `advisories`. Do not read an empty `blocked` list as passing a rule that was not evaluated |
+| `vulnerable` | Total of all `vulnerable` lists; null when advisories were not evaluated |
+| `rules` | `evaluated`, `incomplete` (evaluated except for packages in `not_checked`), or `not_evaluated` for `install_scripts`, `release_age`, `provenance`, and `advisories`. Do not read an empty list as passing a rule that was not fully evaluated |
 
-Blocked packages leave `outcome` as `success` and exit 0, or exit 1 with `--fail-on-blocked`. If any lockfile fails, `outcome` is `failure`, the exit status is 1, `errors` has one entry per failed lockfile, and `data` keeps the findings from the others. The codes are `NPM_LOCKFILE_INVALID`, `NPM_LOCKFILE_UNSUPPORTED` (lockfileVersion other than 2 or 3), and `NPM_LOCKFILE_UNREADABLE` (including a linked lockfile or one over 64 MiB). `NPM_LOCKFILE_MISSING` and `PROJECT_UNAVAILABLE` (a folder that cannot be listed) have `data: null`. All use `retry: "after_correction"`.
+Findings leave `outcome` as `success` and exit 0. With `--fail-on-findings` they exit 1, as does any `not_checked` reason except `OTHER_SOURCE`. A failed registry or OSV lookup sets `outcome` to `failure`, exits 1, marks its rules `not_evaluated`, and adds one error, such as `REGISTRY_TRANSPORT_FAILED`, `REGISTRY_METADATA_INVALID`, `AUDIT_ADVISORY_UNAVAILABLE`, or `AUDIT_ADVISORY_RESPONSE_INVALID`. If any lockfile fails, `outcome` is `failure`, the exit status is 1, `errors` has one entry per failed lockfile, and `data` keeps the findings from the others. The codes are `NPM_LOCKFILE_INVALID`, `NPM_LOCKFILE_UNSUPPORTED` (lockfileVersion other than 2 or 3), and `NPM_LOCKFILE_UNREADABLE` (including a linked lockfile or one over 64 MiB). `NPM_LOCKFILE_MISSING` and `PROJECT_UNAVAILABLE` (a folder that cannot be listed) have `data: null`. All use `retry: "after_correction"`.
 
 ## Package cache results
 

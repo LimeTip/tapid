@@ -20,7 +20,7 @@ use super::fetch_artifacts;
 /// Simultaneous registry requests.
 const WORKERS: usize = 8;
 /// Requests queued or running at once, which also bounds retained documents.
-const MAX_OUTSTANDING: usize = 32;
+pub(super) const MAX_OUTSTANDING: usize = 32;
 
 type Key = (PackageSource, PackageName);
 type Fetched = Result<Vec<RegistryArtifact>, RegistryClientError>;

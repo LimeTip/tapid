@@ -13,6 +13,8 @@ pub(crate) use locked::{
     PreparedLockedInstall, hydrate_locked, prepare_locked_install,
     validate_locked_artifact_sources, validate_locked_routes,
 };
+mod locked_rules;
+pub(crate) use locked_rules::{PublicNpmRules, check_public_npm};
 mod npm_import;
 pub(crate) use npm_import::{fetch_imported, imported_workspace_manifests};
 mod resolution;
@@ -1109,6 +1111,47 @@ pub(super) fn fetch_artifacts(
     }
 }
 
+/// A fetched registry version before any install rule has been applied.
+fn registry_record(a: RegistryArtifact) -> PackageRecord {
+    PackageRecord {
+        git_reference: None,
+        copied_archive: None,
+        dist_tags: a.dist_tags,
+        registry: a.identity.registry,
+        name: a.identity.name,
+        version: a.identity.version,
+        integrity: a.integrity,
+        artifact: a.artifact_url,
+        dependencies: a
+            .dependencies
+            .into_iter()
+            .map(|(n, r)| (n.to_string(), r))
+            .collect(),
+        peer_dependencies: a
+            .peer_dependencies
+            .into_iter()
+            .map(|(n, r)| (n.to_string(), r))
+            .collect(),
+        optional_peer_dependencies: a
+            .optional_peer_dependencies
+            .into_iter()
+            .map(|name| name.to_string())
+            .collect(),
+        optional_dependencies: a
+            .optional_dependencies
+            .into_iter()
+            .map(|(n, r)| (n.to_string(), r))
+            .collect(),
+        platform: a.platform,
+        fixture: false,
+        published_at: a.published_at,
+        publication_times_unavailable: a.publication_times_unavailable,
+        release_age_hold: ReleaseAgeHold::None,
+        has_attestation: a.has_attestation,
+        provenance_hold: false,
+    }
+}
+
 fn remote_records(
     transport: &HttpsTransport,
     registry_config: &crate::registry::RegistryConfig,
@@ -1143,46 +1186,7 @@ fn remote_records(
     .map_err(|e| {
         OperationalError::from(e).context(format!("cannot fetch metadata for {registry}:{name}"))
     })?;
-    let mut records: Vec<PackageRecord> = artifacts
-        .into_iter()
-        .map(|a| PackageRecord {
-            git_reference: None,
-            copied_archive: None,
-            dist_tags: a.dist_tags,
-            registry: a.identity.registry,
-            name: a.identity.name,
-            version: a.identity.version,
-            integrity: a.integrity,
-            artifact: a.artifact_url,
-            dependencies: a
-                .dependencies
-                .into_iter()
-                .map(|(n, r)| (n.to_string(), r))
-                .collect(),
-            peer_dependencies: a
-                .peer_dependencies
-                .into_iter()
-                .map(|(n, r)| (n.to_string(), r))
-                .collect(),
-            optional_peer_dependencies: a
-                .optional_peer_dependencies
-                .into_iter()
-                .map(|name| name.to_string())
-                .collect(),
-            optional_dependencies: a
-                .optional_dependencies
-                .into_iter()
-                .map(|(n, r)| (n.to_string(), r))
-                .collect(),
-            platform: a.platform,
-            fixture: false,
-            published_at: a.published_at,
-            publication_times_unavailable: a.publication_times_unavailable,
-            release_age_hold: ReleaseAgeHold::None,
-            has_attestation: a.has_attestation,
-            provenance_hold: false,
-        })
-        .collect();
+    let mut records: Vec<PackageRecord> = artifacts.into_iter().map(registry_record).collect();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     apply_provenance(&mut records, registry_config, locked, now);
     apply_release_age(&mut records, registry_config, locked, now);

@@ -10,7 +10,7 @@ mod requests;
 pub(crate) use collection::{AuditEvidence, AuditFailure, Provider};
 pub(crate) use configured::inspect_configured;
 use osv::OsvSource;
-pub(crate) use osv::{OsvAudit, OsvFreshness};
+pub(crate) use osv::{OsvAudit, OsvFreshness, query_live as query_osv};
 
 pub(crate) struct AuditReport {
     pub(crate) failures: Vec<AuditFailure>,

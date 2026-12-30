@@ -59,10 +59,13 @@ fn check_finds_lockfiles_in_every_folder_and_lists_blocked_packages() {
         serde_json::json!({
             "lockfiles":[
                 {"path":"apps/web/package-lock.json","status":"checked","packages":2,
-                 "blocked":[{"package":"esbuild","version":"0.27.2","reasons":["INSTALL_SCRIPT"]}]},
-                {"path":"package-lock.json","status":"checked","packages":1,"blocked":[]}
+                 "blocked":[{"package":"esbuild","version":"0.27.2","reasons":["INSTALL_SCRIPT"]}],
+                 "vulnerable":null,"not_checked":null},
+                {"path":"package-lock.json","status":"checked","packages":1,"blocked":[],
+                 "vulnerable":null,"not_checked":null}
             ],
             "blocked":1,
+            "vulnerable":null,
             "rules":{
                 "install_scripts":"evaluated",
                 "release_age":"not_evaluated",
@@ -78,19 +81,19 @@ fn check_finds_lockfiles_in_every_folder_and_lists_blocked_packages() {
 fn check_fails_on_blocked_packages_only_when_asked() {
     let project = TempProject::new("check-gate").unwrap();
     project.write("package-lock.json", &clean_lock()).unwrap();
-    let (output, _) = invoke(&project, &["check", "--fail-on-blocked", "--json"]);
+    let (output, _) = invoke(&project, &["check", "--fail-on-findings", "--json"]);
     assert_eq!(output.status.code(), Some(0));
 
     project
         .write("package-lock.json", &scripted_lock())
         .unwrap();
-    let (output, result) = invoke(&project, &["check", "--fail-on-blocked", "--json"]);
+    let (output, result) = invoke(&project, &["check", "--fail-on-findings", "--json"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(result["outcome"], "success");
     assert_eq!(result["data"]["blocked"], 1);
 
     let home = TempHome::new("check-gate-classes").unwrap();
-    let classed = command(&project, &home, &["check", "--fail-on-blocked", "--json"])
+    let classed = command(&project, &home, &["check", "--fail-on-findings", "--json"])
         .env("TAPID_EXIT_CODES", "classes")
         .output()
         .unwrap();
@@ -196,7 +199,76 @@ fn check_prints_a_readable_summary() {
     );
     assert!(text.contains("- esbuild@0.27.2: install script"), "{text}");
     assert!(
-        text.contains("Not checked: release age, lost provenance, known vulnerabilities. Zero blocked does not mean safe."),
+        text.contains("Not checked: release age, lost provenance, known vulnerabilities. Add --online to check them. Zero blocked does not mean safe."),
         "{text}"
     );
+}
+
+#[test]
+fn check_online_reports_packages_it_may_not_look_up() {
+    let project = TempProject::new("check-online-private").unwrap();
+    project
+        .write(
+            "package-lock.json",
+            &lock(
+                3,
+                serde_json::json!({"node_modules/secret":{
+                    "version":"1.0.0","resolved":"https://npm.example/secret/-/secret-1.0.0.tgz"}}),
+            ),
+        )
+        .unwrap();
+
+    let (output, result) = invoke(&project, &["check", "--online", "--json"]);
+
+    assert_eq!(output.status.code(), Some(0), "{result}");
+    assert_eq!(
+        result["data"]["lockfiles"][0]["not_checked"],
+        serde_json::json!([{"package":"secret","version":"1.0.0","reason":"OTHER_SOURCE"}])
+    );
+    assert_eq!(result["data"]["rules"]["advisories"], "incomplete");
+    assert_eq!(result["data"]["rules"]["release_age"], "incomplete");
+}
+
+#[test]
+fn check_online_fails_when_a_lookup_fails() {
+    let project = TempProject::new("check-online-failed").unwrap();
+    project
+        .write(
+            "package-lock.json",
+            &lock(
+                3,
+                serde_json::json!({"node_modules/ms":{
+                    "version":"2.1.3","resolved":"https://registry.npmjs.org/ms/-/ms-2.1.3.tgz"}}),
+            ),
+        )
+        .unwrap();
+    // A closed local port as proxy: no request can leave the machine.
+    let closed = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let home = TempHome::new("check-online-failed").unwrap();
+    let mut command = command(&project, &home, &["check", "--online", "--json"]);
+    for name in ["NO_PROXY", "no_proxy"] {
+        command.env_remove(name);
+    }
+    for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+        command.env(name, format!("http://{closed}"));
+    }
+    let output = command.output().unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "{result}");
+    assert_eq!(result["outcome"], "failure");
+    assert_eq!(
+        error_codes(&result),
+        ["REGISTRY_TRANSPORT_FAILED", "AUDIT_ADVISORY_UNAVAILABLE"]
+    );
+    // Null rather than empty: nobody looked.
+    assert_eq!(result["data"]["vulnerable"], serde_json::Value::Null);
+    assert_eq!(
+        result["data"]["lockfiles"][0]["vulnerable"],
+        serde_json::Value::Null
+    );
+    assert_eq!(result["data"]["rules"]["provenance"], "not_evaluated");
 }

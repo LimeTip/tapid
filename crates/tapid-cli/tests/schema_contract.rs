@@ -282,6 +282,13 @@ fn real_results_conform_to_the_published_schemas() {
             br#"{"version":1,"edits":[{"op":"add","section":"dependencies","spec":"h3@^1.0.0"}]}"#,
         )
         .unwrap();
+    project
+        .write(
+            "npm/package-lock.json",
+            br#"{"lockfileVersion":3,"packages":{"":{},"node_modules/native":{"version":"1.0.0","hasInstallScript":true}}}"#,
+        )
+        .unwrap();
+    project.write("npm-broken/package-lock.json", b"{").unwrap();
     let home = TempHome::new("schema-contract").unwrap();
     let store = project.path().join("store");
     let store = store.to_str().unwrap();
@@ -314,6 +321,8 @@ fn real_results_conform_to_the_published_schemas() {
         ("sbom", with(&["--json", "sbom"], &[])),
         ("sbom", with(&["--json", "sbom", "--format", "spdx"], &[])),
         ("audit", with(&["--json", "audit"], &[])),
+        ("check", with(&["--json", "check", "npm"], &[])),
+        ("check", with(&["--json", "check", "npm-broken"], &[])),
         (
             "cache",
             with(&["--json", "cache", "info", "--store-dir", store], &[]),
@@ -376,6 +385,7 @@ fn real_results_conform_to_the_published_schemas() {
         "why",
         "sbom",
         "audit",
+        "check",
         "cache",
         "tool",
         "outdated",
