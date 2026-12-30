@@ -71,10 +71,16 @@ expiring exception.
   The committed file is the reviewable path.
 - Fixtures and copied sources are operator-supplied and not evaluated.
 - Only `tapid install` takes the flags; other commands honor the committed policy.
-- The full packument replaces the abbreviated one while the rule runs. It is one request
-  per package, not two, but larger: measured 2.4 to 4.8 times the bytes (react 3.0 MB to
-  7.2 MB, `@types/node` 2.3 MB to 11.2 MB). Lock replay, offline and frozen installs
-  fetch nothing new.
+- Times come from the cheapest source that proves the age. The abbreviated document
+  carries the packument's `modified` time, which the registry sets on every write and
+  which is never earlier than any version's publication. When `modified` is older than
+  the cooldown, every version is at least that old and the abbreviated response is
+  enough; each version is stamped with `modified`, which can only understate its age.
+  Only packages touched inside the cooldown, 1 of 114 in the vite fixture, fetch the
+  full packument (react 7.2 MB, `@types/node` 11 MB, vite 39 MB). Lock replay, offline
+  and frozen installs fetch nothing extra. In the vite fixture the rule adds no
+  measurable time: add and update take 16 seconds in a release build with the rule on
+  or off, and the cost is dominated by one-at-a-time metadata requests.
 
 ## Consequences
 
