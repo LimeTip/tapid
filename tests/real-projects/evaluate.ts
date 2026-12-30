@@ -325,6 +325,10 @@ export async function evaluate(
       });
   } else {
     installed = run.step("tapid install (native resolution)", () => {
+      // Parity with the npm baseline needs the newest matching versions. The default
+      // 24 hour release-age cooldown would make this lane depend on the day it runs,
+      // and unattended flags cannot weaken the policy, so the fixture opts out in the file.
+      writeFileSync(join(root, "tapid.toml"), '[policy.release-age]\nmode = "off"\n');
       must([T, "install"], root, env);
     });
   }

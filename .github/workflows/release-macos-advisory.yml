@@ -1,0 +1,61 @@
+name: Release Apple Silicon advisory run
+
+run-name: Apple Silicon advisory run ${{ inputs.release_tag }}
+
+# The Apple Silicon archive is cross-compiled on Linux (tools/release/release.ts, CROSS_BUILT_SINCE), so no required
+# release job executes it. This workflow does that on a hosted Apple Silicon runner. It is deliberately outside the
+# release gates: it is started by hand after a release, and a queue or failure here blocks nothing. A failure means the
+# published archive needs attention (see docs/release-distribution.md), not that the release is invalid.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Published stable release tag, for example v0.0.17'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos-advisory-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  execute:
+    name: Execute published archive (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Download and execute the published archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_tag must be a stable tag such as v0.0.17" >&2; exit 1; }
+          version="${RELEASE_TAG#v}"
+          assets="$RUNNER_TEMP/assets"
+          mkdir "$assets"
+          gh release download "$RELEASE_TAG" --repo LimeTip/tapid --dir "$assets" \
+            --pattern "tapid-$version-aarch64-apple-darwin.tar.gz" --pattern SHA256SUMS \
+            --pattern tapid-release-v1.tsv --pattern tapid-release-v1.tsv.sig
+          archive="tapid-$version-aarch64-apple-darwin.tar.gz"
+          (cd "$assets" && grep -F " $archive" SHA256SUMS | shasum -a 256 -c -)
+          install_dir="$RUNNER_TEMP/install"
+          mkdir "$install_dir"
+          tar -xzf "$assets/$archive" -C "$install_dir"
+          test "$(uname -m)" = arm64
+          file "$install_dir/tapid" | grep -F 'Mach-O 64-bit executable arm64'
+          codesign --verify --verbose=2 "$install_dir/tapid"
+          test "$("$install_dir/tapid" --version)" = "tapid $version"
+          "$install_dir/tapid" --help >/dev/null
+          "$install_dir/tapid" __verify-release-record "$assets/tapid-release-v1.tsv" "$assets/tapid-release-v1.tsv.sig"
+          {
+            echo "### Apple Silicon advisory run"
+            echo "- Release: $RELEASE_TAG"
+            echo "- Archive: $archive, checksum matched SHA256SUMS"
+            echo "- Executed on $(sw_vers -productVersion) arm64: version, help and signed release record verified"
+            echo "- Not covered here: the Seatbelt sandbox acceptance lanes, which run from source in ci-macos.yml"
+          } >> "$GITHUB_STEP_SUMMARY"

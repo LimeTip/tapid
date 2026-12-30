@@ -240,3 +240,166 @@ fn explain_rejects_ranges_missing_versions_and_malformed_evidence() {
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["errors"][0]["code"], "REGISTRY_METADATA_INVALID");
 }
+
+const SIGSTORE_ATTESTATIONS: &[u8] =
+    include_bytes!("../fixtures/provenance/sigstore-2.0.0-attestations.json");
+const SIGSTORE_INTEGRITY: &str = "sha512-RtTi90xIdzFmQAAKb9+Ki1nx4IR2Z5c+mFn3dN0xuPHgk3gTt3f7ZqKsZ9UFQP40ZAlm7un8LMyjhwgrTIXNPA==";
+
+fn provenance_project(integrity: Option<&str>) -> TempProject {
+    let project = TempProject::new("explain-provenance").unwrap();
+    let mut dist = serde_json::json!({
+        "tarball": "https://registry.npmjs.org/sigstore/-/sigstore-2.0.0.tgz",
+        "attestations": {"url": "https://registry.npmjs.org/-/npm/v1/attestations/sigstore@2.0.0"},
+    });
+    if let Some(integrity) = integrity {
+        dist["integrity"] = integrity.into();
+    }
+    project
+        .write(
+            "metadata.json",
+            &serde_json::to_vec(&serde_json::json!({
+                "name": "sigstore",
+                "versions": {"2.0.0": {"name": "sigstore", "version": "2.0.0", "dist": dist}},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    project
+        .write("attestations.json", SIGSTORE_ATTESTATIONS)
+        .unwrap();
+    project
+}
+
+fn run_provenance(project: &TempProject, extra: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_tapid"))
+        .current_dir(project.path())
+        .args([
+            "explain",
+            "sigstore@2.0.0",
+            "--registry-metadata",
+            "metadata.json",
+        ])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn explain_verifies_real_npm_provenance_offline() {
+    let project = provenance_project(Some(SIGSTORE_INTEGRITY));
+    let output = run_provenance(
+        &project,
+        &["--attestations-file", "attestations.json", "--json"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let provenance = &result["data"]["provenance"];
+    assert_eq!(provenance["status"], "verified");
+    assert_eq!(
+        provenance["source_repository"],
+        "https://github.com/sigstore/sigstore-js"
+    );
+    assert_eq!(
+        provenance["source_commit"],
+        "f0b49a04e5a62250e0f60fb128004a73110fe311"
+    );
+    assert_eq!(provenance["digest_bound_to"], "registry_integrity");
+    assert_eq!(
+        provenance["oidc_issuer"],
+        "https://token.actions.githubusercontent.com"
+    );
+    assert_eq!(
+        result["data"]["publisher_identity"]["status"],
+        "oidc_identity_verified"
+    );
+    let text = run_provenance(&project, &["--attestations-file", "attestations.json"]);
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.contains("Provenance: verified Sigstore SLSA provenance"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Provenance source repository: https://github.com/sigstore/sigstore-js"),
+        "{text}"
+    );
+}
+
+#[test]
+fn explain_fails_when_provenance_names_other_bytes() {
+    let project = provenance_project(Some(SIGSTORE_INTEGRITY));
+    project
+        .write("archive.tgz", b"not the published tarball")
+        .unwrap();
+    let output = run_provenance(
+        &project,
+        &[
+            "--attestations-file",
+            "attestations.json",
+            "--artifact-file",
+            "archive.tgz",
+            "--json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["outcome"], "failure");
+    assert_eq!(result["data"]["provenance"]["status"], "failed");
+    assert_eq!(
+        result["data"]["provenance"]["code"],
+        "PROVENANCE_DIGEST_MISMATCH"
+    );
+    assert_eq!(
+        result["data"]["publisher_identity"]["status"],
+        "not_verified"
+    );
+}
+
+#[test]
+fn explain_fails_closed_on_tampered_or_unbindable_provenance() {
+    let project = provenance_project(Some(SIGSTORE_INTEGRITY));
+    let mut tampered = SIGSTORE_ATTESTATIONS.to_vec();
+    // The last entry belongs to the SLSA attestation; the first is the ignored publish attestation.
+    let at = String::from_utf8_lossy(&tampered)
+        .rfind("signedEntryTimestamp")
+        .unwrap()
+        + 30;
+    tampered[at] = if tampered[at] == b'A' { b'B' } else { b'A' };
+    project.write("tampered.json", &tampered).unwrap();
+    let output = run_provenance(&project, &["--attestations-file", "tampered.json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("VERIFICATION FAILED")
+    );
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("diagnostic: PROVENANCE_")
+    );
+
+    // Without registry integrity or local bytes there is nothing to bind the statement to.
+    let project = provenance_project(None);
+    let output = run_provenance(
+        &project,
+        &["--attestations-file", "attestations.json", "--json"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        result["data"]["provenance"]["code"],
+        "PROVENANCE_DIGEST_UNAVAILABLE"
+    );
+}
+
+#[test]
+fn explain_provenance_flag_requires_the_registry_not_a_snapshot() {
+    let project = provenance_project(Some(SIGSTORE_INTEGRITY));
+    let output = run_provenance(&project, &["--provenance"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("--attestations-file")
+    );
+}
