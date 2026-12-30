@@ -22,7 +22,8 @@
     {"id": "audit", "operations": ["audit"], "data": "audit.data.v1.schema.json"}
   ],
   "unschematized": [
-    {"operations": ["lock"], "reason": "lock inspect and lock compare return paginated graph observations; their data schema is not published yet"}
+    {"operations": ["lock"], "reason": "lock inspect and lock compare return paginated graph observations; their data schema is not published yet"},
+    {"operations": ["upgrade"], "reason": "prints its own tapid-upgrade-v1 object, not a version 1 envelope"}
   ],
-  "unsupported_json": ["run", "license", "upgrade", "sandbox"]
+  "unsupported_json": ["run", "license", "sandbox"]
 }
