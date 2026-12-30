@@ -18,11 +18,12 @@ struct RegistryDocument {
     _run: Option<toml::Value>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyDocument {
     #[serde(rename = "release-age")]
     release_age: Option<tapid_policy::release_age::ReleaseAgePolicy>,
+    provenance: Option<tapid_policy::provenance::ProvenancePolicy>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -46,6 +47,8 @@ pub(crate) struct RegistryConfig {
     pub(crate) security: Option<tapid_policy::SecurityPolicy>,
     release_age: Option<tapid_policy::release_age::ReleaseAgePolicy>,
     release_age_sink: ReleaseAgeSink,
+    provenance: Option<tapid_policy::provenance::ProvenancePolicy>,
+    provenance_sink: ProvenanceSink,
     fix_index: std::sync::Arc<tapid_policy::release_age::FixIndex>,
 }
 
@@ -59,6 +62,24 @@ type SinkState = (
     tapid_policy::release_age::Tally,
     Option<String>,
 );
+
+/// Collects what the provenance rule did across every configuration load.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProvenanceSink(
+    std::sync::Arc<
+        std::sync::Mutex<(
+            Option<tapid_policy::provenance::ProvenancePolicy>,
+            tapid_policy::provenance::Tally,
+        )>,
+    >,
+);
+
+impl ProvenanceSink {
+    pub(crate) fn report(&self) -> Option<tapid_policy::provenance::ProvenanceReport> {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.as_ref().map(|policy| policy.report(&guard.1))
+    }
+}
 
 impl ReleaseAgeSink {
     pub(crate) fn report(&self) -> Option<tapid_policy::release_age::ReleaseAgeReport> {
@@ -96,6 +117,71 @@ impl RegistryConfig {
         self.release_age = Some(layered);
         self.sync_sink();
         Ok(())
+    }
+
+    /// Applies flags over the committed provenance rule, with the same authority
+    /// as the release-age flags: unattended runs may only tighten.
+    pub(crate) fn layer_provenance(
+        &mut self,
+        overlay: &tapid_policy::provenance::Overlay,
+        invocation: tapid_policy::release_age::Invocation,
+    ) -> Result<(), String> {
+        let base = self
+            .provenance
+            .clone()
+            .unwrap_or_else(tapid_policy::provenance::ProvenancePolicy::built_in);
+        let layered = base
+            .layered(overlay, invocation)
+            .map_err(|error| error.0.to_owned())?;
+        self.provenance = Some(layered);
+        self.sync_provenance_sink();
+        Ok(())
+    }
+
+    pub(crate) fn with_provenance_sink(mut self, sink: &ProvenanceSink) -> Self {
+        self.provenance_sink = sink.clone();
+        self.sync_provenance_sink();
+        self
+    }
+
+    fn sync_provenance_sink(&self) {
+        self.provenance_sink
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0 = self.provenance().cloned();
+    }
+
+    /// The rule that applies, or `None` when the project turned it off.
+    pub(crate) fn provenance(&self) -> Option<&tapid_policy::provenance::ProvenancePolicy> {
+        self.provenance.as_ref().filter(|policy| policy.runs())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn provenance_report(&self) -> Option<tapid_policy::provenance::ProvenanceReport> {
+        self.provenance_sink.report()
+    }
+
+    pub(crate) fn record_locked_provenance(&self) {
+        self.provenance_sink
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .record_locked();
+    }
+
+    pub(crate) fn record_provenance(
+        &self,
+        candidate: &tapid_policy::provenance::Candidate<'_>,
+        verdict: &tapid_policy::provenance::Verdict,
+    ) {
+        self.provenance_sink
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .record(candidate, verdict);
     }
 
     pub(crate) fn with_release_age_sink(mut self, sink: &ReleaseAgeSink) -> Self {
@@ -217,18 +303,24 @@ impl RegistryConfig {
             }
             routes.insert(scope, entry);
         }
-        let release_age = document
-            .policy
-            .and_then(|policy| policy.release_age)
+        let policies = document.policy.unwrap_or_default();
+        let release_age = policies
+            .release_age
             .unwrap_or_else(tapid_policy::release_age::ReleaseAgePolicy::built_in);
         release_age.validate().map_err(str::to_owned)?;
+        let provenance = policies
+            .provenance
+            .unwrap_or_else(tapid_policy::provenance::ProvenancePolicy::built_in);
+        provenance.validate().map_err(str::to_owned)?;
         let config = Self {
             routes,
             security: document.security,
             release_age: Some(release_age),
+            provenance: Some(provenance),
             ..Self::default()
         };
         config.sync_sink();
+        config.sync_provenance_sink();
         Ok(config)
     }
 

@@ -92,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/release-preparation"
-          git add -- Cargo.toml Cargo.lock 'crates/*/Cargo.toml' tests/integration/Cargo.lock docs/releases/intent.json "docs/releases/$VERSION.md"
+          git add -- Cargo.toml Cargo.lock 'crates/*/Cargo.toml' tests/integration/Cargo.lock docs/releases/intent.json "docs/releases/$VERSION.md" docs/examples/contracts.json docs/documentation-contracts.md docs/agent-guide.md
           git diff --exit-code
           git diff --cached --binary > "$RUNNER_TEMP/release-preparation/release.patch"
           test -s "$RUNNER_TEMP/release-preparation/release.patch"
@@ -131,7 +131,7 @@ jobs:
           git apply --index "$RUNNER_TEMP/release-preparation/release.patch"
           while IFS= read -r path; do
             case "$path" in
-              Cargo.toml|Cargo.lock|crates/*/Cargo.toml|tests/integration/Cargo.lock|docs/releases/intent.json|"docs/releases/$VERSION.md") ;;
+              Cargo.toml|Cargo.lock|crates/*/Cargo.toml|tests/integration/Cargo.lock|docs/releases/intent.json|"docs/releases/$VERSION.md"|docs/examples/contracts.json|docs/documentation-contracts.md|docs/agent-guide.md) ;;
               *) echo "Unexpected preparation path: $path" >&2; exit 1 ;;
             esac
             git ls-files --stage -- "$path" | awk '$1 != "100644" { exit 1 }'

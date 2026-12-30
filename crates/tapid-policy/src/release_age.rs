@@ -14,7 +14,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub const DEFAULT_COOLDOWN_SECONDS: u64 = 86_400;
 /// Upper bound for a configured cooldown (one year).
 pub const MAX_COOLDOWN_SECONDS: u64 = 365 * 86_400;
-const MAX_EXCEPTIONS: usize = 256;
+pub(crate) const MAX_EXCEPTIONS: usize = 256;
 const MAX_REASON_BYTES: usize = 256;
 
 pub const REASON_COOLDOWN: &str = "POLICY_RELEASE_AGE_COOLDOWN";
@@ -34,7 +34,9 @@ pub struct ReleaseAgeException {
     expires: i64,
 }
 
-fn deserialize_instant<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+pub(crate) fn deserialize_instant<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<i64, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Instant {
@@ -327,15 +329,15 @@ impl ReleaseAgePolicy {
     }
 }
 
-fn check_exact(package: &str, version: &str, reason: &str) -> Result<(), &'static str> {
+pub(crate) fn check_exact(package: &str, version: &str, reason: &str) -> Result<(), &'static str> {
     if package.is_empty() || package.len() > 214 || package.chars().any(char::is_whitespace) {
-        return Err("invalid package name in release-age bypass");
+        return Err("invalid package name in policy bypass");
     }
     if !is_exact_version(version) {
-        return Err("release-age bypass must name one exact version");
+        return Err("policy bypass must name one exact version");
     }
     if reason.trim().is_empty() || reason.len() > MAX_REASON_BYTES {
-        return Err("release-age bypass needs a reason of at most 256 bytes");
+        return Err("policy bypass needs a reason of at most 256 bytes");
     }
     Ok(())
 }
@@ -355,7 +357,7 @@ fn is_exact_version(version: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'+' | b'.'))
 }
 
-const MAX_LISTED: usize = 100;
+pub(crate) const MAX_LISTED: usize = 100;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Finding {

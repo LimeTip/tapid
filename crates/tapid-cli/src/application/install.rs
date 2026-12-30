@@ -32,6 +32,7 @@ pub(crate) struct ManifestEdit<'a> {
 #[derive(Debug)]
 pub(crate) struct InstallReport {
     pub(crate) release_age: Option<tapid_policy::release_age::ReleaseAgeReport>,
+    pub(crate) provenance: Option<Box<tapid_policy::provenance::ProvenanceReport>>,
     pub(crate) candidate_exclusions: crate::application::outcome::CandidateExclusions,
     pub(crate) package_count: usize,
     pub(crate) replayed: bool,
@@ -387,9 +388,11 @@ pub(crate) fn run_with_execution(
             .push(Warning::UnverifiedRegistryArtifactsAllowed);
     }
     let release_age_sink = overrides.release_age_sink.clone();
+    let provenance_sink = overrides.provenance_sink.clone();
     match perform_install(&mut session, request, overrides, report_replay_progress) {
         Ok((package_count, replayed)) => Ok(InstallReport {
             release_age: release_age_sink.report(),
+            provenance: provenance_sink.report().map(Box::new),
             candidate_exclusions: session.candidate_exclusions,
             package_count,
             replayed,
@@ -408,8 +411,10 @@ fn load_layered_config(
 ) -> Result<crate::registry::RegistryConfig, String> {
     let mut config = crate::registry::RegistryConfig::load(project_dir)?
         .with_release_age_sink(&overrides.release_age_sink)
+        .with_provenance_sink(&overrides.provenance_sink)
         .with_fix_index(overrides.fix_index.clone());
     config.layer_release_age(&overrides.release_age, overrides.invocation())?;
+    config.layer_provenance(&overrides.provenance, overrides.invocation())?;
     Ok(config)
 }
 

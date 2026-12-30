@@ -128,6 +128,7 @@ pub(crate) enum ExclusionReason {
     UndeclaredOptionalPeer,
     UnsupportedJsrAlias,
     ReleaseAgeCooldown,
+    ProvenanceDowngrade,
     ReleaseAgeTimesUnavailable,
 }
 
@@ -141,6 +142,7 @@ impl ExclusionReason {
             Self::UndeclaredOptionalPeer => "undeclared_optional_peer",
             Self::UnsupportedJsrAlias => "unsupported_jsr_alias",
             Self::ReleaseAgeCooldown => "release_age_cooldown",
+            Self::ProvenanceDowngrade => "provenance_downgrade",
             Self::ReleaseAgeTimesUnavailable => "release_age_times_unavailable",
         }
     }
