@@ -113,12 +113,17 @@ impl<T: HttpTransport> NpmRegistry<T> {
         {
             Ok(response) => response,
             // A packument over the response bound cannot give exact times. Keep the
-            // abbreviated candidates without times, so the caller reports them as
-            // unchecked instead of failing the whole install.
+            // abbreviated candidates without times, marked so the caller reports them as
+            // times-unavailable (held back under enforce) instead of failing the install.
             Err(crate::TransportError::TooLarge { .. })
                 if quiet_before.is_some() && !needs_libc =>
             {
-                return parse_npm_object(&self.origin, &name, abbreviated, allow_missing_integrity);
+                let mut artifacts =
+                    parse_npm_object(&self.origin, &name, abbreviated, allow_missing_integrity)?;
+                for artifact in &mut artifacts {
+                    artifact.publication_times_unavailable = true;
+                }
+                return Ok(artifacts);
             }
             Err(error) => return Err(RegistryClientError::Transport(error)),
         };
@@ -471,6 +476,7 @@ pub(super) fn parse_npm_object(
         artifacts.push(RegistryArtifact {
             published_at,
             has_attestation,
+            publication_times_unavailable: false,
             dist_tags: tags
                 .iter()
                 .filter(|(_, target)| *target == &version)
@@ -776,6 +782,8 @@ mod tests {
             .unwrap();
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].published_at, None);
+        // Marked, so the caller can tell this from a registry that sends no times.
+        assert!(artifacts[0].publication_times_unavailable);
     }
 
     struct AcceptAwareFake {

@@ -133,11 +133,20 @@ pub(super) fn normalize_record(
     package: &PackageRecord,
 ) -> Result<NormalizedRecord, CandidateRejection> {
     use DependencyCategory::*;
-    if package.release_age_hold {
-        return Err(CandidateRejection {
-            also_provenance: package.provenance_hold,
-            ..CandidateRejection::new(ExclusionReason::ReleaseAgeCooldown, None)
-        });
+    match package.release_age_hold {
+        super::ReleaseAgeHold::None => {}
+        super::ReleaseAgeHold::Cooldown => {
+            return Err(CandidateRejection {
+                also_provenance: package.provenance_hold,
+                ..CandidateRejection::new(ExclusionReason::ReleaseAgeCooldown, None)
+            });
+        }
+        super::ReleaseAgeHold::TimesUnavailable => {
+            return Err(CandidateRejection::new(
+                ExclusionReason::ReleaseAgeTimesUnavailable,
+                None,
+            ));
+        }
     }
     if package.provenance_hold {
         return Err(CandidateRejection::new(

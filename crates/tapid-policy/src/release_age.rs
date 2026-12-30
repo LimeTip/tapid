@@ -19,6 +19,10 @@ const MAX_REASON_BYTES: usize = 256;
 
 pub const REASON_COOLDOWN: &str = "POLICY_RELEASE_AGE_COOLDOWN";
 pub const REASON_UNKNOWN: &str = "POLICY_RELEASE_AGE_UNKNOWN";
+/// Publication times exist but could not be fetched, for example because the
+/// registry's full document exceeded the response bound. Unlike an absent time this
+/// can be provoked by a publisher, so it is never allowed silently.
+pub const REASON_TIMES_UNAVAILABLE: &str = "POLICY_RELEASE_AGE_TIMES_UNAVAILABLE";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -138,6 +142,9 @@ pub struct Candidate<'a> {
     /// "fixed in X and later" range does not: a malicious release published after
     /// the fix would otherwise ride the fast path.
     pub lowest_fixed_versions: &'a [&'a str],
+    /// The registry has times for this package but they could not be fetched. Such a
+    /// candidate is held back under `enforce` whatever `unknown-publication-time` says.
+    pub times_unavailable: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -281,12 +288,16 @@ impl ReleaseAgePolicy {
                 bypass: None,
             };
         }
-        if candidate.published_at.is_none() && self.unknown_publication_time == UnknownTime::Report
+        if candidate.published_at.is_none()
+            && !candidate.times_unavailable
+            && self.unknown_publication_time == UnknownTime::Report
         {
             return Verdict::Unchecked;
         }
         let code = if candidate.published_at.is_some() {
             REASON_COOLDOWN
+        } else if candidate.times_unavailable {
+            REASON_TIMES_UNAVAILABLE
         } else {
             REASON_UNKNOWN
         };
@@ -366,6 +377,7 @@ pub struct Tally {
     fast_path: Vec<Finding>,
     unchecked: Vec<Finding>,
     unchecked_count: u64,
+    times_unavailable_count: u64,
     kept_locked: u64,
     bypasses: Vec<Bypass>,
 }
@@ -408,8 +420,16 @@ impl Tally {
                     }
                 }
             }
-            Verdict::Warned { code } => list(&mut self.warned, &mut self.omitted, code),
+            Verdict::Warned { code } => {
+                if *code == REASON_TIMES_UNAVAILABLE {
+                    self.times_unavailable_count += 1;
+                }
+                list(&mut self.warned, &mut self.omitted, code);
+            }
             Verdict::Rejected { code } => {
+                if *code == REASON_TIMES_UNAVAILABLE {
+                    self.times_unavailable_count += 1;
+                }
                 self.held_back += 1;
                 list(&mut self.rejected, &mut self.omitted, code);
             }
@@ -438,6 +458,9 @@ pub struct ReleaseAgeReport {
     /// Candidates allowed because the registry gave no publication time.
     pub unchecked_count: u64,
     pub unchecked: Vec<Finding>,
+    /// Candidates whose publication times exist but could not be fetched. Exact even
+    /// when the listings below are truncated.
+    pub times_unavailable_count: u64,
     /// Why the security fast path is closed, or `None` when authenticated advisory
     /// evidence was supplied.
     pub fast_path_unavailable: Option<String>,
@@ -462,6 +485,7 @@ impl ReleaseAgePolicy {
             kept_locked: tally.kept_locked,
             unchecked_count: tally.unchecked_count,
             unchecked: tally.unchecked.clone(),
+            times_unavailable_count: tally.times_unavailable_count,
             fast_path_unavailable: None,
             rejected: tally.rejected.clone(),
             warned: tally.warned.clone(),

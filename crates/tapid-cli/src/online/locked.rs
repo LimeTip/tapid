@@ -325,7 +325,8 @@ pub(super) fn locked_records(
                 },
                 fixture: using_fixture,
                 published_at: None,
-                release_age_hold: false,
+                release_age_hold: ReleaseAgeHold::None,
+                publication_times_unavailable: false,
                 has_attestation: false,
                 provenance_hold: false,
             })

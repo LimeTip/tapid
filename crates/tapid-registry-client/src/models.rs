@@ -143,6 +143,10 @@ pub struct RegistryArtifact {
     /// The registry reports SLSA provenance for this version. Unverified: a
     /// claim in metadata, not evidence; `tapid-provenance` verifies the document.
     pub has_attestation: bool,
+
+    /// Times exist for this package but could not be fetched, because the full
+    /// document exceeded the response bound. Distinct from a registry that sends none.
+    pub publication_times_unavailable: bool,
     /// Dist-tags pointing to this exact version in the fetched packument.
     pub dist_tags: BTreeSet<String>,
     pub identity: RegistryPackageId,

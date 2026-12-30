@@ -697,7 +697,8 @@ fn named_record(name: &str, version: &str, dependencies: &[(&str, &str)]) -> Pac
         platform: PackagePlatform::unrestricted(),
         fixture: false,
         published_at: None,
-        release_age_hold: false,
+        release_age_hold: ReleaseAgeHold::None,
+        publication_times_unavailable: false,
         has_attestation: false,
         provenance_hold: false,
     }
@@ -1897,6 +1898,57 @@ fn an_agent_sees_why_every_candidate_was_held_back_and_how_to_proceed() {
 }
 
 #[test]
+fn versions_whose_times_could_not_be_fetched_are_held_back_and_named() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![timed("pkg", "1.0.0", None), timed("pkg", "1.1.0", None)];
+    for record in &mut records {
+        record.publication_times_unavailable = true;
+    }
+    let locked: BTreeSet<_> = [(
+        records[0].registry.clone(),
+        records[0].name.clone(),
+        records[0].version.clone(),
+    )]
+    .into();
+    apply_release_age(&mut records, &config, &locked, NOW);
+    // The locked version stays; the new one is held back, not passed as unchecked.
+    assert!(normalize_record(&records[0]).is_ok());
+    let rejection = normalize_record(&records[1]).err().unwrap();
+    assert_eq!(
+        rejection.reason,
+        crate::application::outcome::ExclusionReason::ReleaseAgeTimesUnavailable
+    );
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["times_unavailable_count"], 1);
+    assert_eq!(report["unchecked_count"], 0);
+    assert_eq!(
+        report["rejected"][0]["code"],
+        "POLICY_RELEASE_AGE_TIMES_UNAVAILABLE"
+    );
+
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "pkg".parse().unwrap(),
+        "1.1.0".parse().unwrap(),
+    )];
+    let error = resolution::resolve_with_fetch_routed_and_overrides(
+        &roots,
+        |parent, _| Ok(parent.clone()),
+        &BTreeMap::new(),
+        |_, _| Ok(records.clone()),
+        |_| {},
+    )
+    .err()
+    .expect("the only candidate is held back");
+    let message = error.to_string();
+    assert!(
+        message.contains("publication times could not be fetched"),
+        "{message}"
+    );
+    assert!(message.contains("tapid.toml"), "{message}");
+}
+
+#[test]
 fn versions_in_the_existing_lock_are_never_held_back() {
     let config = crate::registry::RegistryConfig::from_toml("").unwrap();
     let mut records = vec![timed("pkg", "1.1.0", Some(NOW - 60))];
@@ -2359,7 +2411,7 @@ fn a_possible_new_highest_without_a_publication_time_is_reported_unchecked() {
 #[test]
 fn a_version_held_by_both_rules_still_reports_the_provenance_hold() {
     let mut record = provenance_record("2.0.0", Some(NOW - 3600), false);
-    record.release_age_hold = true;
+    record.release_age_hold = ReleaseAgeHold::Cooldown;
     record.provenance_hold = true;
     let rejection = normalize_record(&record).err().unwrap();
     assert_eq!(
