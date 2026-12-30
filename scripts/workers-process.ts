@@ -1,6 +1,8 @@
 // Unix process-group ownership for the Workers consumer lane.
 import { spawn } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { get } from "node:http";
+import { createServer } from "node:net";
 import { writeFileSync } from "node:fs";
 import { once } from "node:events";
 export function isolatedEnvironment(
@@ -25,6 +27,27 @@ export function isolatedEnvironment(
     npm_config_registry: "https://registry.npmjs.org",
     NO_UPDATE_NOTIFIER: "1",
   };
+}
+// Wrangler opens internal servers on system-assigned ports before it binds the
+// requested one. A port below every supported system's ephemeral range (Linux
+// starts at 32768, macOS at 49152) cannot be handed to one of those servers.
+export async function fixedPort(): Promise<number> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const candidate = randomInt(20000, 30000);
+    if (await available(candidate)) return candidate;
+  }
+  throw new Error("no free port for the Workers runtime");
+}
+function available(port: number): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on("error", (error: NodeJS.ErrnoException) =>
+      error.code === "EADDRINUSE" ? resolve(false) : reject(error),
+    );
+    server.listen(port, "127.0.0.1", () => {
+      server.close((error) => (error ? reject(error) : resolve(true)));
+    });
+  });
 }
 function request(url: string): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {

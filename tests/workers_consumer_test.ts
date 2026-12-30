@@ -1,9 +1,11 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { join } from "node:path";
+import { createServer } from "node:net";
 import { temporary, read } from "./script-support.ts";
 import {
   assertServer,
+  fixedPort,
   isolatedEnvironment,
 } from "../scripts/workers-process.ts";
 test("tool environment excludes inherited credentials and overrides", () => {
@@ -47,24 +49,23 @@ for (const [name, program, expected] of [
       assert.equal(typeof read(log), "string");
     }),
   );
-import { createServer } from "node:net";
-async function freePort() {
+test("the server port is free and outside the system-assigned range", async () => {
+  const port = await fixedPort();
+  assert.ok(port >= 20000 && port < 30000, String(port));
   const server = createServer();
-  return await new Promise<number>((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const port = (server.address() as any).port;
-      server.close((error) => (error ? reject(error) : resolve(port)));
-    });
+    server.listen(port, "127.0.0.1", resolve);
   });
-}
+  await new Promise((resolve) => server.close(resolve));
+});
 for (const [body, expected] of [
   ["marker", null],
   ["wrong", "incorrect response"],
 ] as const)
   test("response assertion and cleanup: " + body, unix, () =>
     temporary(async (path) => {
-      const port = await freePort();
+      const port = await fixedPort();
       const pidFile = join(path, "pid");
       // Values travel as arguments so no test data is interpolated into code.
       const program = "const [file,body,port]=process.argv.slice(1);require('node:fs').writeFileSync(file,String(process.pid));require('node:http').createServer((q,r)=>r.end(body)).listen(Number(port),'127.0.0.1')";
@@ -128,7 +129,7 @@ test("output overflow fails and cleans up", unix, () =>
 );
 test("server descendants are terminated on failed response", unix, () =>
   temporary(async (path) => {
-    const port = await freePort(),
+    const port = await fixedPort(),
       file = join(path, "descendant");
     const program = "const [file,port]=process.argv.slice(1);const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'inherit'});require('node:fs').writeFileSync(file,String(child.pid));require('node:http').createServer((q,r)=>r.end('wrong')).listen(Number(port),'127.0.0.1')";
     await assert.rejects(

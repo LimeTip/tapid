@@ -12,25 +12,18 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { parseArgs } from "node:util";
 import { boundedProcess, digest } from "./check-doc-examples.ts";
 import { compare } from "./compare-consumer-package-graphs.ts";
-import { assertServer, isolatedEnvironment } from "./workers-process.ts";
+import {
+  assertServer,
+  fixedPort,
+  isolatedEnvironment,
+} from "./workers-process.ts";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const fixture = join(root, "examples/workers-consumer");
 const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
-async function port(): Promise<number> {
-  const server = createServer();
-  return new Promise((resolvePort, reject) => {
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const p = (server.address() as any).port;
-      server.close((error) => (error ? reject(error) : resolvePort(p)));
-    });
-  });
-}
 export async function checkWorkers(options: {
   binary: string;
   npmCli: string;
@@ -279,7 +272,7 @@ export async function checkWorkers(options: {
           path,
           env,
         );
-        const p = await port();
+        const p = await fixedPort();
         const response = await assertServer(
           [
             process.execPath,
