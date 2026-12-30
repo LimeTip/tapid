@@ -431,13 +431,52 @@ fn load_layered_config(
     project_dir: &Path,
     overrides: &super::dependency_scripts::ExecutionOverrides,
 ) -> Result<crate::registry::RegistryConfig, String> {
-    let mut config = crate::registry::RegistryConfig::load(project_dir)?
+    let config = load_reporting_config(project_dir, overrides)?;
+    // Whether a flag weakens the rule depends on the organization's, which only
+    // resolution reads; [`load_resolution_config`] judges the flags then.
+    if super::organization::token().is_some() {
+        // A replay never gets there, so refuse malformed values here. Interactively,
+        // layering checks the values without asking whether they weaken a rule.
+        let mut check = crate::registry::RegistryConfig::default();
+        let anyone = tapid_policy::release_age::Invocation::Interactive;
+        check.layer_release_age(&overrides.release_age, anyone)?;
+        check.layer_provenance(&overrides.provenance, anyone)?;
+        return Ok(config);
+    }
+    layer_flags(config, overrides)
+}
+
+fn load_reporting_config(
+    project_dir: &Path,
+    overrides: &super::dependency_scripts::ExecutionOverrides,
+) -> Result<crate::registry::RegistryConfig, String> {
+    Ok(crate::registry::RegistryConfig::load(project_dir)?
         .with_release_age_sink(&overrides.release_age_sink)
         .with_provenance_sink(&overrides.provenance_sink)
-        .with_fix_index(overrides.fix_index.clone());
+        .with_fix_index(overrides.fix_index.clone()))
+}
+
+fn layer_flags(
+    mut config: crate::registry::RegistryConfig,
+    overrides: &super::dependency_scripts::ExecutionOverrides,
+) -> Result<crate::registry::RegistryConfig, String> {
     config.layer_release_age(&overrides.release_age, overrides.invocation())?;
     config.layer_provenance(&overrides.provenance, overrides.invocation())?;
     Ok(config)
+}
+
+/// [`load_layered_config`] with the organization's rules between the committed file and
+/// the flags. Only resolution needs them, so a lockfile replay never contacts the portal.
+fn load_resolution_config(
+    project_dir: &Path,
+    overrides: &super::dependency_scripts::ExecutionOverrides,
+    warnings: &mut Vec<Warning>,
+) -> Result<crate::registry::RegistryConfig, String> {
+    let config = load_reporting_config(project_dir, overrides)?;
+    layer_flags(
+        super::organization::apply(config, super::organization::Cache::Update, warnings)?,
+        overrides,
+    )
 }
 
 fn perform_install(
@@ -708,8 +747,13 @@ fn perform_install(
         session.outcome.lifecycle.as_mut().unwrap().reason = Some("imported_lock");
     }
     if imported.is_some() || !offline && !frozen && !replay_existing {
-        let registry_config = load_layered_config(&project_dir, &overrides)
-            .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
+        // An imported lock already pins every version, so hydrating it resolves nothing.
+        let registry_config = if imported.is_some() {
+            load_layered_config(&project_dir, &overrides)
+        } else {
+            load_resolution_config(&project_dir, &overrides, &mut session.outcome.warnings)
+        }
+        .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
         let online::PreparedInstall {
             candidate_exclusions,
             mut lock,

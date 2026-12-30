@@ -9793,3 +9793,116 @@ fn malformed_release_age_flags_are_rejected_before_project_access() {
         assert_eq!(output.status.code(), Some(2), "{flag:?}");
     }
 }
+
+#[test]
+fn a_lockfile_replay_still_refuses_invalid_flags_with_an_organization_token() {
+    let project = tapid_test_support::TempProject::new("organization-replay").unwrap();
+    let home = tapid_test_support::TempHome::new("organization-replay").unwrap();
+    let output = organization_command(
+        project.path(),
+        home.path(),
+        &["install", "--offline", "--min-release-age", "0s"],
+    )
+    .output()
+    .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("out of range"), "{error}");
+}
+
+#[test]
+fn a_token_that_cannot_be_sent_is_not_reported_as_an_outage() {
+    let project = tapid_test_support::TempProject::new("organization-token").unwrap();
+    let home = tapid_test_support::TempHome::new("organization-token").unwrap();
+    project
+        .write("package.json", br#"{"name":"root","version":"1.0.0"}"#)
+        .unwrap();
+    let output = organization_command(project.path(), home.path(), &["install"])
+        .env("TAPID_ORG_TOKEN", "test-token\n")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("TAPID_ORG_TOKEN is not"), "{error}");
+}
+
+/// A command with an organization token and no way to reach the portal.
+fn organization_command(project: &Path, home: &Path, args: &[&str]) -> Command {
+    let mut command = command_support::command_in_home(project, home, args, true);
+    command
+        .env("TAPID_ORG_TOKEN", "test-token")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1");
+    command
+}
+
+#[test]
+fn hydrating_an_imported_lock_does_not_need_the_organization() {
+    let manifest = r#"{"name":"root","version":"1.0.0"}"#;
+    let digest = format!("sha256-{}", hex::encode(Sha256::digest(manifest)));
+    let npm = r#"{"name":"root","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"root","version":"1.0.0"}}}"#;
+    let lock = tapid_lockfile::ImportedNpmLockfile::import(npm, manifest, &digest)
+        .unwrap()
+        .to_json()
+        .unwrap();
+    for flag in ["--offline", "--frozen"] {
+        let project = tapid_test_support::TempProject::new("organization-imported").unwrap();
+        let home = tapid_test_support::TempHome::new("organization-imported").unwrap();
+        project.write("package.json", manifest.as_bytes()).unwrap();
+        project.write("tapid.lock", lock.as_bytes()).unwrap();
+        project
+            .write("tapid.toml", b"[policy]\norganization = \"required\"\n")
+            .unwrap();
+        let output = organization_command(project.path(), home.path(), &["install", flag])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{flag}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn unattended_flags_are_judged_against_the_organizations_rule() {
+    let project = tapid_test_support::TempProject::new("organization-flags").unwrap();
+    let home = tapid_test_support::TempHome::new("organization-flags").unwrap();
+    project
+        .write("package.json", br#"{"name":"root","version":"1.0.0"}"#)
+        .unwrap();
+    let install = |age: &str| {
+        let output = organization_command(
+            project.path(),
+            home.path(),
+            &["install", "--min-release-age", age],
+        )
+        .output()
+        .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    // The answer kept from an earlier install: a default of 6 hours, below the built-in 24.
+    let body = r#"{"rules":{"version":1,"release-age":{"mode":"enforce","overrules-repositories":false,"repository-exceptions":true,"cooldown-seconds":21600,"unknown-publication-time":"report","exceptions":[]}}}"#;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let caches = if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else {
+        ""
+    };
+    let cache = home.path().join(caches).join("tapid/organization");
+    fs::create_dir_all(&cache).unwrap();
+    let token = hex::encode(Sha256::digest(b"test-token"));
+    fs::write(
+        cache.join(format!("sha256-{token}.json")),
+        serde_json::json!({"fetched_at": now, "body": body}).to_string(),
+    )
+    .unwrap();
+    let (looser, error) = install("1h");
+    assert!(!looser);
+    assert!(error.contains("unattended runs cannot weaken"), "{error}");
+    let (stricter, error) = install("12h");
+    assert!(stricter, "{error}");
+}

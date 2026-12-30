@@ -13,6 +13,7 @@ pub(crate) mod explain;
 pub(crate) mod install;
 pub(crate) mod installer;
 pub(crate) mod lifecycle;
+mod organization;
 pub(crate) mod outcome;
 pub(crate) mod preview;
 mod release_record;

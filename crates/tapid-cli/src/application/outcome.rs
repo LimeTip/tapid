@@ -384,6 +384,7 @@ impl fmt::Display for LifecycleIdentity {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Warning {
+    CachedOrganizationRules,
     SecurityEvidenceUnavailable,
     UnapprovedDependencyScriptsAllowed,
     DependencyScriptsWithoutContainment,
@@ -404,6 +405,7 @@ pub(crate) enum Warning {
 impl Warning {
     pub(crate) fn code(&self) -> &'static str {
         match self {
+            Self::CachedOrganizationRules => "ORGANIZATION_RULES_CACHED",
             Self::SecurityEvidenceUnavailable => "POLICY_SECURITY_EVIDENCE_UNAVAILABLE",
             Self::UnapprovedDependencyScriptsAllowed => "UNAPPROVED_DEPENDENCY_SCRIPTS_ALLOWED",
             Self::DependencyScriptsWithoutContainment => "DEPENDENCY_SCRIPTS_WITHOUT_CONTAINMENT",
@@ -435,6 +437,7 @@ impl fmt::Display for Warning {
             );
         }
         f.write_str(match self {
+            Self::CachedOrganizationRules => "your organization's rules could not be refreshed; a copy from the last 7 days was used",
             Self::SecurityEvidenceUnavailable => "optional security evidence is unavailable; security coverage was not established",
             Self::UnapprovedDependencyScriptsAllowed => "dependency hook approval is bypassed for this invocation; generated outputs will not enter the verified build cache",
             Self::DependencyScriptsWithoutContainment => "dependency hooks execute without containment; they can access the host and leave surviving descendants; generated outputs will not enter the verified build cache",

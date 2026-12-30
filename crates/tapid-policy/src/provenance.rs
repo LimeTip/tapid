@@ -83,9 +83,40 @@ pub struct ProvenancePolicy {
     #[serde(default)]
     exceptions: Vec<ProvenanceException>,
     #[serde(skip)]
+    organization_exceptions: Vec<ProvenanceException>,
+    /// The organization overrules this project, so no flag may relax the rule.
+    #[serde(skip)]
+    overruled: bool,
+    #[serde(skip)]
+    project_exceptions_ignored: bool,
+    #[serde(skip)]
     flag_bypasses: Vec<Bypass>,
     #[serde(skip, default = "project_file")]
     source: PolicySource,
+}
+
+/// The organization's provenance rule. See [`crate::OrganizationRules`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct OrganizationProvenance {
+    mode: RuleMode,
+    overrules_repositories: bool,
+    /// Whether the project's own exceptions count while this rule overrules it.
+    repository_exceptions: bool,
+    window: Window,
+    exceptions: Vec<ProvenanceException>,
+}
+
+impl OrganizationProvenance {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        ProvenancePolicy {
+            mode: self.mode,
+            window: self.window,
+            exceptions: self.exceptions.clone(),
+            ..ProvenancePolicy::built_in()
+        }
+        .validate()
+    }
 }
 
 fn project_file() -> PolicySource {
@@ -147,13 +178,55 @@ impl ProvenancePolicy {
             mode: RuleMode::Enforce,
             window: default_window(),
             exceptions: Vec::new(),
+            organization_exceptions: Vec::new(),
+            overruled: false,
+            project_exceptions_ignored: false,
             flag_bypasses: Vec::new(),
             source: PolicySource::Default,
         }
     }
 
+    /// Combines the committed rule with the organization's. Apply before flags.
+    pub fn under_organization(&self, organization: &OrganizationProvenance) -> Self {
+        let mut combined = self.clone();
+        combined.organization_exceptions = organization.exceptions.clone();
+        let committed = self.source == PolicySource::ProjectFile;
+        if !organization.overrules_repositories {
+            if !committed {
+                combined.mode = organization.mode;
+                combined.window = organization.window;
+                combined.source = PolicySource::Organization;
+            }
+            return combined;
+        }
+        // The window of a rule that is off says nothing, so it does not take part.
+        let longer = organization.window.horizon_seconds() > self.window.horizon_seconds();
+        if !committed || !self.runs() || (organization.mode != RuleMode::Off && longer) {
+            combined.window = organization.window;
+        }
+        combined.mode = if committed {
+            self.mode.stricter(organization.mode)
+        } else {
+            organization.mode
+        };
+        // A rule the organization turned off demands nothing, so nothing can fall below it.
+        combined.overruled = organization.mode != RuleMode::Off;
+        combined.project_exceptions_ignored =
+            combined.overruled && !organization.repository_exceptions;
+        if combined.project_exceptions_ignored {
+            combined.exceptions.clear();
+        }
+        combined.source = PolicySource::Organization;
+        combined
+    }
+
     pub fn source(&self) -> PolicySource {
         self.source
+    }
+
+    /// An exception in the project's file does not count, because the organization overrules it.
+    pub fn project_exceptions_ignored(&self) -> bool {
+        self.project_exceptions_ignored
     }
 
     pub fn mode(&self) -> RuleMode {
@@ -203,6 +276,11 @@ impl ProvenancePolicy {
                     window.horizon_seconds() < self.window.horizon_seconds()
                 }))
             || !overlay.bypasses.is_empty();
+        if relaxes && self.overruled {
+            return Err(LayerError(
+                "your organization's provenance rule overrules this project; flags can only make it stricter",
+            ));
+        }
         if relaxes && invocation == Invocation::Unattended {
             return Err(LayerError(
                 "unattended runs cannot weaken provenance policy; change the committed policy instead",
@@ -261,18 +339,23 @@ impl ProvenancePolicy {
     }
 
     fn bypass_for(&self, candidate: &Candidate<'_>, now: i64) -> Option<Bypass> {
-        let file = self
-            .exceptions
-            .iter()
-            .find(|e| {
-                e.package == candidate.package && e.version == candidate.version && now < e.expires
-            })
-            .map(|e| Bypass {
-                package: e.package.clone(),
-                version: e.version.clone(),
-                reason: e.reason.clone(),
-                source: BypassSource::PolicyFile,
-            });
+        let committed = |exceptions: &[ProvenanceException], source| {
+            exceptions
+                .iter()
+                .find(|e| {
+                    e.package == candidate.package
+                        && e.version == candidate.version
+                        && now < e.expires
+                })
+                .map(|e| Bypass {
+                    package: e.package.clone(),
+                    version: e.version.clone(),
+                    reason: e.reason.clone(),
+                    source,
+                })
+        };
+        let file = committed(&self.organization_exceptions, BypassSource::Organization)
+            .or_else(|| committed(&self.exceptions, BypassSource::PolicyFile));
         file.or_else(|| {
             self.flag_bypasses
                 .iter()
@@ -376,6 +459,9 @@ impl Tally {
 /// about, and every bypass with its reason and source.
 #[derive(Clone, Debug, Serialize)]
 pub struct ProvenanceReport {
+    /// An exception in the project's file would not count, because the organization overrules it.
+    #[serde(skip)]
+    pub project_exceptions_ignored: bool,
     pub rule: &'static str,
     pub mode: RuleMode,
     pub source: PolicySource,
@@ -403,6 +489,7 @@ pub struct ProvenanceReport {
 impl ProvenancePolicy {
     pub fn report(&self, tally: &Tally) -> ProvenanceReport {
         ProvenanceReport {
+            project_exceptions_ignored: self.project_exceptions_ignored,
             rule: "provenance",
             mode: self.mode,
             source: self.source,

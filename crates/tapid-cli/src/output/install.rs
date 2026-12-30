@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const ORGANIZATION_EXCEPTIONS: &str = "your organization's rules decide this. To allow one version, ask an organization admin to add an exception.";
+
 pub(crate) struct Reporter {
     started: Instant,
     last: Option<(u8, Duration, String)>,
@@ -167,7 +169,9 @@ impl Reporter {
                     "Release age: an urgent security fix waits out the cooldown too ({reason})."
                 ));
             }
-            if let Some(first) = report.rejected.first() {
+            if report.project_exceptions_ignored {
+                lines.push(format!("Release age: {ORGANIZATION_EXCEPTIONS}"));
+            } else if let Some(first) = report.rejected.first() {
                 let package = crate::application::outcome::sanitize(&first.package);
                 let version = crate::application::outcome::sanitize(&first.version);
                 lines.push(format!(
@@ -259,7 +263,9 @@ impl Reporter {
                 report.held_back,
                 list(&report.rejected)
             ));
-            if let Some(first) = report.rejected.first() {
+            if report.project_exceptions_ignored {
+                lines.push(format!("Provenance: {ORGANIZATION_EXCEPTIONS}"));
+            } else if let Some(first) = report.rejected.first() {
                 let package = crate::application::outcome::sanitize(&first.package);
                 let version = crate::application::outcome::sanitize(&first.version);
                 lines.push(format!(
@@ -436,6 +442,29 @@ mod tests {
             crate::registry::RegistryConfig::from_toml(&snippet).is_ok(),
             "{snippet}"
         );
+    }
+
+    #[test]
+    fn an_overruled_project_is_sent_to_its_admin_not_to_its_own_file() {
+        use tapid_policy::{provenance, release_age};
+        let mut age = release_age::ReleaseAgePolicy::built_in().report(&Default::default());
+        let mut attested = provenance::ProvenancePolicy::built_in().report(&Default::default());
+        (age.held_back, age.project_exceptions_ignored) = (1, true);
+        age.fast_path_unavailable = Some("RELEASE_AGE_FAST_PATH_NO_PROVIDER".into());
+        (attested.held_back, attested.project_exceptions_ignored) = (1, true);
+        age.rejected = vec![release_age::Finding {
+            package: "left-pad".into(),
+            version: "1.3.1".into(),
+            code: "POLICY_RELEASE_AGE_COOLDOWN",
+        }];
+        for lines in [
+            Reporter::release_age_lines(Some(&age)),
+            Reporter::provenance_lines(Some(&attested)),
+        ] {
+            let text = lines.join("\n");
+            assert!(text.contains("organization admin"), "{text}");
+            assert!(!text.contains("tapid.toml"), "{text}");
+        }
     }
 
     #[test]

@@ -207,6 +207,7 @@ fn inspect(
     let preserve =
         matches!(mode, InstallMode::Online) || update.is_some_and(|request| request.named);
     let mut updated_manifest = None;
+    let mut organization_warnings = Vec::new();
     let mut candidate_exclusions = super::outcome::CandidateExclusions::default();
 
     let policy = &inputs.policy;
@@ -260,6 +261,13 @@ fn inspect(
             "lockfile",
         )
     } else {
+        // A preview writes nothing, so it reads cached organization rules without refreshing them.
+        let config = &super::organization::apply(
+            config.clone(),
+            super::organization::Cache::ReadOnly,
+            &mut organization_warnings,
+        )
+        .map_err(|e| OperationalError::new(ErrorKind::RegistryConfiguration, e))?;
         let (graph, count, saved, exclusions) = online::resolve_preview_graph(
             project,
             &manifest,
@@ -327,6 +335,7 @@ fn inspect(
         })
         .collect();
     let mut outcome = OperationOutcome::unchanged(project);
+    outcome.warnings.extend(organization_warnings);
     if allow_unverified {
         outcome
             .warnings

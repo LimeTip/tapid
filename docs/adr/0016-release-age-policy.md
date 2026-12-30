@@ -26,8 +26,9 @@ words in place of `required` and `advisory`.
 Layers, weakest authority last: committed `tapid.toml`, then flags. A flag layer may
 always tighten. It may relax (warn or off, a shorter cooldown, a bypass) only when
 Tapid runs at a terminal and `CI` is unset. Agents and CI weaken policy only through a
-reviewed change to the committed file. User configuration and organization policy are
-later layers and are not implemented.
+reviewed change to the committed file. Organization rules are a layer over the
+committed file, described in [ADR 0020](0020-organization-rules.md). User configuration is
+not implemented.
 
 The rule is on by default. A project that commits no `[policy.release-age]` gets
 `enforce` with a 24 hour cooldown, and the report says `source: "default"`. A project

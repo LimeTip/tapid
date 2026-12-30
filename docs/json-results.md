@@ -921,12 +921,15 @@ fix an advisory in the locked version (`package`, `held_back_version`, `locked_v
 Hints never change what was selected or held back. `times_unavailable_count` counts candidates whose publication times exist but could not
 be fetched (the full document exceeded the response bound). They are held back under
 `enforce`, with `rejected[].code` `POLICY_RELEASE_AGE_TIMES_UNAVAILABLE`, and are not
-counted as unchecked. `source` is `default` or `project_file`. `evaluated` and `held_back` count candidate
+counted as unchecked. `source` is `default`, `project_file` or `organization`.
+`organization` means the organization's rule applies, alone or combined with the project's.
+The warning `ORGANIZATION_RULES_CACHED` means the portal could not be
+reached and a copy of the organization's rules from the last 7 days was used. `evaluated` and `held_back` count candidate
 versions fetched this run, not selected packages; `kept_locked` counts candidates the
 existing lockfile selected, which are never held back. `unchecked` lists candidates
 allowed without a publication time, and `fast_path_unavailable` is `null` when
 authenticated advisory evidence was supplied. `rejected`, `warned`, `fast_path` and `bypasses` list at most 100 entries
-each; `omitted` counts the rest. `source` is `policy_file` or `flag`. `code` is
+each; `omitted` counts the rest. A bypass's `source` is `policy_file`, `organization` or `flag`. `code` is
 `POLICY_RELEASE_AGE_COOLDOWN`, or `POLICY_RELEASE_AGE_UNKNOWN` when the registry gave no
 publication time. A held-back candidate also appears under `candidate_exclusions` with
 reason `release_age_cooldown` when it matters to a failed or narrowed resolution.
