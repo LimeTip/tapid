@@ -264,6 +264,110 @@ async function publishedFixture(
   });
 }
 const inventory = json(join(root, "docs/examples/contracts.json"));
+
+test("agent bootstrap recipes require a version and check it before use", () => {
+  const guide = read(join(root, "docs/agent-bootstrap.md"));
+  assert.match(guide, /\*\*Network:\*\*.*\*\*Credentials:\*\*.*\*\*Filesystem:\*\*.*\*\*Required hooks/s);
+  const posix = guide.match(/```sh\n([\s\S]*?)\n```/);
+  assert.ok(posix, "bootstrap guide must contain a POSIX recipe");
+  const syntax = spawnSync("sh", ["-n"], { input: posix[1], encoding: "utf8" });
+  assert.equal(syntax.status, 0, syntax.stderr);
+  assert.doesNotMatch(posix[1], /^TAPID_VERSION=/m, "the recipe must not pin a release");
+  const powershell = guide.match(/```powershell\n([\s\S]*?)\n```/);
+  assert.ok(powershell, "bootstrap guide must contain a PowerShell recipe");
+  assert.match(powershell[1], /if \(-not \$version\) \{ throw/);
+  assert.doesNotMatch(powershell[1], /-ConfigurePath/);
+  const versionExitCheck = powershell[1].indexOf("if ($LASTEXITCODE -ne 0)");
+  const versionMatch = powershell[1].indexOf("if ($actualVersion -ne $expectedVersion)");
+  const digest = powershell[1].indexOf("Get-FileHash");
+  const init = powershell[1].indexOf(" init");
+  assert.ok(versionExitCheck >= 0 && versionExitCheck < versionMatch);
+  assert.ok(versionMatch < digest && digest < init);
+  assert.match(powershell[1], /\$actualVersion\nGet-FileHash/);
+});
+
+test("POSIX agent bootstrap keeps the project in its workspace and installer in an isolated home", unix, async () => {
+  await temporary(async (path) => {
+    const workspace = join(path, "workspace");
+    const originalHome = join(path, "home");
+    const fakeBin = join(path, "bin");
+    mkdirSync(workspace);
+    mkdirSync(originalHome);
+    mkdirSync(fakeBin);
+    const guide = read(join(root, "docs/agent-bootstrap.md"));
+    const posix = guide.match(/```sh\n([\s\S]*?)\n```/);
+    assert.ok(posix, "bootstrap guide must contain a POSIX recipe");
+    const curl = join(fakeBin, "curl");
+    write(curl, `#!/bin/sh
+set -eu
+[ -z "\${TAPID_RELEASE_RECORD_URL:-}" ] || exit 41
+[ -z "\${TAPID_RELEASE_BASE_URL:-}" ] || exit 42
+[ -z "\${TAPID_RELEASE_DISCOVERY_URL:-}" ] || exit 43
+[ -z "\${TAPID_REPO:-}" ] || exit 44
+cat > "$4" <<'INSTALLER'
+#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --install-dir) install_dir="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "$install_dir"
+cat > "$install_dir/tapid" <<'TAPID'
+#!/bin/sh
+case "$1" in
+  --version) printf 'tapid 9.8.7\\n' ;;
+  init) printf '{"name":"workspace-probe"}\\n' > package.json ;;
+esac
+TAPID
+chmod +x "$install_dir/tapid"
+INSTALLER
+`);
+    chmodSync(curl, 0o755);
+    const { TAPID_VERSION: _inherited, ...inherited } = process.env;
+    const unset = spawnSync("sh", ["-c", posix[1]], {
+      cwd: workspace,
+      env: { ...inherited, HOME: originalHome },
+      encoding: "utf8",
+    });
+    assert.notEqual(unset.status, 0);
+    assert.match(unset.stderr, /set the approved release/);
+    assert.deepEqual(readdirSync(workspace), []);
+    const result = spawnSync("sh", ["-c", posix[1]], {
+      cwd: workspace,
+      env: {
+        ...inherited,
+        TAPID_VERSION: "v9.8.7",
+        HOME: originalHome,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        TAPID_RELEASE_RECORD_URL: "https://invalid.example/record",
+        TAPID_RELEASE_BASE_URL: "https://invalid.example/releases",
+        TAPID_RELEASE_DISCOVERY_URL: "https://invalid.example/discovery",
+        TAPID_REPO: "untrusted/override",
+      },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /tapid 9\.8\.7/);
+
+    const taskRoots = readdirSync(workspace).filter(name => name.startsWith(".tapid-agent-task."));
+    assert.equal(taskRoots.length, 1);
+    const taskRoot = join(workspace, taskRoots[0]);
+    const projectNames = readdirSync(join(taskRoot, "work"));
+    assert.equal(projectNames.length, 1);
+    const project = join(taskRoot, "work", projectNames[0]);
+    assert.equal(existsSync(join(project, "package.json")), true);
+
+    const taskHomes = readdirSync(originalHome).filter(name => name.startsWith(".tapid-agent-home."));
+    assert.equal(taskHomes.length, 1);
+    const taskHome = join(originalHome, taskHomes[0]);
+    const installDir = join(taskHome, ".local", "share", "tapid", "v9.8.7", taskRoots[0], "bin");
+    assert.equal(existsSync(join(installDir, "tapid")), true);
+    assert.equal(existsSync(join(installDir, "..", "install.sh")), true);
+    assert.equal(existsSync(join(project, ".local")), false);
+  });
+});
 const upgradeCapability = inventory.capabilities.find(c => c.id === "self-upgrade");
 const reviewedTags: string[] = upgradeCapability.expected_releases;
 const knownTags: string[] = [...new Set<string>(inventory.examples.flatMap(example =>
