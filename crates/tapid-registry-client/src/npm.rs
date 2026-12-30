@@ -70,10 +70,16 @@ impl<T: HttpTransport> NpmRegistry<T> {
         } else {
             NPM_INSTALL_V1_ACCEPT
         };
-        let response = self
-            .transport
-            .get_with_accept(&url, accept)
-            .map_err(RegistryClientError::Transport)?;
+        let response = match self.transport.get_with_accept(&url, accept) {
+            Ok(response) => response,
+            // A packument over the response bound cannot give times. Fall back to the
+            // abbreviated form, whose candidates have no publication time and so are
+            // reported as unchecked rather than failing the whole install.
+            Err(crate::TransportError::TooLarge { .. }) if publication_times => {
+                return self.fetch_inner(package, allow_missing_integrity, false);
+            }
+            Err(error) => return Err(RegistryClientError::Transport(error)),
+        };
         if response.status == 404 {
             // A package may exist only in obsolete dependency metadata. Treat
             // an exact not-found response as no candidates so graph selection
@@ -662,6 +668,45 @@ mod tests {
                 body,
             })
         }
+    }
+
+    struct OversizedFullFake {
+        abbreviated: Vec<u8>,
+    }
+    impl HttpTransport for OversizedFullFake {
+        fn get(&self, _url: &str) -> Result<HttpResponse, TransportError> {
+            panic!("npm metadata must use accept-aware requests")
+        }
+        fn get_with_accept(
+            &self,
+            _url: &str,
+            accept: &str,
+        ) -> Result<HttpResponse, TransportError> {
+            match accept {
+                "application/json" => Err(TransportError::TooLarge { limit: 1 }),
+                _ => Ok(HttpResponse {
+                    status: 200,
+                    content_type: Some("application/json".into()),
+                    body: self.abbreviated.clone(),
+                }),
+            }
+        }
+    }
+
+    #[test]
+    fn an_oversized_full_packument_falls_back_to_unknown_publication_times() {
+        let integrity = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+        let abbreviated = serde_json::to_vec(&serde_json::json!({
+            "name":"foo","versions":{"1.0.0":{"name":"foo","version":"1.0.0",
+            "dist":{"tarball":"https://cdn.example/1.tgz","integrity":integrity}}}
+        }))
+        .unwrap();
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let artifacts = NpmRegistry::new(&OversizedFullFake { abbreviated }, origin)
+            .fetch_with_publication_times("foo", false)
+            .unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].published_at, None);
     }
 
     struct AcceptAwareFake {
