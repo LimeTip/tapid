@@ -111,7 +111,7 @@ Released Tapid 0.0.10 first attempts signed discovery, then uses the canonical G
 This historical one-time cutover was completed for 0.0.11. Subsequent releases generate the record and installers in the release workflow and need no website edit. The steps below preserve the rollout contract for investigation or a future provider migration.
 
 1. Review the client, installers, publisher, website routes, and tests together. Prepare the website change, but do not deploy the new default installer redirects while the latest public release lacks `tapid-release-v1.tsv`.
-2. Build and review the first eleven-asset draft. Verify the record and signature against all six downloaded archives, including version, immutable URLs, sizes, and hashes. Keep existing public installation working during draft review.
+2. Build and review the first eleven-asset draft (the original rollout included an Intel macOS archive). Verify the record and signature against all six downloaded archives, including version, immutable URLs, sizes, and hashes. Keep existing public installation working during draft review.
 3. Publish the reviewed draft after approval. Deploy the prepared record/signature routes and generated installer redirects at the controlled cutover, then verify the latest and explicit-version public record routes and public installation. The route returns 404 before a record-bearing release is public, so source tests alone cannot prove this step.
 4. Require the public smoke evidence described below. If the automatic publication run raced the website cutover, rerun the original release-event workflow run after the routes and installer redirects are deployed, and retain both attempts. A new manual dispatch does not satisfy the crates.io gate, which requires a successful `release` event run with the exact release title and tag commit.
 5. Verify an installed 0.0.10 upgrades through its existing GitHub fallback to the new binary, then repeats through the new record path with an already-up-to-date result. Keep historical `/stable.json` behavior unchanged; placing unsigned metadata there breaks released signed-discovery clients.
@@ -135,13 +135,13 @@ The automatic lane uses these boundaries:
 1. A normal release PR reviews versions, dependency requirements, lockfiles, notes, and release intent.
 2. Merging starts candidate preparation on protected `main`; it does not immediately publish.
 3. The candidate summary binds the selected source commit, archive and installer bytes, notes, and exact crate plan. Required checks and package compatibility run before approval. The required `Release intent freshness` PR status and strict up-to-date protection prevent merging an intent analyzed from stale `main`.
-4. A `stable-release` reviewer authorizes the entire candidate, including later GitHub and crates.io publication. The reviewer may be the maintainer who started the run ([ADR 0012](adr/0012-maintainer-self-approved-releases.md)).
+4. A listed releaser (`docs/releases/authorized-releasers.json`, [ADR 0018](adr/0018-releaser-allowlist-authorization.md)) who starts the run authorizes the entire candidate, including later GitHub and crates.io publication. An optional `stable-release` reviewer adds an approval wait.
 5. The workflow signs, creates or safely resumes the draft, and verifies its exact assets before automatic promotion.
 6. Public installer and upgrade smoke must pass before automatic crates.io publication.
 7. The main-only `crates-io-release` environment retains its OIDC identity. Once the reviewed setup is active, it has no second reviewer requirement.
 8. Independent public and registry read-back determine completion.
 
-This deliberately replaces the former separate publication approvals. Do not remove an environment reviewer until the reviewed automatic gate is live and its configuration is verified. See [ADR 0007](adr/0007-one-candidate-one-release-approval.md).
+This deliberately replaces the former separate publication approvals. The releaser allowlist replaced the `stable-release` approval in ADR 0018; remove that reviewer only after the allowlist change is on `main`. See [ADR 0007](adr/0007-one-candidate-one-release-approval.md).
 
 ## Historical manual procedure and recovery checks
 
@@ -231,9 +231,9 @@ The tag-triggered workflow must:
 - refetch and validate the remote annotated tag object;
 - require the peeled commit to belong to `main`;
 - check out the exact peeled commit for metadata validation and every build;
-- build the six native targets on Linux, macOS, and Windows runners;
+- build the five native targets on Linux, macOS, and Windows runners;
 - execute each native binary and require `tapid <version>`;
-- produce six platform archives;
+- produce five platform archives;
 - aggregate artifacts by explicit name pattern;
 - create one new draft release only when no release already matches the tag;
 - retain the numeric release ID returned by creation;
@@ -241,7 +241,7 @@ The tag-triggered workflow must:
 - require exactly one matching release whose ID equals the create response;
 - generate `tapid-release-v1.tsv` from the immutable archive bytes;
 - generate its `tapid-release-v1.tsv.sig` sidecar with the protected release key;
-- upload and read back the exact eleven-asset set.
+- upload and read back the exact ten-asset set.
 
 Warnings and notices are evidence, not harmless decoration. Inspect the workflow annotations even when every job is green. Upgrade deprecated action runtimes and validate announced runner-image migrations in an ordinary pull request before their deadlines.
 
@@ -254,7 +254,6 @@ A draft is not public and some tag-based REST endpoints return 404 for drafts. L
 The expected asset set is exactly:
 
 - `tapid-<version>-aarch64-apple-darwin.tar.gz`
-- `tapid-<version>-x86_64-apple-darwin.tar.gz`
 - `tapid-<version>-aarch64-unknown-linux-gnu.tar.gz`
 - `tapid-<version>-x86_64-unknown-linux-gnu.tar.gz`
 - `tapid-<version>-aarch64-pc-windows-msvc.tar.gz`
@@ -265,21 +264,37 @@ The expected asset set is exactly:
 - `install.sh`
 - `install.ps1`
 
-This is eleven assets for the new release flow. Historical releases through 0.0.10 have seven assets and no release record. Public smoke uses those releases' original installer scripts pinned to their resolved commit SHA. New releases use the generated installer assets; the same distinction applies when comparing the public website installer with latest. Recovery must use the asset contract of the original tagged workflow; never add metadata to a published historical release.
+This is ten assets for the new release flow. Releases through 0.0.15 also include an Intel macOS archive (`x86_64-apple-darwin`), for six archives and eleven assets; it is no longer built because Intel Macs are end of life, and tooling selects the archive set from the release version. Historical releases through 0.0.10 have seven assets and no release record. Public smoke uses those releases' original installer scripts pinned to their resolved commit SHA. New releases use the generated installer assets; the same distinction applies when comparing the public website installer with latest. Recovery must use the asset contract of the original tagged workflow; never add metadata to a published historical release.
+
+### Releasing without the Apple Silicon archive
+
+GitHub's hosted Apple Silicon runners can be unavailable for days, and a release must not wait for them. The Apple Silicon archive (`aarch64-apple-darwin`) is the only optional target.
+
+Merging the release PR starts a push run that cannot pass `omit_apple_silicon`, so it always builds every archive. To ship without Apple Silicon, cancel that push run as soon as it starts (it waits for CI on the merge commit, then tags the same commit and builds; it creates no draft before the candidate job, and the dispatched run reuses the tag because the commit matches), then dispatch **Release Tapid** from `main` with `omit_apple_silicon` set and no `release_tag`. Do not merge anything else to `main` in between: the dispatch must run on the release merge commit. A run that is dispatched under another account fails the releaser check before signing. The coordinator passes `omitted_targets=aarch64-apple-darwin` to the build, the candidate, and the draft verification. The release then has four archives and nine assets, and the unsigned candidate lists exactly those assets. With no approval click, signing follows the releaser check as soon as the candidate is assembled, so cancel the push run before its build completes. If the macOS build job is merely stuck in the queue, cancelling it loses nothing, because the candidate job only starts after every build job succeeds.
+
+After approval every stage works from the approved list instead of a hardcoded one: the signed candidate's asset names drive draft creation, attestation, publication and the completion ledger's required platform jobs, and the signed record's rows drive public smoke. Only the Apple Silicon archive may be absent from any of these lists. A missing Linux or Windows archive is not an omission and still fails every exact-set check. A recovery run of a release that omitted the archive must set `omit_apple_silicon` again, or the draft no longer matches and verification fails. The macOS public smoke leg runs only when the selected, latest, and previous releases ship the archive.
+
+A published release is immutable and signed, so the Apple Silicon archive cannot be added to it later. It returns with the next release, which builds it again when a runner is available.
+
+On a Mac with no archive, `install.sh` and `tapid upgrade` stop with a message that points to `cargo install tapid --locked` (builds from source).
+
+### Homebrew source formula
+
+`node --experimental-strip-types tools/release/homebrew.ts vX.Y.Z <full-commit-sha> Formula/tapid.rb` renders a formula that builds the tag from source with the locked dependency graph. It pins the tag and its commit, so a moved tag is rejected by Homebrew. It needs no archive from GitHub, so it works for releases without the Apple Silicon build. A source build downloads Rust and compiles, which takes minutes. Publish the generated file to the tap repository `LimeTip/homebrew-tapid`. That repository does not exist yet, so no installer or upgrade message points to it.
 
 Before publication:
 
 1. Require `draft=true`, `prerelease=false`, the exact tag, and the expected release ID.
-2. Require exactly eleven assets and no unexpected names for a new release.
+2. Require exactly ten assets (eleven for releases through 0.0.15) and no unexpected names for a new release. A release that declared the Apple Silicon omission has nine.
 3. Record every asset ID, name, and provider-reported size.
 4. Download every asset from GitHub by numeric asset ID into a fresh directory.
 5. Compare each downloaded size with the provider-reported size.
-6. Verify all six archives against the downloaded `SHA256SUMS`. Regenerate both installers with `tools/release/bootstrap.ts` from these downloaded archives and the exact release download base URL, then compare their bytes with the draft's installer assets.
+6. Verify every archive the release lists (five, or four when Apple Silicon was omitted) against the downloaded `SHA256SUMS`. Regenerate both installers with `tools/release/bootstrap.ts` from these downloaded archives and the exact release download base URL, then compare their bytes with the draft's installer assets.
 7. Require each archive to contain exactly one regular file named `tapid` or `tapid.exe`, as appropriate.
 8. Execute the locally compatible downloaded binary and require `tapid <version>`.
 9. Correlate the other binaries with successful native build jobs that executed the version check.
 10. Review `docs/releases/<version>.md` and require the draft body to match it exactly.
-11. Parse the release record and compare all six rows with the downloaded archive names, byte counts, SHA-256 values, and immutable public download URLs. Require its version to match the tag.
+11. Parse the release record and compare every row (five, or four when Apple Silicon was omitted) with the downloaded archive names, byte counts, SHA-256 values, and immutable public download URLs. Require its version to match the tag.
 
 On macOS, checksum verification can use:
 
@@ -335,7 +350,7 @@ Immediately verify through an unauthenticated API request that:
 - the public release ID is the reviewed draft ID;
 - `tag_name` equals the intended tag;
 - `draft=false` and `prerelease=false`;
-- the exact eleven assets remain present for the new release;
+- the exact ten assets remain present for the new release;
 - the release is immutable when repository release immutability is enabled;
 - the remote annotated tag object and peeled commit are unchanged.
 
@@ -362,7 +377,7 @@ Public smoke first runs a Linux public-inventory job, using the captured selecte
 and latest tags and source commits. Public GitHub metadata and asset reads send
 no credentials. Both selected and latest releases must explicitly be public,
 stable, and immutable in GitHub metadata. The current protocol requires exactly `expectedAssets(tag)` from
-`tools/release/candidate.ts`, including all six archives. A source-built read-only
+`tools/release/candidate.ts`, including every archive for that release's version. A source-built read-only
 verifier authenticates the production signature and checks each archive's original
 members without executing foreign binaries. The record and checksum generators
 bind the downloaded bytes, sizes, versions, and immutable URLs. Owned versioned
@@ -452,7 +467,7 @@ Review the exact missing package/version sequence. Every package in that plan mu
 The GitHub environment must:
 
 - allow the workflow run from `main`;
-- require approval from a configured reviewer, who may be the dispatching maintainer.
+- require the run to be started by a listed releaser (and an approval, only if an optional reviewer is configured).
 
 Dispatch the trusted workflow from `main` only after separate explicit approval:
 
@@ -558,10 +573,10 @@ Do not dispatch the create-only workflow again and do not create a duplicate rel
 1. Identify the existing draft by listing all releases and recording its numeric ID.
 2. Confirm the draft tag and ID correspond to the failed create response.
 3. Download only successful build artifacts from the exact failed run.
-4. Require all six expected archives and reject extra files.
+4. Require all expected archives (five, or six for releases through 0.0.15) and reject extra files.
 5. Generate and verify `SHA256SUMS` from those exact bytes. For the new release flow, also generate the release record using that version's immutable public download directory.
 6. Inspect archive layout and correlate native version checks with the build logs.
-7. List assets already attached to the draft by numeric release ID. Require their names to be a unique subset of the expected asset set and reject unexpected or duplicate names. Use eleven assets for the new flow or seven for a historical tagged workflow.
+7. List assets already attached to the draft by numeric release ID. Require their names to be a unique subset of the expected asset set and reject unexpected or duplicate names. Use ten assets for the new flow, eleven for record-bearing releases through 0.0.15, or seven for a historical tagged workflow.
 8. Download every existing asset by numeric asset ID. Require its size and SHA-256 to match the corresponding locally recovered file exactly. Stop on any mismatch; never overwrite or delete an ambiguous asset.
 9. Upload only expected names that are not already present, using the existing numeric release ID.
 10. Download every resulting asset back by numeric asset ID.
@@ -660,7 +675,7 @@ machine-wide installation, public availability, or production support.
 
 | Requested capability | Current implementation or disposition |
 | --- | --- |
-| Versioned native releases | [Publication workflow](../.github/workflows/release-publication.yml): `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`, `aarch64-pc-windows-msvc`, `x86_64-pc-windows-msvc`. Each archive is `tapid-VERSION-TARGET.tar.gz`, including Windows. |
+| Versioned native releases | [Publication workflow](../.github/workflows/release-publication.yml): `aarch64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`, `aarch64-pc-windows-msvc`, `x86_64-pc-windows-msvc`. Each archive is `tapid-VERSION-TARGET.tar.gz`, including Windows. |
 | Stable installer and selected version | Generated [bootstrap installers](../tools/release/bootstrap.ts), `https://tapid.dev/install.sh` and `https://tapid.dev/install.ps1`; record routes `https://tapid.dev/releases/v1/latest.tsv` and `https://tapid.dev/releases/v1/vVERSION.tsv`, with matching `.sig` sidecars. Archive URLs use `https://github.com/LimeTip/tapid/releases/download/vVERSION/tapid-VERSION-TARGET.tar.gz`. Historical compatibility restrictions above still apply. |
 | Integrity and authenticity | `SHA256SUMS`, signed [release records](release-record-v1.md), embedded trusted keyring, bounded archive validation. Checksums alone do not authenticate the provider. [ADR 0006](adr/0006-immutable-release-signatures.md) explains why immutable signatures do not prove discovery freshness. macOS notarization/platform signing and Windows Authenticode are not provided by this flow. |
 | Installed version | Offline `tapid --version`; exact-path detection scripts below validate complete successful output. |

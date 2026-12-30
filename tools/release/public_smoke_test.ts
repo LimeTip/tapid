@@ -111,6 +111,12 @@ test('aggregation fails for absent, unsuccessful or mismatched platform evidence
     { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'skipped' }, '123/1', true);
   strictEqual(scheduled.status, 'passed');
   strictEqual(scheduled.coverage, 'scheduled Linux only');
+  // A release published without the Apple Silicon archive is covered without macOS; one that has it is not.
+  const noMac = { ...identity, platforms: ['Linux', 'Windows'] };
+  const noMacReports = [{ ...report('Linux'), identity: noMac }, { ...report('Windows'), identity: noMac }];
+  const jobs = { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' };
+  strictEqual(aggregateSmoke({ ...inventory, identity: noMac, assets: inventory.assets.filter((asset: any) => !asset.name.includes('aarch64-apple-darwin')) }, noMacReports, jobs, '123/1').status, 'passed');
+  strictEqual(aggregateSmoke({ ...inventory, identity: noMac }, noMacReports, jobs, '123/1').status, 'failed');
   strictEqual(aggregateSmoke({ ...inventory, identity: { ...identity, platforms: [] } }, [],
     { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'skipped' }, '123/1').status, 'failed');
 });
@@ -141,7 +147,7 @@ test('public inventory binds generated records, checksums, discovery and install
     const metadata = release();
     metadata.assets = metadata.assets.map(asset => ({ ...asset, size: bytes.get(`${base}/${asset.name}`)!.length }));
     const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux'] }, transport(metadata).fetch);
-    const scenarios: (string | undefined)[] = [undefined, `${base}/SHA256SUMS`, `${base}/tapid-release-v1.tsv`, `${base}/tapid-1.2.3-x86_64-apple-darwin.tar.gz`,
+    const scenarios: (string | undefined)[] = [undefined, `${base}/SHA256SUMS`, `${base}/tapid-release-v1.tsv`, `${base}/tapid-1.2.3-aarch64-apple-darwin.tar.gz`,
       'https://tapid.dev/releases/v1/latest.tsv', 'https://tapid.dev/releases/v1/latest.tsv.sig',
       `${base}/install.ps1`, 'https://tapid.dev/install.sh', 'https://tapid.dev/', 'https://tapid.dev/docs/releases/latest/'];
     for (const corrupt of scenarios) {
@@ -157,7 +163,7 @@ test('public inventory binds generated records, checksums, discovery and install
           verifyRecord: async () => {}, verifyArchive: async () => {}, templates: async () => templates,
         });
         if (corrupt) await rejects(operation);
-        else strictEqual((await operation).length, 11);
+        else strictEqual((await operation).length, 10);
       } finally { await rm(output, { recursive: true, force: true }); }
     }
   } finally { await rm(fixture, { recursive: true, force: true }); }
