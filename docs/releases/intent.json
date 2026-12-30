@@ -1,9 +1,9 @@
 {
   "schema": "tapid-release-intent-v1",
-  "version": "0.0.15",
+  "version": "0.0.16",
   "baseline": "v0.0.14",
-  "prepared_from": "a8350d9a98cc61c7467039a51831b21e2e2f225f",
-  "notes": "docs/releases/0.0.15.md",
+  "prepared_from": "1587f5bcbf8b4f97a349e1374d188564bd633841",
+  "notes": "docs/releases/0.0.16.md",
   "packages": [
     {
       "name": "tapid-registry-client",
@@ -47,7 +47,7 @@
     },
     {
       "name": "tapid",
-      "version": "0.0.15"
+      "version": "0.0.16"
     }
   ]
 }
