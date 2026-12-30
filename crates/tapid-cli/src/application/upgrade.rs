@@ -899,6 +899,7 @@ fn fetch_verified_release<F: Fetcher>(
 
 #[cfg(test)]
 mod upgrade_tests {
+    #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
     #[test]
     fn missing_apple_silicon_archive_names_a_source_install() {
         let message = missing_target_message("aarch64-apple-darwin");
@@ -1207,6 +1208,7 @@ mod upgrade_tests {
     const ONLY_OTHERS: &[&str] = &["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
     #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
     fn a_signed_record_without_this_mac_asks_before_building() {
         let mut signed = signed_release("source-ask", "0.0.16", ONLY_OTHERS);
         let run = attempt(&mut signed, DARWIN, false, false, |root| {
@@ -1224,6 +1226,7 @@ mod upgrade_tests {
     }
 
     #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
     fn consent_builds_and_installs_through_the_normal_activation_path() {
         let mut signed = signed_release("source-build", "0.0.16", ONLY_OTHERS);
         let run = attempt(&mut signed, DARWIN, false, true, |root| {
@@ -1250,6 +1253,7 @@ mod upgrade_tests {
     }
 
     #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
     fn a_dry_run_reports_the_plan_without_asking_or_building() {
         let mut signed = signed_release("source-dry", "0.0.16", ONLY_OTHERS);
         let run = attempt(&mut signed, DARWIN, true, true, |root| {
@@ -1262,6 +1266,7 @@ mod upgrade_tests {
     }
 
     #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
     fn a_version_already_installed_here_is_not_rebuilt() {
         let mut signed = signed_release("source-current", "0.0.16", ONLY_OTHERS);
         let first = attempt(&mut signed, DARWIN, false, true, |root| {
@@ -1279,6 +1284,7 @@ mod upgrade_tests {
     }
 
     #[test]
+    #[cfg(unix)] // source builds exist on macOS only; other platforms keep the plain message
     fn build_failures_keep_their_meaning_and_leave_the_install_alone() {
         for (outcome, code, status) in [
             (
