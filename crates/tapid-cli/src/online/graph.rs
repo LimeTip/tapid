@@ -117,6 +117,9 @@ pub(super) fn resolve_package_graph(
                     optional_dependencies: BTreeMap::new(),
                     platform: PackagePlatform::unrestricted(),
                     fixture: true,
+                    published_at: None,
+                    release_age_hold: ReleaseAgeHold::None,
+                    publication_times_unavailable: false,
                 },
             );
         }
@@ -171,6 +174,7 @@ pub(super) fn resolve_package_graph(
         })
         .transpose()?
         .unwrap_or_default();
+    let locked_versions = preferred.clone();
     let mut preferred = tapid_resolver::ResolutionPreferences {
         refresh_roots: BTreeSet::new(),
         versions: preferred,
@@ -285,6 +289,7 @@ pub(super) fn resolve_package_graph(
                 registry,
                 name,
                 allow_missing_integrity,
+                &locked_versions,
             )?
         };
         if !resolving.get() || save_peer_metadata {

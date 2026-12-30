@@ -93,6 +93,7 @@ mod tests {
         // Exclusion evidence arrives bounded by the normalization layer.
         let version = format!("{}...", "v".repeat(253));
         let report = Ok(InstallReport {
+            release_age: None,
             candidate_exclusions: CandidateExclusions {
                 total_packages: 11,
                 total_candidates: 11,
@@ -207,6 +208,7 @@ mod tests {
                 ..Default::default()
             };
             let report = Ok(InstallReport {
+                release_age: None,
                 candidate_exclusions: Default::default(),
                 package_count: 1,
                 replayed: false,

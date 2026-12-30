@@ -2,7 +2,10 @@ use serde::Serialize;
 use std::fmt;
 
 mod audit;
+mod mode;
+pub mod release_age;
 pub use audit::{AuditOutcome, AuditThreshold, evaluate_audit};
+pub use mode::RuleMode;
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -247,3 +250,6 @@ mod tests {
         assert!(decision.reasons().contains(&ReasonCode::AmbiguousEvidence));
     }
 }
+
+mod security;
+pub use security::{SecurityDecision, SecurityPolicy};

@@ -2,7 +2,11 @@ use crate::TransportError;
 use std::{io::Read, time::Duration};
 use url::Url;
 
-pub(crate) const STANDARD_METADATA_MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Bound for npm-protocol metadata. The full packument that carries publication times
+/// is larger than the abbreviated form (vite's is about 39 MB), so it needs headroom.
+pub(crate) const STANDARD_METADATA_MAX_RESPONSE_BYTES: usize = 96 * 1024 * 1024;
+/// Bound for Git smart-HTTP advertisements, unchanged.
+pub(crate) const GIT_METADATA_MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const STANDARD_ARTIFACT_MAX_RESPONSE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_GET_ATTEMPTS: u32 = 3;
 const MAX_REDIRECT_HOPS: usize = 10;
@@ -1073,7 +1077,7 @@ mod tests {
         let metadata = HttpsTransport::standard().unwrap();
         let artifact = HttpsTransport::standard_artifact().unwrap();
 
-        assert_eq!(metadata.max_response_bytes, 32 * 1024 * 1024);
+        assert_eq!(metadata.max_response_bytes, 96 * 1024 * 1024);
         assert_eq!(artifact.max_response_bytes, 512 * 1024 * 1024);
     }
 }

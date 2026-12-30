@@ -137,6 +137,12 @@ impl RegistrySnapshot {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegistryArtifact {
+    /// Registry-reported publication time as Unix seconds. Unverified; `None`
+    /// when the registry omitted it, it did not parse, or times were not requested.
+    pub published_at: Option<i64>,
+    /// Times exist for this package but could not be fetched, because the full
+    /// document exceeded the response bound. Distinct from a registry that sends none.
+    pub publication_times_unavailable: bool,
     /// Dist-tags pointing to this exact version in the fetched packument.
     pub dist_tags: BTreeSet<String>,
     pub identity: RegistryPackageId,
