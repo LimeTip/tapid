@@ -23,7 +23,7 @@ that commits no section gets `enforce`, and the report says `source: "default"`.
 
 A candidate that reports no SLSA provenance is held back, while it is recent, when an earlier version in its
 release line reported it, or when it is a new highest version and any earlier version did. It is excluded from resolution like a platform mismatch,
-so the newest older compatible version is selected, or resolution fails before any
+so another compatible version is selected, possibly an older one, or resolution fails before any
 download with candidate exclusion `provenance_downgrade`, code `PROVENANCE_DOWNGRADE`
 and an exception snippet.
 
@@ -61,12 +61,17 @@ and an exception snippet.
   version over its fix. With the 30 day window none of the 22 is held back today, and a
   version published yesterday without provenance still is. The window is the cost of
   that safety: an attack that stays undetected for longer than the window passes.
-- **Saying so.** A held-back version is replaced by the newest older compatible version.
-  The report carries `consequence` (the older version may lack recent fixes, including
-  security fixes), `rejected` with `attested_before`, and the candidate exclusions; the
+- **Saying so.** A held-back version is left out of resolution, so another compatible
+  version is selected, possibly an older one. The report carries `consequence` (an older
+  version may lack recent fixes, including security fixes), `rejected` with `attested_before`, and the candidate exclusions; the
   install output prints the same, plus the exception to add.
-- **No publication time.** A candidate without a time in a line with provenance cannot be
-  ordered. It is allowed and listed under `unchecked`.
+- **No publication time.** A candidate without a time cannot be ordered. When its line has
+  provenance, or it is above every other version and some version has provenance, it is
+  allowed and listed under `unchecked`.
+- **Held-back versions are not a baseline.** A version this rule holds back does not count
+  as published history when a later version is checked for being a new highest version.
+  Otherwise a stolen token could publish an absurdly high version first, have it held back,
+  and use it to let a plain new major through.
 - **Unchanged.** Versions already in `tapid.lock`, offline and frozen replay, registries
   that report no attestations (JSR, most mirrors) and packages that never had
   provenance. Only `tapid install` takes the flags.
@@ -85,8 +90,9 @@ and an exception snippet.
 - An attacker who publishes with valid provenance from their own repository passes. So does
   a release on an older line that never had provenance. Tying the verified source
   repository to earlier versions covers the first and is planned.
-- A maintainer who stops publishing with provenance is held back until an exception is
-  added. That is the intended cost; exceptions are exact, expiring and reported.
+- A maintainer who stops publishing with provenance is held back until the window ends or
+  an exception is added. With `window = "always"` only an exception releases it. That is
+  the intended cost; exceptions are exact, expiring and reported.
 
 ## Consequences
 

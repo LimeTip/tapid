@@ -219,7 +219,7 @@ impl Reporter {
                 let package = crate::application::outcome::sanitize(&first.package);
                 let version = crate::application::outcome::sanitize(&first.version);
                 lines.push(format!(
-                    "Provenance: to allow one version after checking the release, add to tapid.toml and review it:\n  [[policy.provenance.exceptions]]\n  package = \"{package}\"\n  version = \"{version}\"\n  reason = \"<why>\"\n  expires = \"<RFC 3339 time>\""
+                    "Provenance: to allow one version after checking the release, add to tapid.toml and review it (add the first two lines only if tapid.toml has no [policy.provenance] table yet):\n  [policy.provenance]\n  mode = \"enforce\"\n  [[policy.provenance.exceptions]]\n  package = \"{package}\"\n  version = \"{version}\"\n  reason = \"<why>\"\n  expires = \"<RFC 3339 time>\""
                 ));
             }
         }
@@ -242,7 +242,7 @@ impl Reporter {
         }
         if !report.warned.is_empty() {
             lines.push(format!(
-                "Provenance: {} version(s) lost provenance (warn mode, installed anyway): {}",
+                "Provenance: {} version(s) lost provenance (warn mode, allowed by policy): {}",
                 report.warned.len(),
                 list(&report.warned)
             ));
@@ -391,6 +391,21 @@ mod tests {
         assert!(text.contains("[[policy.provenance.exceptions]]"), "{text}");
         assert!(text.contains("version = \"1.3.1\""), "{text}");
         assert!(Reporter::provenance_lines(None).is_empty());
+
+        // The printed table, with its placeholders filled in, is a complete policy.
+        let snippet = text
+            .lines()
+            .skip_while(|line| !line.starts_with("  [policy.provenance]"))
+            .take_while(|line| line.starts_with("  "))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("<why>", "checked the release")
+            .replace("<RFC 3339 time>", "2999-01-01T00:00:00Z");
+        assert!(
+            crate::registry::RegistryConfig::from_toml(&snippet).is_ok(),
+            "{snippet}"
+        );
     }
 
     #[test]

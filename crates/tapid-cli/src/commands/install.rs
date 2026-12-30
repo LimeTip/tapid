@@ -4,7 +4,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Debug, ClapArgs)]
 pub(crate) struct Args {
-    /// Resolve and report dependency changes without project or cache writes. May fetch registry metadata.
+    /// Resolve and report dependency changes without project or cache writes. May fetch registry metadata. It reads the project policy only, so the release-age and provenance flags are not accepted with it.
     #[arg(long)]
     pub(crate) dry_run: bool,
     /// Package to add to dependencies, such as react@^19.0.0. Defaults to * without a requirement. Online only.
@@ -26,22 +26,22 @@ pub(crate) struct Args {
     #[arg(long, conflicts_with_all = ["offline", "frozen", "allow_unverified_registry_artifacts"])]
     pub(crate) unsafe_no_dependency_sandbox: bool,
     /// Release-age rule for this invocation: enforce, warn or off. Unattended runs may only tighten the committed policy.
-    #[arg(long, value_name = "MODE", value_parser = parse_rule_mode)]
+    #[arg(long, value_name = "MODE", value_parser = parse_rule_mode, conflicts_with = "dry_run")]
     pub(crate) release_age: Option<tapid_policy::RuleMode>,
     /// Minimum age before a new release is eligible, such as 24h, 7d or 90m. Unattended runs may only raise the committed value.
-    #[arg(long, value_name = "DURATION", value_parser = parse_duration_seconds)]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration_seconds, conflicts_with = "dry_run")]
     pub(crate) min_release_age: Option<u64>,
     /// Allow one exact release inside the cooldown: NAME@VERSION=REASON. Interactive terminals only; agents and CI use an expiring exception in tapid.toml.
-    #[arg(long, value_name = "NAME@VERSION=REASON", value_parser = parse_release_age_bypass)]
+    #[arg(long, value_name = "NAME@VERSION=REASON", value_parser = parse_release_age_bypass, conflicts_with = "dry_run")]
     pub(crate) release_age_bypass: Vec<(String, String, String)>,
     /// Provenance-downgrade rule for this invocation: enforce, warn or off. Unattended runs may only tighten the committed policy.
-    #[arg(long, value_name = "MODE", value_parser = parse_rule_mode)]
+    #[arg(long, value_name = "MODE", value_parser = parse_rule_mode, conflicts_with = "dry_run")]
     pub(crate) provenance_policy: Option<tapid_policy::RuleMode>,
     /// How long a version without provenance stays held back: a duration such as 30d or 12h, or always. Unattended runs may only lengthen the committed window.
-    #[arg(long, value_name = "DURATION|always", value_parser = parse_provenance_window)]
+    #[arg(long, value_name = "DURATION|always", value_parser = parse_provenance_window, conflicts_with = "dry_run")]
     pub(crate) provenance_window: Option<tapid_policy::provenance::Window>,
     /// Allow one exact version that lost provenance: NAME@VERSION=REASON. Interactive terminals only; agents and CI use an expiring exception in tapid.toml.
-    #[arg(long, value_name = "NAME@VERSION=REASON", value_parser = parse_release_age_bypass)]
+    #[arg(long, value_name = "NAME@VERSION=REASON", value_parser = parse_release_age_bypass, conflicts_with = "dry_run")]
     pub(crate) provenance_bypass: Vec<(String, String, String)>,
     /// Authenticated advisory provider that lets the lowest fixed version skip the release-age cooldown. Without it urgent fixes wait out the cooldown.
     #[command(flatten)]

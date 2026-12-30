@@ -851,7 +851,7 @@ does not measure production response-loss frequency.
 
 ```json
 {"rule":"provenance","mode":"enforce","source":"default","window":2592000,"evaluated":122,
- "kept_locked":0,"aged_count":0,"aged":[],"consequence":"Held-back versions are replaced by the newest older compatible version, or the install stops. The older version may lack recent fixes, including security fixes.",
+ "kept_locked":0,"aged_count":0,"aged":[],"consequence":"A held-back version is left out of resolution, so the install uses another compatible version, possibly an older one, or stops. An older version may lack recent fixes, including security fixes.",
  "held_back":1,"rejected":[{"package":"left-pad","version":"1.3.1","code":"PROVENANCE_DOWNGRADE",
  "attested_before":"1.3.0"}],"warned":[],"unchecked_count":0,"unchecked":[],"bypasses":[],"omitted":0}
 ```
@@ -859,10 +859,13 @@ does not measure production response-loss frequency.
 `window` is the seconds a version without provenance stays held back, or `"always"`.
 `aged` lists versions that lost provenance but are older than the window, so were allowed.
 `consequence` is present when something was held back. `attested_before` is the latest earlier version in the same release line that reported
-provenance. `unchecked` lists candidates in a line with provenance history whose
-registry entry has no publication time, so their order is unknown; they are allowed. A
-held-back candidate also appears under `candidate_exclusions` with reason
-`provenance_downgrade`. `source`, `bypasses`, `omitted` and the listing bound follow the
+provenance. For a new highest version it can instead be the latest earlier version of any
+release line, so it does not by itself show same-line history. `unchecked` lists candidates whose registry entry has no publication time, so their order is
+unknown, when their line has provenance history or they could be a new highest version; they are allowed. A
+held-back candidate usually appears under `candidate_exclusions` with reason
+`provenance_downgrade`. A candidate that the release-age rule also holds back is listed with
+`release_age_cooldown`, and the exclusion lists are bounded, so not every held-back candidate
+appears there. `source`, `bypasses`, `omitted` and the listing bound follow the
 release-age report below.
 
 ## Release-age policy report

@@ -2283,7 +2283,7 @@ fn an_old_unattested_fix_is_allowed_with_a_report_and_a_fresh_one_is_still_held(
         report["consequence"]
             .as_str()
             .unwrap()
-            .contains("older compatible version")
+            .contains("possibly an older one")
     );
 }
 
@@ -2317,4 +2317,56 @@ fn window_always_restores_the_strict_rule_and_a_shorter_window_needs_a_person() 
     config
         .layer_provenance(&shorter, Invocation::Interactive)
         .unwrap();
+}
+
+#[test]
+fn a_held_back_release_cannot_shield_a_later_new_major() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 60 * DAY), true),
+        // A stolen token publishes an absurdly high version first, then a plain new major.
+        provenance_record("99.0.0", Some(NOW - 3 * DAY), false),
+        provenance_record("2.0.0", Some(NOW - 2 * DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_some(), "99.0.0");
+    assert!(provenance_exclusion(&records[2]).is_some(), "2.0.0");
+
+    // An older-line backport is still allowed even though a higher version exists.
+    let mut backport = vec![
+        provenance_record("7.5.4", Some(NOW - 60 * DAY), true),
+        provenance_record("99.0.0", Some(NOW - 3 * DAY), false),
+        provenance_record("6.3.1", Some(NOW - 2 * DAY), false),
+    ];
+    apply_provenance(&mut backport, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&backport[2]).is_none(), "6.3.1");
+}
+
+#[test]
+fn a_possible_new_highest_without_a_publication_time_is_reported_unchecked() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
+        provenance_record("2.0.0", None, false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["unchecked_count"], 1);
+    assert_eq!(report["unchecked"][0]["version"], "2.0.0");
+}
+
+#[test]
+fn a_version_held_by_both_rules_still_reports_the_provenance_hold() {
+    let mut record = provenance_record("2.0.0", Some(NOW - 3600), false);
+    record.release_age_hold = true;
+    record.provenance_hold = true;
+    let rejection = normalize_record(&record).err().unwrap();
+    assert_eq!(
+        rejection.reason,
+        crate::application::outcome::ExclusionReason::ReleaseAgeCooldown
+    );
+    assert!(rejection.also_provenance);
+    record.provenance_hold = false;
+    assert!(!normalize_record(&record).err().unwrap().also_provenance);
 }

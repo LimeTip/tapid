@@ -199,9 +199,9 @@ impl ProvenancePolicy {
             .mode
             .is_some_and(|mode| mode.stricter(self.mode) != mode)
             || (self.runs()
-                && overlay
-                    .window
-                    .is_some_and(|window| window.seconds() < self.window.seconds()))
+                && overlay.window.is_some_and(|window| {
+                    window.horizon_seconds() < self.window.horizon_seconds()
+                }))
             || !overlay.bypasses.is_empty();
         if relaxes && invocation == Invocation::Unattended {
             return Err(LayerError(
@@ -238,15 +238,13 @@ impl ProvenancePolicy {
         match candidate.prior {
             Prior::None => Verdict::Allowed { bypass: None },
             Prior::Unordered => Verdict::Unchecked,
+            Prior::Attested(_) if !self.within_window(candidate, now) => Verdict::Aged,
             Prior::Attested(_) => match self.bypass_for(candidate, now) {
                 Some(bypass) => Verdict::Allowed {
                     bypass: Some(bypass),
                 },
-                None if self.within_window(candidate, now) && self.mode == RuleMode::Enforce => {
-                    Verdict::Rejected
-                }
-                None if self.within_window(candidate, now) => Verdict::Warned,
-                None => Verdict::Aged,
+                None if self.mode == RuleMode::Enforce => Verdict::Rejected,
+                None => Verdict::Warned,
             },
         }
     }
@@ -284,10 +282,11 @@ impl ProvenancePolicy {
     }
 }
 
-pub const CONSEQUENCE: &str = "Held-back versions are replaced by the newest older compatible version, or the install stops. The older version may lack recent fixes, including security fixes.";
+pub const CONSEQUENCE: &str = "A held-back version is left out of resolution, so the install uses another compatible version, possibly an older one, or stops. An older version may lack recent fixes, including security fixes.";
 
 impl Window {
-    fn seconds(self) -> u64 {
+    /// The window as a length in seconds; `always` is the largest value.
+    pub fn horizon_seconds(self) -> u64 {
         match self {
             Self::Seconds(seconds) => seconds,
             Self::Always => u64::MAX,

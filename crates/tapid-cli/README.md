@@ -307,7 +307,7 @@ backport to an older major is not. The rule is on by default; `mode` is `enforce
 `warn` or `off`, `window` is how long a version without provenance stays held back
 (seconds, 2592000 or 30 days by default, or `"always"`), and `[[policy.provenance.exceptions]]` allow one exact `package` and
 `version` with a `reason` until `expires`. Online resolution treats a held-back version
-as absent, so an older compatible version is chosen, or resolution fails with candidate
+as absent, so another compatible version is chosen, possibly an older one, or resolution fails with candidate
 exclusion `provenance_downgrade` (`PROVENANCE_DOWNGRADE`) and an exception snippet. Versions
 in `tapid.lock`, offline and frozen replay, registries that report no attestations, and
 packages that never had provenance are unaffected. `tapid install` accepts
@@ -315,7 +315,7 @@ packages that never had provenance are unaffected. `tapid install` accepts
 `--provenance-bypass NAME@VERSION=REASON` with the same limits as the release-age flags;
 a shorter window, like any weakening, needs a terminal. After the window a version without
 provenance is allowed and reported as `aged`, so a security fix that shipped without
-provenance is not held back for good. A held-back version means an older version is used,
+provenance is not held back for good. A held-back version can mean an older version is used,
 and the output and report say so. The rule reads the registry's claim that an attestation exists;
 `tapid explain --provenance` verifies one. See
 [ADR 0019](../../docs/adr/0019-provenance-downgrade-policy.md).

@@ -55,11 +55,18 @@ pub(super) struct NormalizedRecord {
 pub(super) struct CandidateRejection {
     pub(super) reason: ExclusionReason,
     pub(super) category: Option<DependencyCategory>,
+    /// The version was also held back by the provenance rule, which the single
+    /// reason code above does not show.
+    pub(super) also_provenance: bool,
 }
 
 impl CandidateRejection {
     fn new(reason: ExclusionReason, category: Option<DependencyCategory>) -> Self {
-        Self { reason, category }
+        Self {
+            reason,
+            category,
+            also_provenance: false,
+        }
     }
 }
 
@@ -127,10 +134,10 @@ pub(super) fn normalize_record(
 ) -> Result<NormalizedRecord, CandidateRejection> {
     use DependencyCategory::*;
     if package.release_age_hold {
-        return Err(CandidateRejection::new(
-            ExclusionReason::ReleaseAgeCooldown,
-            None,
-        ));
+        return Err(CandidateRejection {
+            also_provenance: package.provenance_hold,
+            ..CandidateRejection::new(ExclusionReason::ReleaseAgeCooldown, None)
+        });
     }
     if package.provenance_hold {
         return Err(CandidateRejection::new(

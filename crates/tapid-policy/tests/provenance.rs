@@ -254,8 +254,31 @@ fn a_held_back_report_says_plainly_that_an_older_version_is_used() {
         report["consequence"]
             .as_str()
             .unwrap()
-            .contains("older compatible version")
+            .contains("possibly an older one")
     );
     let quiet = serde_json::to_value(policy.report(&Tally::default())).unwrap();
     assert!(quiet["consequence"].is_null());
+}
+
+#[test]
+fn a_version_past_the_window_is_aged_even_with_an_exception() {
+    let policy = policy(serde_json::json!({
+        "mode": "enforce",
+        "window": 86_400,
+        "exceptions": [{"package": "left-pad", "version": "1.3.1", "reason": "checked", "expires": NOW + 10 * 86_400}]
+    }));
+    let candidate = Candidate {
+        published_at: Some(NOW - 3_600),
+        ..downgraded()
+    };
+    // Within the window the exception applies; beyond it the version is simply aged.
+    assert!(matches!(
+        policy.evaluate(&candidate, NOW),
+        Verdict::Allowed { bypass: Some(_) }
+    ));
+    let older = Candidate {
+        published_at: Some(NOW - 2 * 86_400),
+        ..downgraded()
+    };
+    assert_eq!(policy.evaluate(&older, NOW), Verdict::Aged);
 }
