@@ -271,6 +271,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
                     | Command::Prune(_)
                     | Command::Why(_)
                     | Command::Init(_)
+                    | Command::Upgrade(_)
             )
         )
     {
@@ -314,6 +315,6 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
         Some(Command::Outdated(args)) => lifecycle::outdated(args, json),
         Some(Command::Prune(args)) => lifecycle::prune(args, json),
         Some(Command::Why(args)) => why::run(args, json),
-        Some(Command::Upgrade(args)) => upgrade::run(args),
+        Some(Command::Upgrade(args)) => upgrade::run(args, json),
     }
 }
