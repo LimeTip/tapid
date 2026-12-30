@@ -910,9 +910,16 @@ fn remote_records(
     }
     let artifacts: Vec<RegistryArtifact> = if registry.to_string() == JSR {
         JsrRegistry::new(transport, registry.clone()).fetch(&name.to_string())
-    } else if registry_config.release_age().is_some() {
-        NpmRegistry::new(transport, registry.clone())
-            .fetch_with_publication_times(&name.to_string(), allow_missing_integrity)
+    } else if let Some(policy) = registry_config.release_age() {
+        // A package untouched for longer than the cooldown needs no per-version times.
+        let quiet_before = time::OffsetDateTime::now_utc()
+            .unix_timestamp()
+            .saturating_sub(i64::try_from(policy.cooldown_seconds()).unwrap_or(i64::MAX));
+        NpmRegistry::new(transport, registry.clone()).fetch_with_publication_times(
+            &name.to_string(),
+            allow_missing_integrity,
+            quiet_before,
+        )
     } else {
         NpmRegistry::new(transport, registry.clone())
             .fetch_with_options(&name.to_string(), allow_missing_integrity)
