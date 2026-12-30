@@ -97,10 +97,7 @@ impl Reporter {
         for line in Self::lifecycle_lines(&report.outcome) {
             println!("{line}");
         }
-        for line in Self::release_age_lines(report.release_age.as_ref()) {
-            println!("{line}");
-        }
-        for line in Self::provenance_lines(report.provenance.as_deref()) {
+        for line in Self::policy_lines(report) {
             println!("{line}");
         }
         if let Some(changes) = &report.package_changes {
@@ -132,6 +129,13 @@ impl Reporter {
         }
     }
 
+    /// What the default-on policy rules did, for every command that resolves versions.
+    pub(crate) fn policy_lines(report: &InstallReport) -> Vec<String> {
+        let mut lines = Self::release_age_lines(report.release_age.as_ref());
+        lines.extend(Self::provenance_lines(report.provenance.as_deref()));
+        lines
+    }
+
     /// Names what the release-age rule did that a person would otherwise miss:
     /// versions it held back, versions it could not check, and a closed fast path.
     fn release_age_lines(
@@ -160,15 +164,15 @@ impl Reporter {
             ));
             if let Some(reason) = &report.fast_path_unavailable {
                 lines.push(format!(
-                    "Release age: an urgent security fix waits out the cooldown too ({reason}). To allow one version, add to tapid.toml and review it:"
+                    "Release age: an urgent security fix waits out the cooldown too ({reason})."
                 ));
-                if let Some(first) = report.rejected.first() {
-                    let package = crate::application::outcome::sanitize(&first.package);
-                    let version = crate::application::outcome::sanitize(&first.version);
-                    lines.push(format!(
-                        "  [[policy.release-age.exceptions]]\n  package = \"{package}\"\n  version = \"{version}\"\n  reason = \"<why>\"\n  expires = \"<RFC 3339 time>\""
-                    ));
-                }
+            }
+            if let Some(first) = report.rejected.first() {
+                let package = crate::application::outcome::sanitize(&first.package);
+                let version = crate::application::outcome::sanitize(&first.version);
+                lines.push(format!(
+                    "Release age: to allow one version after checking the release, add to tapid.toml and review it (add the first two lines only if tapid.toml has no [policy.release-age] table yet):\n  [policy.release-age]\n  mode = \"enforce\"\n  [[policy.release-age.exceptions]]\n  package = \"{package}\"\n  version = \"{version}\"\n  reason = \"<why>\"\n  expires = \"<RFC 3339 time>\""
+                ));
             }
         }
         for hint in report.hints.iter().take(5) {
@@ -408,6 +412,30 @@ mod tests {
         assert!(text.contains("urgent security fix waits"), "{text}");
         assert!(text.contains("package = \"left-pad\""), "{text}");
         assert!(text.contains("version = \"1.3.1\""), "{text}");
+        assert_printed_policy_is_complete(&text, "  [policy.release-age]");
+
+        // add, update and remove have no fast path to report, and still need the exception.
+        report.fast_path_unavailable = None;
+        let text = Reporter::release_age_lines(Some(&report)).join("\n");
+        assert_printed_policy_is_complete(&text, "  [policy.release-age]");
+    }
+
+    /// The printed table, with its placeholders filled in, must load as a whole tapid.toml.
+    fn assert_printed_policy_is_complete(text: &str, header: &str) {
+        let snippet = text
+            .lines()
+            .skip_while(|line| !line.starts_with(header))
+            .take_while(|line| line.starts_with("  "))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("<why>", "checked the release")
+            .replace("<RFC 3339 time>", "2999-01-01T00:00:00Z");
+        assert!(snippet.contains("exceptions]]"), "{text}");
+        assert!(
+            crate::registry::RegistryConfig::from_toml(&snippet).is_ok(),
+            "{snippet}"
+        );
     }
 
     #[test]
@@ -433,20 +461,7 @@ mod tests {
         assert!(text.contains("version = \"1.3.1\""), "{text}");
         assert!(Reporter::provenance_lines(None).is_empty());
 
-        // The printed table, with its placeholders filled in, is a complete policy.
-        let snippet = text
-            .lines()
-            .skip_while(|line| !line.starts_with("  [policy.provenance]"))
-            .take_while(|line| line.starts_with("  "))
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join("\n")
-            .replace("<why>", "checked the release")
-            .replace("<RFC 3339 time>", "2999-01-01T00:00:00Z");
-        assert!(
-            crate::registry::RegistryConfig::from_toml(&snippet).is_ok(),
-            "{snippet}"
-        );
+        assert_printed_policy_is_complete(&text, "  [policy.provenance]");
     }
 
     #[test]
