@@ -1,6 +1,7 @@
 pub(crate) mod install;
 pub(crate) mod json;
 pub(crate) mod preview;
+pub(crate) mod sbom;
 
 use std::process::ExitCode;
 

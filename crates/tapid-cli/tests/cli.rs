@@ -28,6 +28,8 @@ mod lifecycle_reporting_tests;
 #[path = "cli_cases/run_permissions.rs"]
 mod run_permission_tests;
 
+#[path = "cli_cases/sbom.rs"]
+mod sbom_tests;
 #[path = "cli_cases/status.rs"]
 mod status_tests;
 
