@@ -326,6 +326,8 @@ pub(super) fn locked_records(
                 fixture: using_fixture,
                 published_at: None,
                 release_age_hold: false,
+                has_attestation: false,
+                provenance_hold: false,
             })
         })
         .collect()

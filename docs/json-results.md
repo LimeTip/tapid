@@ -845,6 +845,23 @@ completion records are deferred; no historical operation query is provided. The
 [controlled workflow evaluation](testing.md#bounded-wait-and-lost-response-evaluation)
 does not measure production response-loss frequency.
 
+## Provenance policy report
+
+`data.policy.rules` gains an entry for the rule `provenance` while it is active, which is the default:
+
+```json
+{"rule":"provenance","mode":"enforce","source":"default","evaluated":122,"kept_locked":0,
+ "held_back":1,"rejected":[{"package":"left-pad","version":"1.3.1","code":"PROVENANCE_DOWNGRADE",
+ "attested_before":"1.3.0"}],"warned":[],"unchecked_count":0,"unchecked":[],"bypasses":[],"omitted":0}
+```
+
+`attested_before` is the latest earlier version in the same release line that reported
+provenance. `unchecked` lists candidates in a line with provenance history whose
+registry entry has no publication time, so their order is unknown; they are allowed. A
+held-back candidate also appears under `candidate_exclusions` with reason
+`provenance_downgrade`. `source`, `bypasses`, `omitted` and the listing bound follow the
+release-age report below.
+
 ## Release-age policy report
 
 While the rule is active, which is the default, install, add and update results carry

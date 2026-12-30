@@ -140,6 +140,9 @@ pub struct RegistryArtifact {
     /// Registry-reported publication time as Unix seconds. Unverified; `None`
     /// when the registry omitted it, it did not parse, or times were not requested.
     pub published_at: Option<i64>,
+    /// The registry reports SLSA provenance for this version. Unverified: a
+    /// claim in metadata, not evidence; `tapid-provenance` verifies the document.
+    pub has_attestation: bool,
     /// Dist-tags pointing to this exact version in the fetched packument.
     pub dist_tags: BTreeSet<String>,
     pub identity: RegistryPackageId,

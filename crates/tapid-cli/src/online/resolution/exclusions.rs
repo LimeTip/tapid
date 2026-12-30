@@ -131,6 +131,13 @@ pub(super) fn with_exclusions(
             "; release age: versions newer than the cooldown are held back. Wait, or add an expiring exception to [policy.release-age] in tapid.toml",
         );
     }
+    if group.candidates.iter().any(|candidate| {
+        candidate.reason_code == crate::application::outcome::ExclusionReason::ProvenanceDowngrade
+    }) {
+        summary.push_str(
+            "; provenance: versions without provenance are held back because an earlier version had it (PROVENANCE_DOWNGRADE). Check the release, or add an expiring exception to [policy.provenance] in tapid.toml",
+        );
+    }
     error = error.context(summary);
     let context = error.diagnostic.get_or_insert_with(Default::default);
     if context.package.is_none() {

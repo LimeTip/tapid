@@ -34,6 +34,12 @@ pub(crate) struct Args {
     /// Allow one exact release inside the cooldown: NAME@VERSION=REASON. Interactive terminals only; agents and CI use an expiring exception in tapid.toml.
     #[arg(long, value_name = "NAME@VERSION=REASON", value_parser = parse_release_age_bypass)]
     pub(crate) release_age_bypass: Vec<(String, String, String)>,
+    /// Provenance-downgrade rule for this invocation: enforce, warn or off. Unattended runs may only tighten the committed policy.
+    #[arg(long, value_name = "MODE", value_parser = parse_rule_mode)]
+    pub(crate) provenance_policy: Option<tapid_policy::RuleMode>,
+    /// Allow one exact version that lost provenance: NAME@VERSION=REASON. Interactive terminals only; agents and CI use an expiring exception in tapid.toml.
+    #[arg(long, value_name = "NAME@VERSION=REASON", value_parser = parse_release_age_bypass)]
+    pub(crate) provenance_bypass: Vec<(String, String, String)>,
     /// Authenticated advisory provider that lets the lowest fixed version skip the release-age cooldown. Without it urgent fixes wait out the cooldown.
     #[command(flatten)]
     pub(crate) provider: crate::commands::audit::ProviderArgs,
@@ -147,6 +153,10 @@ pub(crate) fn run(mut args: Args, json: bool) -> ExitCode {
             mode: args.release_age,
             cooldown_seconds: args.min_release_age,
             bypasses: args.release_age_bypass.clone(),
+        },
+        provenance: tapid_policy::provenance::Overlay {
+            mode: args.provenance_policy,
+            bypasses: args.provenance_bypass.clone(),
         },
         unattended: Some(!is_interactive()),
         ..Default::default()

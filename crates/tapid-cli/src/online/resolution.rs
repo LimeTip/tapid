@@ -132,6 +132,12 @@ pub(super) fn normalize_record(
             None,
         ));
     }
+    if package.provenance_hold {
+        return Err(CandidateRejection::new(
+            ExclusionReason::ProvenanceDowngrade,
+            None,
+        ));
+    }
     if !current_platform_matches(&package.platform) {
         return Err(CandidateRejection::new(
             ExclusionReason::PlatformMismatch,

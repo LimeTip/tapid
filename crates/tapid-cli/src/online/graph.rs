@@ -119,6 +119,8 @@ pub(super) fn resolve_package_graph(
                     fixture: true,
                     published_at: None,
                     release_age_hold: false,
+                    has_attestation: false,
+                    provenance_hold: false,
                 },
             );
         }

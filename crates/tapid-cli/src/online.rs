@@ -433,6 +433,10 @@ struct PackageRecord {
     published_at: Option<i64>,
     /// Set when the release-age rule holds this candidate back from resolution.
     release_age_hold: bool,
+    /// The registry reports SLSA provenance for this version; unverified.
+    has_attestation: bool,
+    /// Set when the provenance rule holds this candidate back from resolution.
+    provenance_hold: bool,
 }
 
 fn digest(data: &[u8]) -> ArtifactDigest {
@@ -888,6 +892,85 @@ fn apply_release_age(
     }
 }
 
+/// The release line a version belongs to: its major version, or major and minor
+/// below 1.0, where npm treats a minor bump as breaking.
+fn release_line(version: &PackageVersion) -> (u64, u64) {
+    if version.major() == 0 {
+        (0, version.minor())
+    } else {
+        (version.major(), 0)
+    }
+}
+
+/// Evaluates the provenance-downgrade rule over one package's fetched versions and
+/// marks held-back candidates so resolution treats them as absent.
+///
+/// A version with no provenance is held back only when an earlier version in the same
+/// release line had it, so a security backport to an older major, which usually ships
+/// without provenance, is not mistaken for a takeover. "Earlier" is registry
+/// publication time, not semver, so a patch released after an attested one is judged
+/// against it. Locked selections are never held back.
+fn apply_provenance(
+    records: &mut [PackageRecord],
+    config: &crate::registry::RegistryConfig,
+    locked: &BTreeSet<(PackageSource, PackageName, PackageVersion)>,
+) {
+    let Some(policy) = config.provenance() else {
+        return;
+    };
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let attested: Vec<((u64, u64), Option<i64>, String)> = records
+        .iter()
+        .filter(|record| record.has_attestation)
+        .map(|record| {
+            (
+                release_line(&record.version),
+                record.published_at,
+                record.version.to_string(),
+            )
+        })
+        .collect();
+    for record in records {
+        if locked.contains(&(
+            record.registry.clone(),
+            record.name.clone(),
+            record.version.clone(),
+        )) {
+            record.provenance_hold = false;
+            config.record_locked_provenance();
+            continue;
+        }
+        let name = record.name.to_string();
+        let version = record.version.to_string();
+        let line = release_line(&record.version);
+        let in_line = || attested.iter().filter(|(other, _, _)| *other == line);
+        let latest_earlier = record.published_at.and_then(|published| {
+            in_line()
+                .filter_map(|(_, time, version)| {
+                    Some((time.filter(|time| *time < published)?, version))
+                })
+                .max_by_key(|(time, _)| *time)
+                .map(|(_, version)| version.as_str())
+        });
+        let prior = match latest_earlier {
+            Some(version) => tapid_policy::provenance::Prior::Attested(version),
+            None if record.published_at.is_none() && in_line().next().is_some() => {
+                tapid_policy::provenance::Prior::Unordered
+            }
+            None => tapid_policy::provenance::Prior::None,
+        };
+        let candidate = tapid_policy::provenance::Candidate {
+            package: &name,
+            version: &version,
+            attested: record.has_attestation,
+            prior,
+        };
+        let verdict = policy.evaluate(&candidate, now);
+        record.provenance_hold = matches!(verdict, tapid_policy::provenance::Verdict::Rejected);
+        config.record_provenance(&candidate, &verdict);
+    }
+}
+
 fn remote_records(
     transport: &HttpsTransport,
     registry_config: &crate::registry::RegistryConfig,
@@ -910,7 +993,7 @@ fn remote_records(
     }
     let artifacts: Vec<RegistryArtifact> = if registry.to_string() == JSR {
         JsrRegistry::new(transport, registry.clone()).fetch(&name.to_string())
-    } else if registry_config.release_age().is_some() {
+    } else if registry_config.release_age().is_some() || registry_config.provenance().is_some() {
         NpmRegistry::new(transport, registry.clone())
             .fetch_with_publication_times(&name.to_string(), allow_missing_integrity)
     } else {
@@ -955,8 +1038,11 @@ fn remote_records(
             fixture: false,
             published_at: a.published_at,
             release_age_hold: false,
+            has_attestation: a.has_attestation,
+            provenance_hold: false,
         })
         .collect();
+    apply_provenance(&mut records, registry_config, locked);
     apply_release_age(
         &mut records,
         registry_config,
