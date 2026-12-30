@@ -6,12 +6,13 @@ import { pathToFileURL } from 'node:url';
 import { candidateFingerprint, validateUnsignedCandidate, validateCandidate, validateReleaseIntent, type UnsignedCandidate } from './candidate.ts';
 import { isPublished, type Package } from './publish.ts';
 import { githubAdapter } from './candidate_github.ts';
+import { TARGETS, TARGET_RUNNERS, isCrossBuilt, omittedFromNames, releaseTargets } from './release.ts';
 
 export type RunContext = { repository: string; run_id: number; attempt: number; workflow_sha: string };
 export type Authorization = RunContext & {
-  schema: 'tapid-release-authorization-v1'; source: string; unsigned_sha256: string;
+  schema: 'tapid-release-authorization-v2'; source: string; unsigned_sha256: string;
   actor: string; actor_id: number; environment: 'stable-release'; environment_id: number;
-  job_id: number; job_url: string; review_url: string;
+  job_id: number; job_url: string; run_api_url: string;
   approved_attempt: 1; reused_authorization_artifact_id: number | null;
 };
 type Command = (args: string[]) => Promise<string>;
@@ -29,7 +30,35 @@ function validateContext(context: RunContext): void {
   positive(context.run_id); positive(context.attempt);
   if (!/^[a-f0-9]{40}$/.test(context.workflow_sha)) throw Error('invalid workflow source');
 }
-export async function collectAuthorization(context: RunContext, input: UnsignedCandidate, command: Command = gh, retained?: { authorization: Authorization; artifact_id: number }): Promise<Authorization> {
+export type Releaser = { login: string; id: number };
+/** Parse the reviewed releaser allowlist. Anything malformed or empty authorizes nobody. */
+export function parseReleasers(text: string): Releaser[] {
+  const value = JSON.parse(text);
+  if (!value || value.schema !== 'tapid-authorized-releasers-v1' || !Array.isArray(value.releasers) || value.releasers.length === 0) throw Error('invalid releaser allowlist');
+  const seen = new Set<number>();
+  return value.releasers.map((entry: Releaser) => {
+    if (!entry || typeof entry.login !== 'string' || !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(entry.login) || !Number.isSafeInteger(entry.id) || entry.id <= 0 || seen.has(entry.id)) throw Error('invalid releaser allowlist entry');
+    seen.add(entry.id);
+    return { login: entry.login, id: entry.id };
+  });
+}
+function authorizedReleaser(actor: { login?: unknown; id?: unknown; type?: unknown } | null | undefined, releasers: Releaser[]): Releaser {
+  // Match on the immutable numeric ID and the login; bots and renamed or recycled accounts never match.
+  const match = actor && actor.type === 'User' ? releasers.find(releaser => releaser.id === actor.id && releaser.login.toLowerCase() === String(actor.login).toLowerCase()) : undefined;
+  if (!match) throw Error('release must be started by an authorized releaser');
+  return match;
+}
+/** Downstream jobs can be rerun alone, so each re-proves that the current attempt was started by a listed releaser. */
+export async function assertRunReleaser(context: RunContext, command: Command = gh, releasers: Releaser[] = []): Promise<Releaser> {
+  validateContext(context);
+  const run = JSON.parse(await command(['api', `repos/${context.repository}/actions/runs/${context.run_id}/attempts/${context.attempt}`]));
+  if (run.id !== context.run_id || run.run_attempt !== context.attempt || run.head_sha !== context.workflow_sha || run.head_branch !== 'main' ||
+      run.path !== '.github/workflows/crates-publication.yml' || !['push', 'workflow_dispatch'].includes(run.event)) throw Error('release run identity mismatch');
+  const initiator = authorizedReleaser(run.actor, releasers), triggering = authorizedReleaser(run.triggering_actor, releasers);
+  if (initiator.id !== triggering.id) throw Error('release initiator and triggering actor differ');
+  return initiator;
+}
+export async function collectAuthorization(context: RunContext, input: UnsignedCandidate, command: Command = gh, retained?: { authorization: Authorization; artifact_id: number }, releasers: Releaser[] = []): Promise<Authorization> {
   validateContext(context);
   const candidate = validateUnsignedCandidate(input);
   if (candidate.repository !== context.repository) throw Error('authorization repository mismatch');
@@ -39,26 +68,21 @@ export async function collectAuthorization(context: RunContext, input: UnsignedC
     if (!retained) throw Error('authorization attempt cannot be proven; dispatch a new recovery run');
     positive(retained.artifact_id);
     const prior = retained.authorization;
-    if (prior.schema !== 'tapid-release-authorization-v1' || prior.attempt !== 1 || prior.approved_attempt !== 1 || prior.repository !== context.repository || prior.run_id !== context.run_id || prior.workflow_sha !== context.workflow_sha || prior.source !== candidate.commit || prior.unsigned_sha256 !== candidateFingerprint(candidate)) throw Error('retained authorization mismatch');
+    if (prior.schema !== 'tapid-release-authorization-v2' || prior.attempt !== 1 || prior.approved_attempt !== 1 || prior.repository !== context.repository || prior.run_id !== context.run_id || prior.workflow_sha !== context.workflow_sha || prior.source !== candidate.commit || prior.unsigned_sha256 !== candidateFingerprint(candidate)) throw Error('retained authorization mismatch');
   }
   const base = `repos/${context.repository}/actions/runs/${context.run_id}`;
   const request = async (path: string, paginated = false) => JSON.parse(await command(['api', path, ...(paginated ? ['--paginate', '--slurp'] : [])]));
   const run = await request(`${base}/attempts/${context.attempt}`);
   if (run.id !== context.run_id || run.run_attempt !== context.attempt || run.head_sha !== context.workflow_sha || run.head_branch !== 'main' ||
       run.path !== '.github/workflows/crates-publication.yml' || !['push', 'workflow_dispatch'].includes(run.event)) throw Error('authorization run identity mismatch');
-  const pages = await request(`${base}/approvals`, true);
-  if (!Array.isArray(pages) || pages.some(page => !Array.isArray(page)) || pages.flat().some(review => !review || !['approved', 'rejected'].includes(review.state) || !Array.isArray(review.environments) || review.environments.some((env: {name: string}) => !env || typeof env.name !== 'string'))) throw Error('malformed review history');
-  const reviews = pages.flat().filter(review => Array.isArray(review.environments) && review.environments.some((env: {name: string}) => env.name === 'stable-release'));
-  if (reviews.length !== 1 || reviews[0].state !== 'approved') throw Error('missing, rejected or ambiguous candidate authorization');
-  const review = reviews[0];
-  // ADR 0012: the reviewer may be the maintainer who started the run, but must be a human user.
-  if (!review.user || review.user.type !== 'User' || !/^[A-Za-z0-9-]+$/.test(review.user.login)) throw Error('authorization must come from a human reviewer');
-  positive(review.user.id);
-  if (context.attempt !== 1 && (review.user.id !== retained!.authorization.actor_id || review.user.login !== retained!.authorization.actor)) throw Error('retained authorization reviewer mismatch');
-  const environments = review.environments.filter((env: {name: string}) => env.name === 'stable-release');
-  if (environments.length !== 1) throw Error('ambiguous approval environment');
-  positive(environments[0].id);
-  if (context.attempt !== 1 && environments[0].id !== retained!.authorization.environment_id) throw Error('retained authorization environment mismatch');
+  // ADR 0012: no recorded approval click. The run must be started by a named releaser from the reviewed main allowlist.
+  const initiator = authorizedReleaser(run.actor, releasers), triggering = authorizedReleaser(run.triggering_actor, releasers);
+  if (initiator.id !== triggering.id) throw Error('release initiator and triggering actor differ');
+  if (context.attempt !== 1 && (initiator.id !== retained!.authorization.actor_id || initiator.login !== retained!.authorization.actor)) throw Error('retained authorization releaser mismatch');
+  const environment = await request(`repos/${context.repository}/environments/stable-release`);
+  if (!environment || environment.name !== 'stable-release') throw Error('stable-release environment unavailable');
+  positive(environment.id);
+  if (context.attempt !== 1 && environment.id !== retained!.authorization.environment_id) throw Error('retained authorization environment mismatch');
   const jobPages = await request(`${base}/attempts/${context.attempt}/jobs?per_page=100`, true);
   if (!Array.isArray(jobPages) || jobPages.some(page => !Array.isArray(page.jobs))) throw Error('malformed job history');
   const jobs = jobPages.flatMap(page => page.jobs).filter(item => item.name === 'candidate / draft-release');
@@ -67,19 +91,27 @@ export async function collectAuthorization(context: RunContext, input: UnsignedC
   if (jobs.length !== 1 || jobs[0].run_id !== context.run_id || (jobs[0].run_attempt !== undefined && jobs[0].run_attempt !== context.attempt) || jobs[0].head_sha !== context.workflow_sha || jobs[0].status !== 'in_progress') throw Error('protected job identity mismatch');
   positive(jobs[0].id);
   return {
-    ...context, schema: 'tapid-release-authorization-v1', source: candidate.commit, unsigned_sha256: candidateFingerprint(candidate),
-    actor: review.user.login, actor_id: review.user.id, environment: 'stable-release', environment_id: environments[0].id,
+    ...context, schema: 'tapid-release-authorization-v2', source: candidate.commit, unsigned_sha256: candidateFingerprint(candidate),
+    actor: initiator.login, actor_id: initiator.id, environment: 'stable-release', environment_id: environment.id,
     job_id: jobs[0].id, job_url: `https://github.com/${context.repository}/actions/runs/${context.run_id}/job/${jobs[0].id}`,
-    review_url: `https://api.github.com/${base}/approvals`,
+    run_api_url: `https://api.github.com/${base}`,
     approved_attempt: 1, reused_authorization_artifact_id: context.attempt === 1 ? null : retained!.artifact_id,
   };
 }
 
 const stages = ['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke', 'publish'] as const;
-const platformJobs = [
-  ...['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15-intel', 'macos-15', 'windows-latest', 'windows-11-vs2026-arm'].map(runner => `verify / Install and execute (${runner})`),
-  'smoke / Unix installer (ubuntu-latest)', 'smoke / Unix installer (macos-latest)', 'smoke / Windows installer',
-];
+/** Native jobs a release must pass: one per shipped target, plus the public smoke installers. */
+export function platformJobs(tag?: string, assetNames: readonly string[] = []): string[] {
+  const targets: readonly string[] = tag ? releaseTargets(tag.slice(1), omittedFromNames(tag.slice(1), assetNames)) : TARGETS;
+  // A cross-built archive cannot be executed by the gating workflows: it is inspected statically inside the
+  // resolve-and-verify job, and running it on a Mac is advisory (release-macos-advisory.yml), never required.
+  const executed = targets.filter(target => !tag || !isCrossBuilt(tag.slice(1), target));
+  const hasMacos = executed.includes('aarch64-apple-darwin');
+  return [
+    ...[...new Set(executed.map(target => TARGET_RUNNERS[target].runner))].map(runner => `verify / Install and execute (${runner})`),
+    'smoke / Unix installer (ubuntu-latest)', ...(hasMacos ? ['smoke / Unix installer (macos-latest)'] : []), 'smoke / Windows installer',
+  ];
+}
 type JobRecord = { id: number; run_id: number; run_attempt?: number; head_sha: string; name: string; conclusion: string | null };
 type EvidenceFiles = {
   unsigned?: unknown; signed?: unknown; authorization?: unknown; intent?: string; clean_install?: unknown;
@@ -103,7 +135,9 @@ export function completionLedger(context: RunContext, needs: Record<string, { re
     if (jobId) positive(jobId);
     return { stage, result: ['success', 'failure', 'skipped', 'cancelled'].includes(result) ? result : 'unavailable', job_id: jobId, url: jobId ? `https://github.com/${context.repository}/actions/runs/${context.run_id}/job/${jobId}` : run_url };
   });
-  const platforms = platformJobs.map(name => {
+  const unsigned = files.unsigned ? validateUnsignedCandidate(files.unsigned) : null;
+  const signed = files.signed ? validateCandidate(files.signed) : null;
+  const platforms = platformJobs((signed ?? unsigned)?.tag, (signed ?? unsigned)?.assets.map(asset => asset.name)).map(name => {
     const matches = jobs.filter(job => job.name === name && job.run_id === context.run_id && (job.run_attempt === undefined || job.run_attempt === context.attempt) && job.head_sha === context.workflow_sha);
     const job = matches.length === 1 ? matches[0] : null;
     if (job) positive(job.id);
@@ -111,8 +145,6 @@ export function completionLedger(context: RunContext, needs: Record<string, { re
     if (result !== 'success') missing.push(`${name}: unsuccessful or unavailable`);
     return { name, result, job_id: job?.id ?? null, url: job ? `https://github.com/${context.repository}/actions/runs/${context.run_id}/job/${job.id}` : run_url };
   });
-  const unsigned = files.unsigned ? validateUnsignedCandidate(files.unsigned) : null;
-  const signed = files.signed ? validateCandidate(files.signed) : null;
   if (!unsigned) missing.push('unsigned candidate unavailable');
   if (!signed) missing.push('signed candidate unavailable');
   if (unsigned && unsigned.repository !== context.repository) throw Error('ledger repository mismatch');
@@ -125,15 +157,15 @@ export function completionLedger(context: RunContext, needs: Record<string, { re
   if (files.authorization && unsigned) {
     const input = files.authorization as Authorization;
     // Retain only the documented allowlist. Raw API comments and payloads never enter the ledger.
-    if (input.schema !== 'tapid-release-authorization-v1' || input.repository !== context.repository || input.run_id !== context.run_id || input.attempt !== context.attempt || input.workflow_sha !== context.workflow_sha ||
+    if (input.schema !== 'tapid-release-authorization-v2' || input.repository !== context.repository || input.run_id !== context.run_id || input.attempt !== context.attempt || input.workflow_sha !== context.workflow_sha ||
         input.source !== unsigned.commit || input.unsigned_sha256 !== candidateFingerprint(unsigned) || input.environment !== 'stable-release' || input.approved_attempt !== 1 || !/^[A-Za-z0-9-]+$/.test(input.actor)) throw Error('authorization candidate/run mismatch');
     if (context.attempt !== 1) positive(input.reused_authorization_artifact_id!);
     positive(input.actor_id); positive(input.environment_id); positive(input.job_id);
     const expectedJob = `https://github.com/${context.repository}/actions/runs/${context.run_id}/job/${input.job_id}`;
-    const expectedReview = `https://api.github.com/repos/${context.repository}/actions/runs/${context.run_id}/approvals`;
-    if (input.job_url !== expectedJob || input.review_url !== expectedReview) throw Error('invalid authorization reference');
+    const expectedRun = `https://api.github.com/repos/${context.repository}/actions/runs/${context.run_id}`;
+    if (input.job_url !== expectedJob || input.run_api_url !== expectedRun) throw Error('invalid authorization reference');
     authorization = { ...context, schema: input.schema, source: input.source, unsigned_sha256: input.unsigned_sha256, actor: input.actor, actor_id: input.actor_id,
-      environment: input.environment, environment_id: input.environment_id, job_id: input.job_id, job_url: expectedJob, review_url: expectedReview,
+      environment: input.environment, environment_id: input.environment_id, job_id: input.job_id, job_url: expectedJob, run_api_url: expectedRun,
       approved_attempt: 1, reused_authorization_artifact_id: input.reused_authorization_artifact_id };
   } else missing.push('authorization unavailable');
   const intent = files.intent ? validateReleaseIntent(JSON.parse(files.intent)) : null;
@@ -192,7 +224,13 @@ export function renderLedger(ledger: ReturnType<typeof completionLedger>): strin
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [action, input, output] = process.argv.slice(2);
-  if (!['authorize', 'report'].includes(action) || !input || !output) throw Error('usage: evidence.ts authorize unsigned.json authorization.json | report artifacts output-directory');
+  if (action === 'check-actor' && !input && !output) {
+    const releasers = parseReleasers(await readFile('docs/releases/authorized-releasers.json', 'utf8'));
+    const releaser = await assertRunReleaser({ repository: process.env.GITHUB_REPOSITORY!, run_id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT), workflow_sha: process.env.GITHUB_SHA! }, gh, releasers);
+    console.log(`Run started by authorized releaser ${releaser.login}`);
+    process.exit(0);
+  }
+  if (!['authorize', 'report'].includes(action) || !input || !output) throw Error('usage: evidence.ts authorize unsigned.json authorization.json | report artifacts output-directory | check-actor');
   const context = {
     repository: process.env.GITHUB_REPOSITORY!, run_id: Number(process.env.GITHUB_RUN_ID),
     attempt: Number(process.env.GITHUB_RUN_ATTEMPT), workflow_sha: process.env.GITHUB_SHA!,
@@ -200,7 +238,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (action === 'authorize') {
     const retainedId = process.env.RETAINED_AUTHORIZATION_ARTIFACT_ID;
     const retained = retainedId ? { artifact_id: Number(retainedId), authorization: JSON.parse(await readFile('prior-authorization/authorization.json', 'utf8')) } : undefined;
-    const authorization = await collectAuthorization(context, JSON.parse(await readFile(input, 'utf8')), gh, retained);
+    const releasers = parseReleasers(await readFile('docs/releases/authorized-releasers.json', 'utf8'));
+    const authorization = await collectAuthorization(context, JSON.parse(await readFile(input, 'utf8')), gh, retained, releasers);
     await writeFile(output, `${JSON.stringify(authorization, null, 2)}\n`, { flag: 'wx' });
   } else {
     validateContext(context);

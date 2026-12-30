@@ -246,6 +246,16 @@ mod tests {
         assert!(validate_jsr_artifact_manifest("@std/path", "1.0.0", url, b"[]").is_err());
     }
     #[test]
+    fn jsr_reports_publication_times_when_the_registry_supplies_them() {
+        let mut body = metadata();
+        body["time"] = json!({"created":"2026-01-01T00:00:00Z","1.0.0":"2026-01-02T03:04:05.000Z"});
+        let artifacts = fetch(body).unwrap();
+        assert_eq!(artifacts[0].published_at, Some(1_767_323_045));
+        // Without a time the candidate stays unknown, never silently old.
+        assert_eq!(fetch(metadata()).unwrap()[0].published_at, None);
+    }
+
+    #[test]
     fn jsr_fetches_compatibility_metadata_with_logical_identity() {
         let artifacts = fetch(metadata()).unwrap();
         let artifact = &artifacts[0];

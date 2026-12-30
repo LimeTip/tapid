@@ -4,7 +4,7 @@ The CLI supports bounded live npm metadata and artifact retrieval in addition to
 
 ## Current contract
 
-- npm metadata requests `application/vnd.npm.install-v1+json` and is limited to 32 MiB.
+- npm metadata requests `application/vnd.npm.install-v1+json` and is limited to 96 MiB. While the release-age rule runs, a package modified inside the cooldown also requests the full packument (`application/json`) for publication times; a response over the limit falls back to the abbreviated form and its versions are reported as unchecked.
 - Artifact responses are separately limited to 512 MiB.
 - Normal npm candidates require HTTPS tarball URLs and registry-declared SHA-512 integrity.
 - Historical versions with unsupported dependency syntax or missing integrity are excluded without hiding otherwise usable versions.
@@ -26,7 +26,7 @@ The explicit `--allow-unverified-registry-artifacts` compatibility option can re
 
 - Live JSR installation and integrity behavior are not verified.
 - Full npm range and tag support (alias targets accept supported semver ranges, but dist-tags remain unsupported; see [npm aliases](compatibility.md#npm-aliases)), automatic peer placement/nested peer lookup, complete optional-dependency and platform-condition semantics, and workspace behavior beyond Tapid's documented bounded subset remain incomplete. Private registry routing and environment-variable token authentication are available as a development feature (see the [CLI guide](../crates/tapid-cli/README.md#private-npm-registry-routing-development-feature)); credential helper and file providers, and production-grade private registry support, remain incomplete.
-- Metadata and artifact downloads remain sequential; retry delays and per-attempt timeouts are bounded but can extend a single resource fetch.
+- Artifact downloads remain sequential. Registry metadata for the roots and for the dependencies of each package's highest stable version is fetched ahead by up to 8 concurrent requests, with at most 32 queued or running, and consumed in resolution order, so results and reports do not depend on request timing. Retry delays and per-attempt timeouts are bounded but can extend a single resource fetch.
 - Frozen replay does not yet implement every npm frozen-lockfile policy rule.
 
 ## Required release evidence

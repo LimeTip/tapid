@@ -2,6 +2,7 @@ use crate::commands::{self, Cli};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use std::process::ExitCode;
 
+mod advisory_hints;
 pub(crate) mod audit;
 #[cfg(test)]
 pub(crate) mod dependency_edit_evaluation;

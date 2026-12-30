@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { collectAuthorization } from './evidence.ts';
+import { collectAuthorization as collect, assertRunReleaser, parseReleasers, platformJobs, type Releaser } from './evidence.ts';
 import { expectedAssets, type UnsignedCandidate } from './candidate.ts';
 
 const candidate: UnsignedCandidate = {
@@ -10,40 +10,63 @@ const candidate: UnsignedCandidate = {
   assets: expectedAssets('v0.0.12').filter(name => !name.endsWith('.sig')).map(name => ({ name, size: 10, sha256: 'e'.repeat(64) })),
 };
 const context = { repository: 'LimeTip/tapid', run_id: 42, attempt: 1, workflow_sha: 'f'.repeat(40) };
-const run = { id: 42, run_attempt: 1, head_sha: context.workflow_sha, head_branch: 'main', path: '.github/workflows/crates-publication.yml', event: 'push', actor: { login: 'operator' }, triggering_actor: { login: 'operator' } };
-const approval = { state: 'approved', environments: [{ id: 12, name: 'stable-release' }], user: { login: 'reviewer', id: 7, type: 'User' } };
+const run = { id: 42, run_attempt: 1, head_sha: context.workflow_sha, head_branch: 'main', path: '.github/workflows/crates-publication.yml', event: 'push', actor: { login: 'operator', id: 7, type: 'User' }, triggering_actor: { login: 'operator', id: 7, type: 'User' } };
+const releasers: Releaser[] = [{ login: 'operator', id: 7 }, { login: 'second', id: 8 }];
+const environment = { id: 12, name: 'stable-release' };
+const collectAuthorization = (c: Parameters<typeof collect>[0], u: Parameters<typeof collect>[1], cmd: Parameters<typeof collect>[2], r?: Parameters<typeof collect>[3], rel: Releaser[] = releasers) => collect(c, u, cmd, r, rel);
 const job = { id: 99, run_id: 42, run_attempt: 1, head_sha: context.workflow_sha, name: 'candidate / draft-release', status: 'in_progress' };
 const command = (changes: Record<string, unknown> = {}) => async (args: string[]) => {
   const path = args[1];
-  if (path.endsWith('/approvals')) return JSON.stringify(changes.approvals ?? [[approval]]);
+  if (path.endsWith('/environments/stable-release')) return JSON.stringify(changes.environment ?? environment);
   if (path.endsWith('/jobs?per_page=100')) return JSON.stringify(changes.jobs ?? [{ jobs: [job] }]);
   return JSON.stringify(changes.run ?? run);
 };
 
-test('collects one first-attempt authorization without inventing a timestamp', async () => {
+test('authorizes a run started by a named releaser without an approval click', async () => {
   const result = await collectAuthorization(context, candidate, command());
-  assert.equal(result.actor, 'reviewer');
+  assert.equal(result.actor, 'operator');
+  assert.equal(result.actor_id, 7);
+  assert.equal(result.environment_id, 12);
   assert.equal(result.job_id, 99);
   assert.equal(result.attempt, 1);
-  assert.equal(result.review_url, 'https://api.github.com/repos/LimeTip/tapid/actions/runs/42/approvals');
+  assert.equal(result.run_api_url, 'https://api.github.com/repos/LimeTip/tapid/actions/runs/42');
   assert(!('timestamp' in result));
 });
 
-test('accepts approval by the maintainer who started the run (ADR 0012)', async () => {
-  const self = { ...approval, user: { login: 'Operator', id: 7, type: 'User' } };
-  const result = await collectAuthorization(context, candidate, command({ approvals: [[self]] }));
-  assert.equal(result.actor, 'Operator');
+test('accepts every named releaser and matches the login case-insensitively', async () => {
+  const other = { login: 'Second', id: 8, type: 'User' };
+  const result = await collectAuthorization(context, candidate, command({ run: { ...run, actor: other, triggering_actor: other } }));
+  assert.equal(result.actor, 'second');
 });
 
-test('rejects absent, rejected, ambiguous, bot and wrong-environment reviews across pages', async () => {
-  for (const approvals of [
-    [[]], [[{ ...approval, state: 'rejected' }]], [[approval], [approval]],
-    [[{ ...approval, environments: [{ id: 12, name: 'crates-io-release' }] }]],
-    [[{ ...approval, user: { login: 'bot', id: 7, type: 'Bot' } }]],
-    [[{ ...approval, environments: [{ id: 0, name: 'stable-release' }] }]],
-  ]) await assert.rejects(collectAuthorization(context, candidate, command({ approvals })));
-  const result = await collectAuthorization(context, candidate, command({ approvals: [[], [approval]], jobs: [{ jobs: [] }, { jobs: [job] }] }));
-  assert.equal(result.actor, 'reviewer');
+test('rejects unlisted, bot, renamed, mismatched and empty-allowlist initiators', async () => {
+  const as = (actor: unknown, triggering: unknown = actor) => command({ run: { ...run, actor, triggering_actor: triggering } });
+  for (const bad of [
+    { login: 'stranger', id: 99, type: 'User' },
+    { login: 'operator', id: 99, type: 'User' },
+    { login: 'impostor', id: 7, type: 'User' },
+    { login: 'operator', id: 7, type: 'Bot' },
+    { login: 'operator', id: 7 },
+    null,
+  ]) await assert.rejects(collectAuthorization(context, candidate, as(bad)), /authorized releaser/);
+  await assert.rejects(collectAuthorization(context, candidate, as(run.actor, { login: 'second', id: 8, type: 'User' })), /differ/);
+  await assert.rejects(collectAuthorization(context, candidate, as(run.actor, { login: 'stranger', id: 99, type: 'User' })), /authorized releaser/);
+  await assert.rejects(collectAuthorization(context, candidate, command(), undefined, []), /authorized releaser/);
+});
+
+test('rejects an unreadable stable-release environment', async () => {
+  await assert.rejects(collectAuthorization(context, candidate, command({ environment: { id: 0, name: 'stable-release' } })), /invalid evidence ID/);
+  await assert.rejects(collectAuthorization(context, candidate, command({ environment: { id: 12, name: 'other' } })), /environment unavailable/);
+});
+
+test('parses the committed releaser allowlist and rejects malformed ones', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const committed = parseReleasers(await readFile(new URL('../../docs/releases/authorized-releasers.json', import.meta.url), 'utf8'));
+  assert(committed.length >= 1);
+  const wrap = (releasers: unknown) => JSON.stringify({ schema: 'tapid-authorized-releasers-v1', releasers });
+  for (const bad of [wrap([]), wrap([{ login: 'a b', id: 1 }]), wrap([{ login: 'a', id: 0 }]), wrap([{ login: 'a', id: 1 }, { login: 'b', id: 1 }]), JSON.stringify({ schema: 'other', releasers: [{ login: 'a', id: 1 }] }), 'null']) {
+    assert.throws(() => parseReleasers(bad), /releaser allowlist/);
+  }
 });
 
 test('rejects stale attempts, other sources and protected-job identity mismatches', async () => {
@@ -58,9 +81,8 @@ test('rejects stale attempts, other sources and protected-job identity mismatche
   await assert.rejects(collectAuthorization(context, candidate, async () => { throw Error('unavailable'); }), /unavailable/);
 });
 
-test('fingerprint retains notes, plan and asset identity and excludes untrusted review text', async () => {
-  const original = await collectAuthorization(context, candidate, command({ approvals: [[{ ...approval, comment: 'secret example <script>' }]] }));
-  assert(!JSON.stringify(original).includes('secret'));
+test('fingerprint retains notes, plan and asset identity', async () => {
+  const original = await collectAuthorization(context, candidate, command());
   for (const modified of [
     { ...candidate, notes_sha256: '1'.repeat(64) },
     { ...candidate, plan_sha256: '1'.repeat(64) },
@@ -88,7 +110,7 @@ test('complete ledger binds signed assets, authorization, plan, platforms and re
   // Use the canonical release asset order, independent of host collation.
   signed.assets.sort((a, b) => expectedAssets(unsigned.tag).indexOf(a.name) - expectedAssets(unsigned.tag).indexOf(b.name));
   const needs = Object.fromEntries(['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke', 'publish'].map(stage => [stage, { result: 'success' }]));
-  const names = [ ...['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15-intel', 'macos-15', 'windows-latest', 'windows-11-vs2026-arm'].map(runner => `verify / Install and execute (${runner})`), 'smoke / Unix installer (ubuntu-latest)', 'smoke / Unix installer (macos-latest)', 'smoke / Windows installer' ];
+  const names = platformJobs(unsigned.tag, unsigned.assets.map(asset => asset.name));
   const jobs = names.map((name, i) => ({ ...job, id: i + 1, name, conclusion: 'success' }));
   const files = {
     preparation_pr: 115,
@@ -102,7 +124,7 @@ test('complete ledger binds signed assets, authorization, plan, platforms and re
   const draftFailure = completionLedger(context, { ...needs, verify: { result: 'failure' } }, jobs, { ...files, public_readback: { ...files.public_readback, release: { ...files.public_readback.release, draft: true, immutable: false } } });
   assert.equal(draftFailure.state, 'incomplete');
   assert.equal(draftFailure.signed_candidate?.release_id, 25);
-  assert.equal(draftFailure.authorization?.actor, 'reviewer');
+  assert.equal(draftFailure.authorization?.actor, 'operator');
   assert.equal(completionLedger(context, needs, [], files).state, 'incomplete');
   assert.equal(completionLedger(context, { ...needs, smoke: { result: 'failure' } }, jobs, files).state, 'incomplete');
   assert.equal(completionLedger(context, needs, jobs, { ...files, clean_install: { version: 'tapid 0.0.12', help: false } }).state, 'incomplete');
@@ -118,10 +140,6 @@ test('complete ledger binds signed assets, authorization, plan, platforms and re
   assert(!JSON.stringify(safe).includes('secret'));
 });
 
-test('malformed review records cannot be hidden beside a valid approval', async () => {
-  await assert.rejects(collectAuthorization(context, candidate, command({ approvals: [[approval, { state: 'rejected' }]] })), /malformed review/);
-});
-
 test('within-run retries require retained first-attempt authorization of identical bytes', async () => {
   const prior = await collectAuthorization(context, candidate, command());
   const retryContext = { ...context, attempt: 2 };
@@ -130,6 +148,8 @@ test('within-run retries require retained first-attempt authorization of identic
   assert.equal(result.approved_attempt, 1);
   assert.equal(result.reused_authorization_artifact_id, 300);
   assert.equal(result.attempt, 2);
+  const second = { login: 'second', id: 8, type: 'User' };
+  await assert.rejects(collectAuthorization(retryContext, candidate, command({ run: { ...run, run_attempt: 2, actor: second, triggering_actor: second }, jobs: [{ jobs: [{ ...job, run_attempt: 2 }] }] }), { authorization: prior, artifact_id: 300 }), /releaser mismatch/);
   await assert.rejects(collectAuthorization(retryContext, { ...candidate, notes_sha256: '0'.repeat(64) }, retryCommand, { authorization: prior, artifact_id: 300 }), /retained authorization mismatch/);
   await assert.rejects(collectAuthorization(retryContext, candidate, retryCommand, { authorization: { ...prior, run_id: 43 }, artifact_id: 300 }), /retained authorization mismatch/);
 });
@@ -185,4 +205,29 @@ test('summary renders missing-evidence reasons as text and links failed stage lo
   assert.match(summary, /job\/99/);
   assert(!summary.includes('<script>'));
   assert(!summary.includes('[click](https://example.invalid)'));
+});
+
+test('downstream reruns re-prove that the attempt was started by a listed releaser', async () => {
+  assert.equal((await assertRunReleaser(context, command(), releasers)).login, 'operator');
+  const stranger = { login: 'stranger', id: 99, type: 'User' };
+  await assert.rejects(assertRunReleaser(context, command({ run: { ...run, triggering_actor: stranger } }), releasers), /authorized releaser/);
+  await assert.rejects(assertRunReleaser(context, command({ run: { ...run, actor: stranger, triggering_actor: stranger } }), releasers), /authorized releaser/);
+  await assert.rejects(assertRunReleaser(context, command({ run: { ...run, head_branch: 'feature' } }), releasers), /identity mismatch/);
+  await assert.rejects(assertRunReleaser(context, command(), []), /authorized releaser/);
+});
+
+test('platform jobs follow the archives an approved candidate lists', () => {
+  const names = (tag: string, omitted: string[] = []) => expectedAssets(tag, omitted);
+  const jobs = platformJobs('v0.0.16', names('v0.0.16'));
+  assert.ok(jobs.includes('verify / Install and execute (macos-15)'));
+  assert.ok(jobs.includes('smoke / Unix installer (macos-latest)'));
+  assert.ok(platformJobs('v0.0.15', names('v0.0.15')).includes('verify / Install and execute (macos-15-intel)'));
+  const without = platformJobs('v0.0.16', names('v0.0.16', ['aarch64-apple-darwin']));
+  assert.ok(!without.some(job => job.includes('macos')));
+  assert.ok(without.includes('verify / Install and execute (ubuntu-latest)'));
+  // From 0.0.17 the Apple Silicon archive is cross-built: it is inspected, not executed, so no Mac job is required.
+  const crossBuilt = platformJobs('v0.0.17', names('v0.0.17'));
+  assert.ok(!crossBuilt.some(job => job.includes('macos')));
+  assert.deepEqual(crossBuilt, platformJobs('v0.0.17', names('v0.0.17', ['aarch64-apple-darwin'])));
+  assert.ok(crossBuilt.includes('verify / Install and execute (ubuntu-latest)'));
 });

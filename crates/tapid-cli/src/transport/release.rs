@@ -124,8 +124,6 @@ fn classify_curl_response(code: Option<i32>, bytes: Vec<u8>) -> Result<Vec<u8>, 
 pub(crate) fn release_target() -> &'static str {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "aarch64-apple-darwin"
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        "x86_64-apple-darwin"
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         "aarch64-unknown-linux-gnu"
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {

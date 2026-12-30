@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { releaseRecord } from './release.ts';
+import { parseOmittedTargets, releaseRecord } from './release.ts';
 
 function replaceOnce(source: string, marker: string, value: string): string {
   if (source.split(marker).length !== 2) throw new Error(`installer must contain exactly one bootstrap marker: ${marker}`);
@@ -12,9 +12,9 @@ function replaceOnce(source: string, marker: string, value: string): string {
 
 export type InstallerTemplates = { 'install.sh': string; 'install.ps1': string };
 
-export async function renderInstallers(directory: string, version: string, baseUrl: string, templates?: InstallerTemplates): Promise<void> {
+export async function renderInstallers(directory: string, version: string, baseUrl: string, templates?: InstallerTemplates, omitted: readonly string[] = []): Promise<void> {
   // Reuse the record generator's exact target set, byte hashes, sizes and safe URL validation.
-  const record = await releaseRecord(directory, version, baseUrl);
+  const record = await releaseRecord(directory, version, baseUrl, omitted);
   const rows = record.trimEnd().split('\n').slice(1).map(line => line.split('\t'));
   const base = baseUrl.replace(/\/+$/, '');
   // Quotes and substitution metacharacters must never become executable template text.
@@ -49,7 +49,7 @@ export async function templatesForCommit(commit: string): Promise<InstallerTempl
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const args = process.argv.slice(2);
-  if (args.length !== 3 && args.length !== 4) throw new Error('usage: bootstrap.ts DIRECTORY VERSION RELEASE_BASE_URL [SOURCE_COMMIT]');
-  const templates = args.length === 4 ? await templatesForCommit(args[3]) : undefined;
-  await renderInstallers(args[0], args[1], args[2], templates);
+  if (args.length < 3 || args.length > 5) throw new Error('usage: bootstrap.ts DIRECTORY VERSION RELEASE_BASE_URL [SOURCE_COMMIT [OMITTED_TARGETS]]');
+  const templates = args.length >= 4 ? await templatesForCommit(args[3]) : undefined;
+  await renderInstallers(args[0], args[1], args[2], templates, parseOmittedTargets(args[4] ?? ''));
 }
