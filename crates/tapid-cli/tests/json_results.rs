@@ -1,3 +1,6 @@
+#[path = "json_cases/check.rs"]
+mod check;
+
 #[path = "json_cases/lock_graph.rs"]
 mod lock_graph;
 

@@ -34,6 +34,7 @@ tapid init [PATH]
 tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
 tapid capabilities [--json]
+tapid check [PATH] [--fail-on-blocked] [--json]
 tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--advisory-db <DIR> [--max-advisory-age <DAYS>] | --advisory-online] [--json | --result-file <PATH>]
 tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--provenance | --attestations-file <PATH>] [--json]
 tapid manifest validate [PATH]
@@ -549,6 +550,17 @@ Npm aliases are supported in manifest dependencies and package arguments such as
 Existing npm projects can use `tapid import-package-lock <path>` to preserve supported npm v3 selections without resolution. Import is offline; the first frozen install verifies pinned tarballs. See the [migration and rollback guide](../../docs/npm-lockfile-import.md). Tapid manages packages and lockfiles; Node.js, workerd, Wrangler, and deployment tools keep their existing roles.
 
 Windows contained runs with network access disabled require one administrator setup: `tapid sandbox install`. Later runs remain unattended as a standard user. Use `tapid sandbox status` to inspect the guard, or `tapid sandbox uninstall` from an administrator terminal when no executions or retained denial filters remain. The LocalSystem service is a persistent, exact-AppContainer-SID deny boundary; explicit network grants retain the existing standard-user broker. See [Windows execution scope](../../docs/windows-tapid-run-scope.md) for native acceptance status and limitations.
+
+## Check npm lockfiles without installing
+
+`tapid check [PATH]` finds every `package-lock.json` and `npm-shrinkwrap.json` below PATH (default: the current folder) and lists the locked packages whose install scripts Tapid [does not run by default](../../docs/dependency-lifecycle.md). It works in repositories that do not use Tapid. It reads directory listings and those lockfiles only, contacts no network, and writes nothing.
+
+- `node_modules`, `.git`, and linked directories are skipped. When a folder has both files, `npm-shrinkwrap.json` is used, as npm does.
+- npm lockfileVersion 2 and 3 are supported. Version 1 does not record install scripts.
+- The result repeats what the lockfile records. Tapid does not open package archives here, so an incorrect or edited lockfile can hide a script. Release age, provenance, and advisories are not checked.
+- `tapid.lifecycle.toml` approvals are not considered: an approved package is still listed.
+
+Blocked packages alone exit 0. Add `--fail-on-blocked` to exit 1 for them, for example in CI. The command also exits 1 when it finds no lockfile, cannot list a folder, or cannot check one of the lockfiles; findings from the others are still reported. See [npm lockfile check results](../../docs/json-results.md#npm-lockfile-check) for `--json`.
 
 ## Inspect a machine before operating
 

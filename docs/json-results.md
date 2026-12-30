@@ -17,6 +17,7 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `explain` | Exact package evidence under `data`; registry metadata or a local snapshot, with optional artifact byte verification |
 | `status` | Read-only local project preflight; blockers and pending recovery retain `data` and exit 1 |
 | `capabilities` | Read-only machine report: platform, store location, network trust, and containment prerequisites; always exit 0 |
+| `check` | Offline npm lockfile check: packages whose install scripts Tapid would block, per lockfile |
 | `audit` | Read-only locked-graph security check; with `--advisory-db`, typed OSV findings labelled unauthenticated; without a source, exit 3 and never a clean assessment |
 | `why` | Dependency explanation paths under `data.paths`; a confirmed empty match returns `data.not_found: true` and exit 1, while a bounded empty search is partial and exits 0 |
 | `cache`, `cache info`, `cache clean`, `clean` | Package cache inspection, preview, or cleanup result |
@@ -78,7 +79,7 @@ Exit statuses default to 0 for success, 2 for invalid arguments, and 1 for other
 | 4 | `retry: after_contention` |
 | 5 | `retry: recover_first` |
 | 6 | `retry: do_not_repeat` |
-| 8 | `outcome: success` with a negative answer, such as `why` confirming absence |
+| 8 | `outcome: success` with a negative answer, such as `why` confirming absence or `check --fail-on-blocked` finding blocked packages |
 
 Class mode affects only JSON results. Human output, `tapid run` (which forwards the child status), `tapid audit` (whose 0, 1, 2 and 3 statuses are already its contract), and cancellation (130) are unchanged. `TAPID_EXIT_CODES=default` selects the default mode explicitly. Any other value exits 2 before the command runs. Statuses 7 and 9 to 63 are reserved; treat an unknown status as an unclassified failure and read the envelope.
 
@@ -101,6 +102,21 @@ Each `containment.levels` entry has `level` (`restricted` or `managed-tree`), `s
 Reason codes: `PLATFORM_UNSUPPORTED`, `ASSURANCE_LEVEL_UNSUPPORTED`, `LANDLOCK_UNAVAILABLE`, `LANDLOCK_ABI_TOO_OLD`, `SECCOMP_UNAVAILABLE`, `SET_ID_CREDENTIALS`, `NAMESPACE_TOOL_MISSING`, `USER_NAMESPACES_UNAVAILABLE`, `CGROUP_V2_UNAVAILABLE`, `CGROUP_DELEGATION_UNAVAILABLE`, `RESOURCE_LIMITS_UNSUPPORTED`, `REQUIRED_LIMITS_MISSING`, and `CONTAINMENT_UNAVAILABLE` for an unclassified refusal. New codes may be added within schema version 1; treat an unknown code as unavailable.
 
 `containment.facts` is an object of observed values, such as `landlock_abi`, `seccomp_filter`, `effective_root`, `cgroup_v2`, `cgroup_delegated`, and `max_user_namespaces`. Facts are diagnostic, platform-specific, and may be null when unreadable. Base decisions on `levels`, not facts.
+
+## Npm lockfile check
+
+`tapid --json check [PATH]` reads the npm lockfiles below PATH. The change state is always `unchanged`.
+
+| Data field | Meaning |
+| --- | --- |
+| `lockfiles` | One entry per lockfile, sorted by path. `path` is relative to PATH and uses `/` on every platform; `status` is `checked` or `failed` |
+| `lockfiles[].packages` | Distinct name and version pairs in a checked lockfile, excluding the project and its workspace members |
+| `lockfiles[].blocked` | Blocked packages in a checked lockfile, each with `package`, `version` (null when npm recorded none), and `reasons`. The only reason today is `INSTALL_SCRIPT` |
+| `lockfiles[].error` | Error code for a failed lockfile |
+| `blocked` | Total of all `blocked` lists. A package in two lockfiles counts twice |
+| `rules` | `evaluated` or `not_evaluated` for `install_scripts`, `release_age`, `provenance`, and `advisories`. Do not read an empty `blocked` list as passing a rule that was not evaluated |
+
+Blocked packages leave `outcome` as `success` and exit 0, or exit 1 with `--fail-on-blocked`. If any lockfile fails, `outcome` is `failure`, the exit status is 1, `errors` has one entry per failed lockfile, and `data` keeps the findings from the others. The codes are `NPM_LOCKFILE_INVALID`, `NPM_LOCKFILE_UNSUPPORTED` (lockfileVersion other than 2 or 3), and `NPM_LOCKFILE_UNREADABLE` (including a linked lockfile or one over 64 MiB). `NPM_LOCKFILE_MISSING` and `PROJECT_UNAVAILABLE` (a folder that cannot be listed) have `data: null`. All use `retry: "after_correction"`.
 
 ## Package cache results
 
