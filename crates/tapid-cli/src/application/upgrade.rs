@@ -458,7 +458,11 @@ fn fetch_record_and_sidecar<F: Fetcher>(
 
 /// A release may ship without an archive for a platform. Say how to get it anyway.
 fn missing_target_message(target: &str) -> String {
-    if target.ends_with("-apple-darwin") {
+    if target.ends_with("-unknown-linux-musl") {
+        format!(
+            "this release has no prebuilt binary for {target}; build it from source with 'cargo install tapid --locked'"
+        )
+    } else if target.ends_with("-apple-darwin") {
         format!(
             "this release has no prebuilt binary for {target}; build it from source with 'tapid upgrade --build-from-source' or 'cargo install tapid --locked'"
         )
@@ -838,6 +842,15 @@ fn recover_last_known_good(
     destination: &Path,
     target: &str,
 ) -> Result<(String, String, Vec<u8>, bool, bool), String> {
+    if target == "unsupported-target" {
+        return Err("cannot recover release for unsupported release target".into());
+    }
+    // Older release state binds a digest to a version, not a platform target.
+    // Until target identity is persisted, a cached GNU archive must not be
+    // relabeled and restored as a musl build during an outage.
+    if target.ends_with("-unknown-linux-musl") {
+        return Err("cannot recover cached release without target-bound cache metadata".into());
+    }
     let state = read_release_state(&release_state_path(destination))
         .map_err(|e| format!("invalid or missing last-known-good state: {e}"))?;
     let path = cached_artifact_path(destination, &state.last_known_good.artifact_sha256);
@@ -901,11 +914,14 @@ fn fetch_verified_release<F: Fetcher>(
 mod upgrade_tests {
     #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
     #[test]
-    fn missing_apple_silicon_archive_names_a_source_install() {
+    fn missing_optional_archive_names_a_source_install() {
         let message = missing_target_message("aarch64-apple-darwin");
         assert!(message.contains("no prebuilt binary for aarch64-apple-darwin"));
         assert!(!message.contains("brew"));
         assert!(message.contains("cargo install tapid --locked"));
+        let musl = missing_target_message("x86_64-unknown-linux-musl");
+        assert!(musl.contains("cargo install tapid --locked"));
+        assert!(!musl.contains("--build-from-source"), "macOS only: {musl}");
         assert!(message.contains("tapid upgrade --build-from-source"));
         assert_eq!(
             missing_target_message("x86_64-unknown-linux-gnu"),
@@ -953,6 +969,27 @@ mod upgrade_tests {
             }
             Ok(body)
         }
+    }
+
+    #[test]
+    fn musl_recovery_fails_closed_without_target_bound_cache_metadata() {
+        let root = temp("musl-recovery-target");
+        let destination = root.join("tapid");
+        let bytes = b"gnu cached artifact";
+        let digest = format!("{:x}", sha2::Sha256::digest(bytes));
+        let state = ReleaseState::new("0.0.9", 1, digest.clone()).unwrap();
+        persist_activated_release(
+            &destination,
+            &super::release_state_path(&destination),
+            &state,
+            &digest,
+            bytes,
+        )
+        .unwrap();
+
+        let error =
+            super::recover_last_known_good(&destination, "x86_64-unknown-linux-musl").unwrap_err();
+        assert!(error.contains("target-bound"), "{error}");
     }
 
     #[test]
@@ -1379,6 +1416,28 @@ mod upgrade_tests {
         let p = std::env::temp_dir().join(format!("tapid-upgrade-{label}-{n}"));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn unsupported_target_cannot_recover_cached_release() {
+        let root = temp("unsupported-recovery");
+        let destination = root.join("tapid");
+        let bytes = b"cached artifact";
+        let digest = format!("{:x}", sha2::Sha256::digest(bytes));
+        let state = ReleaseState::new("0.0.7", 7, digest.clone()).unwrap();
+        super::persist_activated_release(
+            &destination,
+            &super::release_state_path(&destination),
+            &state,
+            &digest,
+            bytes,
+        )
+        .unwrap();
+
+        let result = super::recover_last_known_good(&destination, "unsupported-target");
+
+        assert!(result.unwrap_err().contains("unsupported release target"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
