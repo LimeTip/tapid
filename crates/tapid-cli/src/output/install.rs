@@ -97,6 +97,9 @@ impl Reporter {
         for line in Self::lifecycle_lines(&report.outcome) {
             println!("{line}");
         }
+        for line in Self::release_age_lines(report.release_age.as_ref()) {
+            println!("{line}");
+        }
         if let Some(changes) = &report.package_changes {
             println!(
                 "Lock selections: {} added, {} changed, {} reused, {} removed",
@@ -126,6 +129,75 @@ impl Reporter {
         }
     }
 
+    /// Names what the release-age rule did that a person would otherwise miss:
+    /// versions it held back, versions it could not check, and a closed fast path.
+    fn release_age_lines(
+        report: Option<&tapid_policy::release_age::ReleaseAgeReport>,
+    ) -> Vec<String> {
+        let Some(report) = report else {
+            return Vec::new();
+        };
+        let list = |findings: &[tapid_policy::release_age::Finding]| {
+            findings
+                .iter()
+                .take(5)
+                .map(|f| {
+                    crate::application::outcome::sanitize(&format!("{}@{}", f.package, f.version))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut lines = Vec::new();
+        if report.held_back > 0 {
+            lines.push(format!(
+                "Release age: held back {} version(s) newer than {}h: {}",
+                report.held_back,
+                report.cooldown_seconds / 3600,
+                list(&report.rejected)
+            ));
+            if let Some(reason) = &report.fast_path_unavailable {
+                lines.push(format!(
+                    "Release age: an urgent security fix waits out the cooldown too ({reason}). To allow one version, add to tapid.toml and review it:"
+                ));
+                if let Some(first) = report.rejected.first() {
+                    let package = crate::application::outcome::sanitize(&first.package);
+                    let version = crate::application::outcome::sanitize(&first.version);
+                    lines.push(format!(
+                        "  [[policy.release-age.exceptions]]\n  package = \"{package}\"\n  version = \"{version}\"\n  reason = \"<why>\"\n  expires = \"<RFC 3339 time>\""
+                    ));
+                }
+            }
+        }
+        if report.times_unavailable_count > 0 {
+            lines.push(format!(
+                "Release age: publication times could not be fetched for {} version(s), so they were not checked and are {}: {}",
+                report.times_unavailable_count,
+                if report.mode == tapid_policy::RuleMode::Enforce {
+                    "held back"
+                } else {
+                    "kept with a warning"
+                },
+                list(
+                    &report
+                        .rejected
+                        .iter()
+                        .chain(&report.warned)
+                        .filter(|f| f.code == tapid_policy::release_age::REASON_TIMES_UNAVAILABLE)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                )
+            ));
+        }
+        if report.unchecked_count > 0 {
+            lines.push(format!(
+                "Release age: {} version(s) have no publication time and were not checked: {}",
+                report.unchecked_count,
+                list(&report.unchecked)
+            ));
+        }
+        lines
+    }
+
     fn lifecycle_lines(outcome: &crate::application::outcome::OperationOutcome) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some(report) = &outcome.lifecycle {
@@ -152,6 +224,7 @@ impl Reporter {
 
     pub(crate) fn failure(&self, mut failure: OperationFailure) {
         let phase = match failure.error.kind {
+            ErrorKind::SecurityEvidenceUnavailable => "security policy evaluation",
             ErrorKind::InvalidRequest
             | ErrorKind::Project
             | ErrorKind::ProjectChanged
@@ -214,6 +287,29 @@ impl Reporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_back_version_prints_the_exact_exception_to_add() {
+        use tapid_policy::release_age::{Candidate, ReleaseAgePolicy, Tally};
+        let policy = ReleaseAgePolicy::built_in();
+        let candidate = Candidate {
+            package: "left-pad",
+            version: "1.3.1",
+            published_at: Some(1_000),
+            lowest_fixed_versions: &[],
+            times_unavailable: false,
+        };
+        let verdict = policy.evaluate(&candidate, 1_060);
+        let mut tally = Tally::default();
+        tally.record(&candidate, &verdict);
+        let mut report = policy.report(&tally);
+        report.fast_path_unavailable = Some("RELEASE_AGE_FAST_PATH_NO_PROVIDER".into());
+        let text = Reporter::release_age_lines(Some(&report)).join("\n");
+        assert!(text.contains("held back 1 version(s)"), "{text}");
+        assert!(text.contains("urgent security fix waits"), "{text}");
+        assert!(text.contains("package = \"left-pad\""), "{text}");
+        assert!(text.contains("version = \"1.3.1\""), "{text}");
+    }
 
     #[test]
     fn install_progress_throttles_bursts_but_keeps_phase_changes_and_completion() {

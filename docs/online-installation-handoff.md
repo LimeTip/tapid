@@ -4,7 +4,7 @@ The CLI supports bounded live npm metadata and artifact retrieval in addition to
 
 ## Current contract
 
-- npm metadata requests `application/vnd.npm.install-v1+json` and is limited to 32 MiB.
+- npm metadata requests `application/vnd.npm.install-v1+json` and is limited to 96 MiB. While the release-age rule runs, a package modified inside the cooldown also requests the full packument (`application/json`) for publication times; a response over the limit falls back to the abbreviated form and its versions are reported as unchecked.
 - Artifact responses are separately limited to 512 MiB.
 - Normal npm candidates require HTTPS tarball URLs and registry-declared SHA-512 integrity.
 - Historical versions with unsupported dependency syntax or missing integrity are excluded without hiding otherwise usable versions.

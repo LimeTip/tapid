@@ -324,6 +324,9 @@ pub(super) fn locked_records(
                     libc: platform.libc.into_iter().collect(),
                 },
                 fixture: using_fixture,
+                published_at: None,
+                release_age_hold: ReleaseAgeHold::None,
+        publication_times_unavailable: false,
             })
         })
         .collect()

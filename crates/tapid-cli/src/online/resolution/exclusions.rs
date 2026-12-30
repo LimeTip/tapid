@@ -124,6 +124,21 @@ pub(super) fn with_exclusions(
         shown += 1;
     }
     summary.push_str(&format!("; {} omitted", group.total_candidates - shown));
+    if group.candidates.iter().any(|candidate| {
+        candidate.reason_code
+            == crate::application::outcome::ExclusionReason::ReleaseAgeTimesUnavailable
+    }) {
+        summary.push_str(
+            "; release age: this package's publication times could not be fetched (response too large), so its new versions are held back. Add an expiring exception to [policy.release-age] in tapid.toml to allow one",
+        );
+    }
+    if group.candidates.iter().any(|candidate| {
+        candidate.reason_code == crate::application::outcome::ExclusionReason::ReleaseAgeCooldown
+    }) {
+        summary.push_str(
+            "; release age: versions newer than the cooldown are held back. Wait, or add an expiring exception to [policy.release-age] in tapid.toml",
+        );
+    }
     error = error.context(summary);
     let context = error.diagnostic.get_or_insert_with(Default::default);
     if context.package.is_none() {
