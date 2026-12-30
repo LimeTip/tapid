@@ -60,6 +60,7 @@ fn fetched_locked_versions_fill_missing_registry_urls_without_changing_pins() {
             |_, _| Ok(vec![fetched.clone(), named_record("plugin", "2.0.0", &[])]),
             &tapid_resolver::ResolutionPreferences::default(),
             vec![pinned.clone(), named_record("dep", "1.0.0", &[])],
+            Default::default(),
             |_| {},
         )
         .unwrap();
@@ -119,6 +120,7 @@ fn fetched_locked_versions_refresh_only_peer_metadata() {
             named_record("dep", "1.0.0", &[]),
             named_record("react", "18.3.0", &[]),
         ],
+        Default::default(),
         |_| {},
     )
     .unwrap();
@@ -1206,6 +1208,7 @@ fn dist_tag_peers_fetch_metadata_for_locked_root_providers() {
         },
         &tapid_resolver::ResolutionPreferences::default(),
         seed,
+        Default::default(),
         |_| {},
     )
     .unwrap();
@@ -1549,6 +1552,7 @@ fn candidate_exclusions_count_without_retaining_unbounded_history() {
                 |_, _| panic!("seeded observation needs no fetch"),
                 &Default::default(),
                 seed,
+                Default::default(),
                 |_| {},
             )
             .unwrap();
@@ -1623,6 +1627,7 @@ fn terminal_conflict_exclusions_ignore_unrelated_history_and_other_origins() {
             |_, _| Ok(candidates.clone()),
             &Default::default(),
             seed.clone(),
+            Default::default(),
             |_| {},
         )
         .err()
@@ -1691,6 +1696,7 @@ fn candidate_exclusions_keep_primary_reason_and_dependency_category() {
             optional,
             peer,
         ],
+        Default::default(),
         |_| {},
     )
     .unwrap();
@@ -2467,6 +2473,48 @@ fn a_version_held_by_both_rules_still_reports_the_provenance_hold() {
     assert!(rejection.also_provenance);
     record.provenance_hold = false;
     assert!(!normalize_record(&record).err().unwrap().also_provenance);
+}
+
+#[test]
+fn a_failed_resolution_names_who_can_allow_a_held_back_version() {
+    let rules: tapid_policy::OrganizationRules = serde_json::from_str(
+        r#"{"version":1,"release-age":{"mode":"enforce","overrules-repositories":true,"repository-exceptions":false,"cooldown-seconds":86400,"unknown-publication-time":"report","exceptions":[]}}"#,
+    )
+    .unwrap();
+    let project = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let organization = project.clone().under_organization(&rules);
+    let error = |config: &crate::registry::RegistryConfig| {
+        let mut record = provenance_record("2.0.0", Some(NOW - 3600), false);
+        record.release_age_hold = ReleaseAgeHold::Cooldown;
+        record.provenance_hold = true;
+        let root = Dependency::new(
+            NPM.parse().unwrap(),
+            "pkg".parse().unwrap(),
+            "^2".parse().unwrap(),
+        );
+        resolution::resolve_with_preferences(
+            &[root],
+            |parent, _| Ok(parent.clone()),
+            &BTreeMap::new(),
+            |_, _| Ok(vec![record.clone()]),
+            &Default::default(),
+            Vec::new(),
+            config.organization_exceptions(),
+            |_| {},
+        )
+        .err()
+        .expect("held back")
+        .to_string()
+    };
+    let admin = "ask an organization admin";
+    let own = error(&project);
+    assert!(own.contains("[policy.release-age]"), "{own}");
+    assert!(!own.contains(admin), "{own}");
+    // Only the rule the organization overrules changes its advice.
+    let overruled = error(&organization);
+    assert!(!overruled.contains("[policy.release-age]"), "{overruled}");
+    assert!(overruled.contains(admin), "{overruled}");
+    assert!(overruled.contains("[policy.provenance]"), "{overruled}");
 }
 
 #[test]

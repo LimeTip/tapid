@@ -70,6 +70,8 @@ pub enum PolicySource {
     /// No `[policy.release-age]` section: Tapid's built-in default applies.
     Default,
     ProjectFile,
+    /// The organization's rule applies, alone or as the minimum for the project's.
+    Organization,
 }
 
 /// Checked-in release-age rule.
@@ -86,6 +88,13 @@ pub struct ReleaseAgePolicy {
     #[serde(default)]
     advisory_hints: AdvisoryHints,
     #[serde(skip)]
+    organization_exceptions: Vec<ReleaseAgeException>,
+    /// The organization overrules this project, so no flag may relax the rule.
+    #[serde(skip)]
+    overruled: bool,
+    #[serde(skip)]
+    project_exceptions_ignored: bool,
+    #[serde(skip)]
     flag_bypasses: Vec<Bypass>,
     #[serde(skip, default = "project_file")]
     source: PolicySource,
@@ -97,6 +106,36 @@ fn project_file() -> PolicySource {
 
 fn default_cooldown() -> u64 {
     DEFAULT_COOLDOWN_SECONDS
+}
+
+/// The organization's release-age rule. See [`crate::OrganizationRules`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct OrganizationReleaseAge {
+    mode: RuleMode,
+    overrules_repositories: bool,
+    /// Whether the project's own exceptions count while this rule overrules it.
+    repository_exceptions: bool,
+    cooldown_seconds: u64,
+    unknown_publication_time: UnknownTime,
+    exceptions: Vec<ReleaseAgeException>,
+}
+
+impl OrganizationReleaseAge {
+    fn policy(&self) -> ReleaseAgePolicy {
+        ReleaseAgePolicy {
+            mode: self.mode,
+            cooldown_seconds: self.cooldown_seconds,
+            unknown_publication_time: self.unknown_publication_time,
+            exceptions: self.exceptions.clone(),
+            source: PolicySource::Organization,
+            ..ReleaseAgePolicy::built_in()
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        self.policy().validate()
+    }
 }
 
 /// Optional notice that a held-back version is said to fix an advisory in the
@@ -126,6 +165,7 @@ pub struct AdvisoryHint {
 #[serde(rename_all = "snake_case")]
 pub enum BypassSource {
     PolicyFile,
+    Organization,
     Flag,
 }
 
@@ -203,9 +243,52 @@ impl ReleaseAgePolicy {
             unknown_publication_time: UnknownTime::Report,
             exceptions: Vec::new(),
             advisory_hints: AdvisoryHints::Off,
+            organization_exceptions: Vec::new(),
+            overruled: false,
+            project_exceptions_ignored: false,
             flag_bypasses: Vec::new(),
             source: PolicySource::Default,
         }
+    }
+
+    /// Combines the committed rule with the organization's. Apply before flags.
+    pub fn under_organization(&self, organization: &OrganizationReleaseAge) -> Self {
+        let mut combined = self.clone();
+        combined.organization_exceptions = organization.exceptions.clone();
+        let committed = self.source == PolicySource::ProjectFile;
+        if !organization.overrules_repositories {
+            if !committed {
+                combined.mode = organization.mode;
+                combined.cooldown_seconds = organization.cooldown_seconds;
+                combined.unknown_publication_time = organization.unknown_publication_time;
+                combined.source = PolicySource::Organization;
+            }
+            return combined;
+        }
+        // Settings of a rule that is off say nothing, so they do not take part.
+        if !committed || !self.runs() {
+            combined.cooldown_seconds = organization.cooldown_seconds;
+            combined.unknown_publication_time = organization.unknown_publication_time;
+        } else if organization.mode != RuleMode::Off {
+            combined.cooldown_seconds = self.cooldown_seconds.max(organization.cooldown_seconds);
+            if organization.unknown_publication_time == UnknownTime::Deny {
+                combined.unknown_publication_time = UnknownTime::Deny;
+            }
+        }
+        combined.mode = if committed {
+            self.mode.stricter(organization.mode)
+        } else {
+            organization.mode
+        };
+        // A rule the organization turned off demands nothing, so nothing can fall below it.
+        combined.overruled = organization.mode != RuleMode::Off;
+        combined.project_exceptions_ignored =
+            combined.overruled && !organization.repository_exceptions;
+        if combined.project_exceptions_ignored {
+            combined.exceptions.clear();
+        }
+        combined.source = PolicySource::Organization;
+        combined
     }
 
     pub fn advisory_hints(&self) -> AdvisoryHints {
@@ -214,6 +297,11 @@ impl ReleaseAgePolicy {
 
     pub fn source(&self) -> PolicySource {
         self.source
+    }
+
+    /// An exception in the project's file does not count, because the organization overrules it.
+    pub fn project_exceptions_ignored(&self) -> bool {
+        self.project_exceptions_ignored
     }
 
     pub fn unknown_publication_time(&self) -> UnknownTime {
@@ -266,6 +354,11 @@ impl ReleaseAgePolicy {
                     .cooldown_seconds
                     .is_some_and(|seconds| seconds < self.cooldown_seconds))
             || !overlay.bypasses.is_empty();
+        if relaxes && self.overruled {
+            return Err(LayerError(
+                "your organization's release-age rule overrules this project; flags can only make it stricter",
+            ));
+        }
         if relaxes && invocation == Invocation::Unattended {
             return Err(LayerError(
                 "unattended runs cannot weaken release-age policy; change the committed policy instead",
@@ -337,18 +430,23 @@ impl ReleaseAgePolicy {
     }
 
     fn bypass_for(&self, candidate: &Candidate<'_>, now: i64) -> Option<Bypass> {
-        let file = self
-            .exceptions
-            .iter()
-            .find(|e| {
-                e.package == candidate.package && e.version == candidate.version && now < e.expires
-            })
-            .map(|e| Bypass {
-                package: e.package.clone(),
-                version: e.version.clone(),
-                reason: e.reason.clone(),
-                source: BypassSource::PolicyFile,
-            });
+        let committed = |exceptions: &[ReleaseAgeException], source| {
+            exceptions
+                .iter()
+                .find(|e| {
+                    e.package == candidate.package
+                        && e.version == candidate.version
+                        && now < e.expires
+                })
+                .map(|e| Bypass {
+                    package: e.package.clone(),
+                    version: e.version.clone(),
+                    reason: e.reason.clone(),
+                    source,
+                })
+        };
+        let file = committed(&self.organization_exceptions, BypassSource::Organization)
+            .or_else(|| committed(&self.exceptions, BypassSource::PolicyFile));
         file.or_else(|| {
             self.flag_bypasses
                 .iter()
@@ -475,6 +573,9 @@ impl Tally {
 /// about, and every bypass with its reason and source.
 #[derive(Clone, Debug, Serialize)]
 pub struct ReleaseAgeReport {
+    /// An exception in the project's file would not count, because the organization overrules it.
+    #[serde(skip)]
+    pub project_exceptions_ignored: bool,
     pub rule: &'static str,
     pub mode: RuleMode,
     pub source: PolicySource,
@@ -509,6 +610,7 @@ pub struct ReleaseAgeReport {
 impl ReleaseAgePolicy {
     pub fn report(&self, tally: &Tally) -> ReleaseAgeReport {
         ReleaseAgeReport {
+            project_exceptions_ignored: self.project_exceptions_ignored,
             rule: "release-age",
             mode: self.mode,
             source: self.source,

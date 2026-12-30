@@ -328,6 +328,36 @@ and the output and report say so. The rule reads the registry's claim that an at
 `tapid explain --provenance` verifies one. See
 [ADR 0019](../../docs/adr/0019-provenance-downgrade-policy.md).
 
+### Organization rules
+
+An organization can set the release-age and provenance rules once, in the Tapid portal,
+for all its repositories. Set the token an organization admin created there as
+`TAPID_ORG_TOKEN`, on developer machines and in CI. Without the variable nothing is
+requested and only `tapid.toml` counts.
+
+For each rule the organization chooses one of two behaviors:
+
+- **Default.** A repository that has the section in `tapid.toml` uses its own. Others use
+  the organization's.
+- **Overrule.** The stricter of the two applies. A repository can lengthen the cooldown or
+  turn `warn` into `enforce`, and cannot loosen either. The organization also decides whether
+  exceptions in `tapid.toml` count. No flag can loosen the rule, at a terminal included.
+
+Exceptions the organization adds always count. To make sure a job never resolves without
+the rules, for example because its secret is missing, commit:
+
+```toml
+[policy]
+organization = "required"
+```
+
+Tapid reads the rules from `https://app.tapid.dev` when it resolves new versions. The
+address is fixed, and the request carries the token and nothing about the project.
+Installing from a complete `tapid.lock`, `--offline` and `--frozen` make no request. If
+the portal cannot be reached, a copy at most 7 days old is used with the warning
+`ORGANIZATION_RULES_CACHED`; without one, resolution fails. A refused token fails and
+deletes its copy. See [ADR 0020](../../docs/adr/0020-organization-rules.md).
+
 `outdated` compares each direct dependency's declared range and locked version with registry metadata. It reports the newest compatible version and newest available version, with SemVer change labels and direct lockfile pin impact for each. `available-manifest=changed` means the available version requires a different declared range. Peer declarations do not select direct lockfile pins, so their lockfile impact is unchanged even when metadata is unavailable. Missing metadata leaves other impact fields unknown. The command never recovers interrupted transactions or changes the manifest, lockfile, store, or node_modules. A pending transaction stops inspection with recovery guidance. Live registry access is the default. Use `--offline` to forbid registry access; without a fixture, registry versions and impact are unknown, while local workspace versions remain available.
 
 Lockfile impact describes selecting the shown direct version. An unchanged direct pin does not establish that the whole lockfile would stay unchanged after `update`. Named updates preserve unrelated compatible pins, but selected requirements and peer constraints can require transitive changes. Transitive changes and resolution failures require full resolution. Major, minor, patch, and prerelease labels compare version numbers; they do not establish API compatibility. Registry "available" means the highest published SemVer version, including prereleases, rather than npm's `latest` tag.

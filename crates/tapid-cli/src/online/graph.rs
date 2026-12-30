@@ -390,6 +390,7 @@ pub(super) fn resolve_package_graph(
         &mut fetch_records,
         &preferred,
         seed,
+        registry_config.organization_exceptions(),
         |fetched| progress(crate::application::install::Progress::Metadata(fetched)),
     )
     .map_err(|mut error| {

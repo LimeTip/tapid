@@ -24,6 +24,23 @@ struct PolicyDocument {
     #[serde(rename = "release-age")]
     release_age: Option<tapid_policy::release_age::ReleaseAgePolicy>,
     provenance: Option<tapid_policy::provenance::ProvenancePolicy>,
+    organization: Option<OrganizationRequirement>,
+}
+
+/// `[policy] organization = "required"`: resolving without an organization token is an
+/// error, so a job that lost its secret does not quietly run without the rules.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OrganizationRequirement {
+    Required,
+}
+
+/// Rules whose exceptions in the project's file do not count, because the organization
+/// overrules them. Errors must not suggest an exception that would be ignored.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct OrganizationExceptions {
+    pub(crate) release_age: bool,
+    pub(crate) provenance: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -49,6 +66,7 @@ pub(crate) struct RegistryConfig {
     release_age_sink: ReleaseAgeSink,
     provenance: Option<tapid_policy::provenance::ProvenancePolicy>,
     provenance_sink: ProvenanceSink,
+    organization_required: bool,
     fix_index: std::sync::Arc<tapid_policy::release_age::FixIndex>,
 }
 
@@ -117,6 +135,37 @@ impl RegistryConfig {
         self.release_age = Some(layered);
         self.sync_sink();
         Ok(())
+    }
+
+    /// Which rules take exceptions from the organization only.
+    pub(crate) fn organization_exceptions(&self) -> OrganizationExceptions {
+        OrganizationExceptions {
+            release_age: self
+                .release_age
+                .as_ref()
+                .is_some_and(|policy| policy.project_exceptions_ignored()),
+            provenance: self
+                .provenance
+                .as_ref()
+                .is_some_and(|policy| policy.project_exceptions_ignored()),
+        }
+    }
+
+    pub(crate) fn organization_required(&self) -> bool {
+        self.organization_required
+    }
+
+    /// Combines the committed rules with the organization's. Call before the flag layers.
+    pub(crate) fn under_organization(mut self, rules: &tapid_policy::OrganizationRules) -> Self {
+        if let (Some(rule), Some(policy)) = (&rules.release_age, &self.release_age) {
+            self.release_age = Some(policy.under_organization(rule));
+        }
+        if let (Some(rule), Some(policy)) = (&rules.provenance, &self.provenance) {
+            self.provenance = Some(policy.under_organization(rule));
+        }
+        self.sync_sink();
+        self.sync_provenance_sink();
+        self
     }
 
     /// Applies flags over the committed provenance rule, with the same authority
@@ -317,6 +366,7 @@ impl RegistryConfig {
             security: document.security,
             release_age: Some(release_age),
             provenance: Some(provenance),
+            organization_required: policies.organization.is_some(),
             ..Self::default()
         };
         config.sync_sink();
