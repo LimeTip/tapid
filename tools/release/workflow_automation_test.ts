@@ -22,6 +22,19 @@ const step = (section: string, name: string) => {
   return matches[0];
 };
 
+// GitHub rejects a workflow that repeats a job name, and a called release workflow only shows that at release time.
+test('no workflow repeats a job name', async () => {
+  const names = (await readdir(new URL('../../.github/workflows/', import.meta.url))).filter(name => /\.ya?ml$/.test(name));
+  assert(names.includes('release-publication.yml'));
+  for (const name of names) {
+    // The jobs mapping ends at the next top-level key.
+    const jobs = (await source(`.github/workflows/${name}`)).split(/^jobs:\n/m)[1]?.split(/^[A-Za-z]/m)[0];
+    assert(jobs, `${name} has no jobs`);
+    const found = [...jobs.matchAll(/^  ([A-Za-z_][\w-]*):/gm)].map(match => match[1].toLowerCase());
+    assert.deepEqual(found, [...new Set(found)], `${name} repeats a job name`);
+  }
+});
+
 test('release contracts use a verified PowerShell runtime before executing tests', async () => {
   const owner = job(await workflow('ci'), 'release-contract');
   const provision = step(owner, 'Provision verified PowerShell');

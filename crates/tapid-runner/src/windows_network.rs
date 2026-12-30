@@ -762,15 +762,28 @@ mod tests {
         );
         assert_eq!(wire::response_error(&reply, 1), Ok(WSAEINVAL as u32));
     }
+    fn connected_socket() -> (Socket, std::net::TcpStream) {
+        use std::os::windows::io::IntoRawSocket;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        (Socket(socket.into_raw_socket() as SOCKET), peer)
+    }
+    // Windows can give a closed handle's number to a test on another thread, so
+    // closure is observed from the connected peer instead.
+    fn assert_closed(peer: &mut std::net::TcpStream) {
+        use std::io::Read;
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    }
     #[test]
     fn pending_socket_requires_matching_ack_and_is_closed_on_timeout() {
         let _winsock = Winsock::start().unwrap();
         let authority = invalid_authority();
         let (mut client, writer, _reader) = host_client();
-        let socket = unsafe { WSASocketW(2, 1, 6, null(), 0, WSA_FLAG_NO_HANDLE_INHERIT) };
-        assert_ne!(socket, INVALID_SOCKET);
+        let (socket, mut peer) = connected_socket();
         client.pending = Some(Pending {
-            _socket: Socket(socket),
+            _socket: socket,
             since: Instant::now(),
         });
         let ack = wire::Request {
@@ -786,22 +799,15 @@ mod tests {
         poll_client(&authority, &mut client, 1).unwrap();
         assert!(client.pending.is_none());
         assert_eq!(client.id, 2);
-        let mut protocol = unsafe { zeroed() };
-        assert_ne!(
-            unsafe { WSADuplicateSocketW(socket, std::process::id(), &mut protocol) },
-            0
-        );
-        let socket = unsafe { WSASocketW(2, 1, 6, null(), 0, WSA_FLAG_NO_HANDLE_INHERIT) };
+        assert_closed(&mut peer);
+        let (socket, mut peer) = connected_socket();
         client.pending = Some(Pending {
-            _socket: Socket(socket),
+            _socket: socket,
             since: Instant::now() - TRANSFER_TIMEOUT,
         });
         assert!(poll_client(&authority, &mut client, 1).is_err());
         drop(client);
-        assert_ne!(
-            unsafe { WSADuplicateSocketW(socket, std::process::id(), &mut protocol) },
-            0
-        );
+        assert_closed(&mut peer);
     }
     #[test]
     fn reply_backpressure_and_broker_drop_have_bounded_work() {
