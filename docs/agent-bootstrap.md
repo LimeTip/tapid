@@ -1,13 +1,16 @@
 # Agent bootstrap recipes
 
-These recipes prepare a disposable consumer for an agent task. For the clean-consumer check, start with a clean consumer directory and an empty user configuration; do not rely on a maintainer's PATH or warmed cache. They use the published **v0.0.13** interface; they do not claim that unreleased source or later releases have the same behavior. The installer verifies the release record and archive before installing when using the default release endpoints. If release override variables are set, inspect their targets and trust model first; a digest obtained from an untrusted mirror does not establish publisher intent. The commands below also record the installed binary's SHA-256 so the handoff can identify the exact executable. The POSIX recipe creates its task root under the caller's workspace so generated project files remain available to that task. Its isolated temporary HOME and installed binary are created beneath the original user home, which the recipe requires to be outside the workspace; unique task and project names avoid collisions with concurrent workspace members.
+These recipes install one approved Tapid release for a single agent task and create an empty project, without relying on a maintainer's `PATH`, configuration or cache. Start in a clean consumer directory with an empty user configuration.
+
+Set `TAPID_VERSION` to the release you approved, for example `v0.0.16`. The recipes have no default, so a copied recipe cannot keep installing an old release unnoticed. The installer verifies the release record and archive before installing; the recipes clear the release override variables so an inherited mirror cannot replace those endpoints.
 
 ## POSIX: clean project and explicit session PATH
 
-Run from the intended task workspace with the original user home outside that workspace. Choose a version only after checking that its release is available for the host platform.
+Run from the intended task workspace, with the original user home outside that workspace. Generated project files stay in the workspace; the temporary `HOME` and the binary go under the original home. Unique names keep sibling tasks apart.
 
 ```sh
 set -eu
+: "${TAPID_VERSION:?set the approved release, for example v0.0.16}"
 # Run from the intended task workspace. Keep installed binaries and user state
 # outside it, while leaving generated project files in the workspace.
 WORKSPACE="$PWD"
@@ -19,7 +22,6 @@ TASK_HOME="$(mktemp -d "$ORIGINAL_HOME/.tapid-agent-home.XXXXXX")"
 mkdir -p "$TASK_ROOT/work"
 export HOME="$TASK_HOME"
 cd "$TASK_ROOT/work"
-TAPID_VERSION=v0.0.13
 # Use unique names and install directories so sibling tasks do not collide in
 # workspace globs or share staged files and binaries.
 TASK_ID="${TASK_ROOT##*/}"
@@ -41,7 +43,8 @@ tapid init
 ```
 
 Compare the printed version with the approved release record. The recipe stops on a version mismatch. The installer verifies the release archive's digest before installation; the printed binary SHA-256 is a separate handoff identifier and is not the archive digest. A recorded digest identifies bytes; by itself it does not establish publisher intent or safety.
-Keep the PATH change in this task's shell/session; do not edit startup files for ephemeral workers. Use a unique install directory per task when parallel tasks need
+
+Keep the PATH change in this task's shell session; do not edit startup files for ephemeral workers. Use a unique install directory per task when parallel tasks need
 independent binaries; a shared verified store is a separate, deliberate choice.
 
 ## Windows PowerShell
@@ -50,7 +53,8 @@ Use a new task-owned directory and keep PATH changes in the current process. The
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$version = 'v0.0.13'
+$version = $env:TAPID_VERSION
+if (-not $version) { throw 'set TAPID_VERSION to the approved release, for example v0.0.16' }
 # Do not inherit release endpoint overrides from a developer or agent image.
 'TAPID_RELEASE_RECORD_URL', 'TAPID_RELEASE_BASE_URL', 'TAPID_RELEASE_DISCOVERY_URL', 'TAPID_REPO' |
   ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }

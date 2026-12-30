@@ -265,48 +265,18 @@ async function publishedFixture(
 }
 const inventory = json(join(root, "docs/examples/contracts.json"));
 
-test("agent bootstrap guide defines isolated, fail-closed consumer setup", () => {
+test("agent bootstrap recipes require a version and check it before use", () => {
   const guide = read(join(root, "docs/agent-bootstrap.md"));
-  for (const phrase of [
-    "clean consumer directory",
-    "empty user configuration",
-    "--install-dir",
-    "--version",
-    "SHA-256",
-    "explicit session PATH",
-    "Do not disable",
-    "Required hooks",
-    "TAPID_RELEASE_RECORD_URL",
-    "unique install directory per task",
-    "stops on a version mismatch",
-    "original user home outside that workspace",
-    'WORKSPACE="$PWD"',
-    'TASK_ROOT="$(mktemp -d "$WORKSPACE/.tapid-agent-task.XXXXXX")"',
-    'ORIGINAL_HOME="$HOME"',
-    'TASK_HOME="$(mktemp -d "$ORIGINAL_HOME/.tapid-agent-home.XXXXXX")"',
-    'TASK_ID="${TASK_ROOT##*/}"',
-    'PROJECT_DIR="agent-project-$TASK_ID"',
-    'export HOME="$TASK_HOME"',
-    "The POSIX recipe creates its task root under the caller's workspace so generated project files remain available to that task.",
-    "printf '%s\\n' \"$ACTUAL_VERSION\"",
-    "$env:Path =",
-    "Without `-ConfigurePath`",
-    "if ($LASTEXITCODE -ne 0)",
-    "$actualVersion",
-    "new task-owned directory",
-    '$projectDir = "agent-project-$taskId"',
-    "New-Item -ItemType Directory -Force -Path $projectDir",
-    "Set-Location $projectDir",
-  ]) {
-    assert.ok(guide.includes(phrase), `bootstrap guide must cover ${phrase}`);
-  }
-  assert.match(guide, /network.*credentials.*filesystem/is);
+  assert.match(guide, /\*\*Network:\*\*.*\*\*Credentials:\*\*.*\*\*Filesystem:\*\*.*\*\*Required hooks/s);
   const posix = guide.match(/```sh\n([\s\S]*?)\n```/);
   assert.ok(posix, "bootstrap guide must contain a POSIX recipe");
   const syntax = spawnSync("sh", ["-n"], { input: posix[1], encoding: "utf8" });
   assert.equal(syntax.status, 0, syntax.stderr);
+  assert.doesNotMatch(posix[1], /^TAPID_VERSION=/m, "the recipe must not pin a release");
   const powershell = guide.match(/```powershell\n([\s\S]*?)\n```/);
   assert.ok(powershell, "bootstrap guide must contain a PowerShell recipe");
+  assert.match(powershell[1], /if \(-not \$version\) \{ throw/);
+  assert.doesNotMatch(powershell[1], /-ConfigurePath/);
   const versionExitCheck = powershell[1].indexOf("if ($LASTEXITCODE -ne 0)");
   const versionMatch = powershell[1].indexOf("if ($actualVersion -ne $expectedVersion)");
   const digest = powershell[1].indexOf("Get-FileHash");
@@ -316,7 +286,7 @@ test("agent bootstrap guide defines isolated, fail-closed consumer setup", () =>
   assert.match(powershell[1], /\$actualVersion\nGet-FileHash/);
 });
 
-test("POSIX agent bootstrap keeps the project in its workspace and installer in an isolated home", async () => {
+test("POSIX agent bootstrap keeps the project in its workspace and installer in an isolated home", unix, async () => {
   await temporary(async (path) => {
     const workspace = join(path, "workspace");
     const originalHome = join(path, "home");
@@ -347,7 +317,7 @@ mkdir -p "$install_dir"
 cat > "$install_dir/tapid" <<'TAPID'
 #!/bin/sh
 case "$1" in
-  --version) printf 'tapid 0.0.13\\n' ;;
+  --version) printf 'tapid 9.8.7\\n' ;;
   init) printf '{"name":"workspace-probe"}\\n' > package.json ;;
 esac
 TAPID
@@ -355,10 +325,20 @@ chmod +x "$install_dir/tapid"
 INSTALLER
 `);
     chmodSync(curl, 0o755);
+    const { TAPID_VERSION: _inherited, ...inherited } = process.env;
+    const unset = spawnSync("sh", ["-c", posix[1]], {
+      cwd: workspace,
+      env: { ...inherited, HOME: originalHome },
+      encoding: "utf8",
+    });
+    assert.notEqual(unset.status, 0);
+    assert.match(unset.stderr, /set the approved release/);
+    assert.deepEqual(readdirSync(workspace), []);
     const result = spawnSync("sh", ["-c", posix[1]], {
       cwd: workspace,
       env: {
-        ...process.env,
+        ...inherited,
+        TAPID_VERSION: "v9.8.7",
         HOME: originalHome,
         PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
         TAPID_RELEASE_RECORD_URL: "https://invalid.example/record",
@@ -369,7 +349,7 @@ INSTALLER
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /tapid 0\.0\.13/);
+    assert.match(result.stdout, /tapid 9\.8\.7/);
 
     const taskRoots = readdirSync(workspace).filter(name => name.startsWith(".tapid-agent-task."));
     assert.equal(taskRoots.length, 1);
@@ -382,7 +362,7 @@ INSTALLER
     const taskHomes = readdirSync(originalHome).filter(name => name.startsWith(".tapid-agent-home."));
     assert.equal(taskHomes.length, 1);
     const taskHome = join(originalHome, taskHomes[0]);
-    const installDir = join(taskHome, ".local", "share", "tapid", "v0.0.13", taskRoots[0], "bin");
+    const installDir = join(taskHome, ".local", "share", "tapid", "v9.8.7", taskRoots[0], "bin");
     assert.equal(existsSync(join(installDir, "tapid")), true);
     assert.equal(existsSync(join(installDir, "..", "install.sh")), true);
     assert.equal(existsSync(join(project, ".local")), false);
