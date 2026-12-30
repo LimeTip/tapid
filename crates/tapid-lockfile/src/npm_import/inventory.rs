@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, fmt};
 use tapid_core::PackageName;
 
 const PLACEMENT: &str = "node_modules/";
+const PUBLIC_NPM: &str = "https://registry.npmjs.org";
 
 /// One dependency recorded in an npm lock, however often npm placed it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -19,9 +20,14 @@ pub struct NpmLockedPackage {
     /// npm recorded a `preinstall`, `install`, or `postinstall` hook. This is the lock's
     /// claim; it is not verified against the package archive.
     pub has_install_script: bool,
+    /// npm recorded this exact name and version's tarball on the public npm registry.
+    /// False for every other source, and when the recorded URL is missing or names
+    /// another package, so public data about this name never describes other bytes.
+    pub from_public_npm: bool,
 }
 
-/// Dependencies recorded in an npm lock, sorted by name and version.
+/// Dependencies recorded in an npm lock, sorted by name and version. A name and version
+/// recorded from both the public npm registry and elsewhere is listed once for each.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NpmLockInventory {
     pub packages: Vec<NpmLockedPackage>,
@@ -84,7 +90,7 @@ impl NpmLockInventory {
             "root",
         )?;
         let workspaces = workspace_patterns(entries.get(""));
-        let mut packages = BTreeMap::<(String, Option<String>), NpmLockedPackage>::new();
+        let mut packages = BTreeMap::<(String, Option<String>, bool), NpmLockedPackage>::new();
         for (path, value) in entries {
             let mut at = pointer("/packages", path);
             let mut entry = object(value, &at, path)?;
@@ -131,12 +137,29 @@ impl NpmLockInventory {
                 })
                 .transpose()?;
             let has_install_script = flag(entry, "hasInstallScript", &at, path)?;
+            let resolved = entry
+                .get("resolved")
+                .map(|value| {
+                    value.as_str().ok_or_else(|| {
+                        error(
+                            &pointer(&at, "resolved"),
+                            path,
+                            "resolved",
+                            "expected a string",
+                        )
+                    })
+                })
+                .transpose()?;
+            let from_public_npm = version.as_deref().is_some_and(|version| {
+                resolved == Some(public_npm_tarball(&name, version).as_str())
+            });
             packages
-                .entry((name.to_string(), version.clone()))
+                .entry((name.to_string(), version.clone(), from_public_npm))
                 .or_insert(NpmLockedPackage {
                     name,
                     version,
                     has_install_script: false,
+                    from_public_npm,
                 })
                 .has_install_script |= has_install_script;
         }
@@ -226,6 +249,12 @@ fn matches_segment(pattern: &str, name: &str) -> bool {
     name.ends_with(end)
 }
 
+fn public_npm_tarball(name: &PackageName, version: &str) -> String {
+    let name = name.as_str();
+    let basename = name.rsplit('/').next().expect("package name");
+    format!("{PUBLIC_NPM}/{name}/-/{basename}-{version}.tgz")
+}
+
 fn is_version_text(version: &str) -> bool {
     !version.is_empty()
         && version
@@ -307,6 +336,46 @@ mod tests {
     }
 
     #[test]
+    fn only_an_exact_public_npm_tarball_counts_as_public_npm() {
+        let npm = "https://registry.npmjs.org";
+        let inventory = parse(
+            3,
+            json!({
+                "node_modules/a":{"version":"1.0.0","resolved":format!("{npm}/a/-/a-1.0.0.tgz")},
+                "node_modules/@s/b":{"version":"1.0.0","resolved":format!("{npm}/@s/b/-/b-1.0.0.tgz")},
+                "node_modules/alias":{"name":"c","version":"1.0.0","resolved":format!("{npm}/c/-/c-1.0.0.tgz")},
+                "node_modules/other-name":{"version":"1.0.0","resolved":format!("{npm}/evil/-/evil-1.0.0.tgz")},
+                "node_modules/other-version":{"version":"1.0.0","resolved":format!("{npm}/other-version/-/other-version-1.0.1.tgz")},
+                "node_modules/private":{"version":"1.0.0","resolved":"https://npm.example/private/-/private-1.0.0.tgz"},
+                "node_modules/lookalike":{"version":"1.0.0","resolved":"https://registry.npmjs.org.example/lookalike/-/lookalike-1.0.0.tgz"},
+                "node_modules/unrecorded":{"version":"1.0.0"},
+                // The same name and version from two sources stays two dependencies.
+                "node_modules/x/node_modules/a":{"version":"1.0.0","resolved":"https://npm.example/a/-/a-1.0.0.tgz"}
+            }),
+        )
+        .unwrap();
+        let sources = inventory
+            .packages
+            .iter()
+            .map(|p| (p.name.as_str(), p.from_public_npm))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sources,
+            [
+                ("@s/b", true),
+                ("a", false),
+                ("a", true),
+                ("c", true),
+                ("lookalike", false),
+                ("other-name", false),
+                ("other-version", false),
+                ("private", false),
+                ("unrecorded", false),
+            ]
+        );
+    }
+
+    #[test]
     fn a_linked_folder_is_a_dependency_unless_it_is_a_workspace_member() {
         let packages = |workspaces: Value| {
             json!({
@@ -376,6 +445,7 @@ mod tests {
             json!({"node_modules/a":{"version":"1.0.0","hasInstallScript":"true"}}),
             json!({"node_modules/a":{"version":"1.0.0","link":"true"}}),
             json!({"node_modules/a":{"name":7,"version":"1.0.0"}}),
+            json!({"node_modules/a":{"version":"1.0.0","resolved":7}}),
             json!({"node_modules/../a":{"version":"1.0.0"}}),
             json!({"node_modules/a":{"link":true}}),
             json!({"node_modules/a":{"resolved":"vendor/a","link":true}}),

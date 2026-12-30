@@ -67,8 +67,8 @@ pub(crate) enum Command {
     Audit(audit::Args),
     /// List the packages Tapid would block in npm lockfiles, without installing.
     #[command(
-        long_about = "Find every npm package-lock.json and npm-shrinkwrap.json below PATH and list the locked packages whose install scripts Tapid does not run by default. Works in repositories that do not use Tapid yet. Offline and read-only: reads directory listings and those lockfiles, sends nothing, and changes nothing. Skips node_modules, .git, and linked directories.\n\nInstall scripts come from the lockfile's own record, not from package archives. Release age, lost provenance, and known vulnerabilities are not checked, so zero blocked packages does not mean the lockfile is safe. Exits 1 when no lockfile is found or one cannot be read. Blocked packages alone exit 0 unless --fail-on-blocked is given.",
-        after_help = "Examples:\n  tapid check\n  tapid check ./apps --fail-on-blocked\n  tapid --json check"
+        long_about = "Find every npm package-lock.json and npm-shrinkwrap.json below PATH and list the locked packages whose install scripts Tapid does not run by default. Works in repositories that do not use Tapid yet. Read-only, and offline unless --online is given: reads directory listings and those lockfiles, and changes nothing. Skips node_modules, .git, and linked directories.\n\nInstall scripts come from the lockfile's own record, not from package archives. --online also checks release age, lost provenance and known vulnerabilities with Tapid's default rules. It sends the names of packages locked from registry.npmjs.org to that registry, and their names and versions to api.osv.dev. Packages from other sources are not sent and are listed as not checked. Zero findings does not mean the lockfile is safe. Exits 1 when no lockfile is found, one cannot be read, or a lookup fails. Findings alone exit 0 unless --fail-on-findings is given.",
+        after_help = "Examples:\n  tapid check\n  tapid check --online\n  tapid check ./apps --fail-on-findings\n  tapid --json check"
     )]
     Check(check::Args),
     /// Inspect local project readiness without installing or recovering.

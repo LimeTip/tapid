@@ -34,7 +34,7 @@ tapid init [PATH]
 tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
 tapid capabilities [--json]
-tapid check [PATH] [--fail-on-blocked] [--json]
+tapid check [PATH] [--online] [--fail-on-findings] [--json]
 tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--advisory-db <DIR> [--max-advisory-age <DAYS>] | --advisory-online] [--json | --result-file <PATH>]
 tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--provenance | --attestations-file <PATH>] [--json]
 tapid manifest validate [PATH]
@@ -555,16 +555,28 @@ Windows contained runs with network access disabled require one administrator se
 
 ## Check npm lockfiles without installing
 
-`tapid check [PATH]` finds every `package-lock.json` and `npm-shrinkwrap.json` below PATH (default: the current folder) and lists the locked packages whose install scripts Tapid [does not run by default](../../docs/dependency-lifecycle.md). It works in repositories that do not use Tapid. It reads directory listings and those lockfiles only, contacts no network, and writes nothing.
+`tapid check [PATH]` finds every `package-lock.json` and `npm-shrinkwrap.json` below PATH (default: the current folder) and lists the locked packages whose install scripts Tapid [does not run by default](../../docs/dependency-lifecycle.md). It works in repositories that do not use Tapid. It reads directory listings and those lockfiles only and writes nothing. Without `--online` it contacts no network.
 
 - `node_modules`, `.git`, and linked directories are skipped. When a folder has both files, `npm-shrinkwrap.json` is used, as npm does.
 - Workspace members are your own code and are not listed. Other linked local folders are dependencies and are listed.
 - npm lockfileVersion 2 and 3 are supported. Version 1 does not record install scripts.
 - The result repeats what the lockfile records. Tapid does not open package archives here, so an incorrect or edited lockfile can hide a script.
-- **Zero blocked does not mean safe.** Only install scripts are checked. Release age, lost provenance, and known vulnerabilities, which `tapid install` and `tapid audit` cover, are not.
+- **Zero findings does not mean safe.** Without `--online`, only install scripts are checked. Tapid never inspects package contents here.
 - `tapid.lifecycle.toml` approvals are not considered: an approved package is still listed.
 
-Blocked packages alone exit 0. Add `--fail-on-blocked` to exit 1 for them, for example in CI. The command also exits 1 when it finds no lockfile, cannot list a folder, or cannot check one of the lockfiles. A folder that cannot be listed stops the check before any lockfile is read. When one lockfile cannot be checked, findings from the others are still reported. See [npm lockfile check results](../../docs/json-results.md#npm-lockfile-check) for `--json`.
+`--online` adds three checks for packages locked from the public npm registry:
+
+| Check | What is reported | What is sent |
+| --- | --- | --- |
+| Release age | Versions published less than 24 hours ago, as blocked | Package names, to `registry.npmjs.org` |
+| Lost provenance | Versions from the last 30 days without the provenance earlier versions had, as blocked | The same request |
+| Known vulnerabilities | Active advisories and malware reports from [OSV](https://osv.dev), listed separately because `tapid install` does not block on them | Package names and versions, to `api.osv.dev` |
+
+These are Tapid's default rules. `tapid.toml` is not read, so a project's own settings and exceptions do not apply. Registry times, provenance claims and OSV records are not signed evidence. No credentials, paths or project names are sent.
+
+A package counts as public npm only when the lockfile records the exact tarball URL for its name and version on `registry.npmjs.org`. Private registry, Git, file and bundled packages are not sent; they are listed as not fully checked. If a lookup fails, the command exits 1 and says which checks did not run.
+
+Findings alone exit 0. Add `--fail-on-findings` to exit 1 in CI for a blocked package, a known vulnerability, or a public npm package that could not be fully checked. Packages from other sources do not stop the job. The command also exits 1 when it finds no lockfile, cannot list a folder, or cannot check one of the lockfiles. A folder that cannot be listed stops the check before any lockfile is read. When one lockfile cannot be checked, findings from the others are still reported. See [npm lockfile check results](../../docs/json-results.md#npm-lockfile-check) for `--json`.
 
 ## Inspect a machine before operating
 

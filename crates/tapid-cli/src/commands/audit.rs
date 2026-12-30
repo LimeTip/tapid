@@ -125,22 +125,7 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                     now: now.as_secs(),
                     max_age: None,
                 },
-                &mut |packages| {
-                    let mut transport = tapid_advisories::https_transport(
-                        tapid_advisories::OSV_API,
-                        std::time::Duration::from_secs(30),
-                        std::time::Duration::from_secs(120),
-                    )
-                    .map_err(|_| "AUDIT_ADVISORY_UNAVAILABLE")?;
-                    tapid_advisories::query_npm(packages, &mut transport).map_err(|error| {
-                        match error {
-                            tapid_advisories::OnlineError::Unavailable => {
-                                "AUDIT_ADVISORY_UNAVAILABLE"
-                            }
-                            _ => "AUDIT_ADVISORY_RESPONSE_INVALID",
-                        }
-                    })
-                },
+                &mut crate::application::audit::query_osv,
             ),
             Err(_) => Err("AUDIT_CLOCK_INVALID"),
         }
