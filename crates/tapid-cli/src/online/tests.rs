@@ -1896,6 +1896,30 @@ fn an_agent_sees_why_every_candidate_was_held_back_and_how_to_proceed() {
 }
 
 #[test]
+fn advisory_hints_are_off_by_default_and_never_change_the_hold() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    assert_eq!(
+        config.release_age().unwrap().advisory_hints(),
+        tapid_policy::release_age::AdvisoryHints::Off
+    );
+    let hinted = release_age_config("[policy.release-age]\nmode='enforce'\nadvisory-hints='osv'\n");
+    assert_eq!(
+        hinted.release_age().unwrap().advisory_hints(),
+        tapid_policy::release_age::AdvisoryHints::Osv
+    );
+    // The hint setting does not touch the verdict: a young version is still held back.
+    let mut records = vec![timed("pkg", "1.1.0", Some(NOW - 60))];
+    apply_release_age(&mut records, &hinted, &BTreeSet::new(), NOW);
+    assert!(normalize_record(&records[0]).is_err());
+    assert!(
+        crate::registry::RegistryConfig::from_toml(
+            "[policy.release-age]\nmode='enforce'\nadvisory-hints='unsigned-release'\n"
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn versions_whose_times_could_not_be_fetched_are_held_back_and_named() {
     let config = crate::registry::RegistryConfig::from_toml("").unwrap();
     let mut records = vec![timed("pkg", "1.0.0", None), timed("pkg", "1.1.0", None)];

@@ -168,6 +168,26 @@ impl Reporter {
                 }
             }
         }
+        for hint in report.hints.iter().take(5) {
+            lines.push(format!(
+                "Release age: OSV (unsigned) says {}@{} fixes {} in your {}@{}. It is still held back; allow it with an exception if you accept that.",
+                crate::application::outcome::sanitize(&hint.package),
+                crate::application::outcome::sanitize(&hint.held_back_version),
+                hint.advisories
+                    .iter()
+                    .take(3)
+                    .map(|id| crate::application::outcome::sanitize(id))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                crate::application::outcome::sanitize(&hint.package),
+                crate::application::outcome::sanitize(&hint.locked_version),
+            ));
+        }
+        if let Some(code) = &report.hints_unavailable {
+            lines.push(format!(
+                "Release age: advisory hints were requested but unavailable ({code}); nothing was changed."
+            ));
+        }
         if report.times_unavailable_count > 0 {
             lines.push(format!(
                 "Release age: publication times could not be fetched for {} version(s), so they were not checked and are {}: {}",

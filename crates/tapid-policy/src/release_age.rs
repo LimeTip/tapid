@@ -81,6 +81,8 @@ pub struct ReleaseAgePolicy {
     unknown_publication_time: UnknownTime,
     #[serde(default)]
     exceptions: Vec<ReleaseAgeException>,
+    #[serde(default)]
+    advisory_hints: AdvisoryHints,
     #[serde(skip)]
     flag_bypasses: Vec<Bypass>,
     #[serde(skip, default = "project_file")]
@@ -93,6 +95,28 @@ fn project_file() -> PolicySource {
 
 fn default_cooldown() -> u64 {
     DEFAULT_COOLDOWN_SECONDS
+}
+
+/// Optional notice that a held-back version is said to fix an advisory in the
+/// version the project uses. It never releases anything: the data is unsigned and
+/// only a person or a reviewed exception allows a version.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AdvisoryHints {
+    #[default]
+    Off,
+    /// Ask OSV about the locked versions of packages that had a version held back.
+    Osv,
+}
+
+/// A held-back version that an unauthenticated feed says fixes advisories in the
+/// version the project currently uses.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct AdvisoryHint {
+    pub package: String,
+    pub held_back_version: String,
+    pub locked_version: String,
+    pub advisories: Vec<String>,
 }
 
 /// Where a bypass came from. Reports always say which.
@@ -176,9 +200,14 @@ impl ReleaseAgePolicy {
             cooldown_seconds: DEFAULT_COOLDOWN_SECONDS,
             unknown_publication_time: UnknownTime::Report,
             exceptions: Vec::new(),
+            advisory_hints: AdvisoryHints::Off,
             flag_bypasses: Vec::new(),
             source: PolicySource::Default,
         }
+    }
+
+    pub fn advisory_hints(&self) -> AdvisoryHints {
+        self.advisory_hints
     }
 
     pub fn source(&self) -> PolicySource {
@@ -462,6 +491,11 @@ pub struct ReleaseAgeReport {
     /// Why the security fast path is closed, or `None` when authenticated advisory
     /// evidence was supplied.
     pub fast_path_unavailable: Option<String>,
+    pub advisory_hints: AdvisoryHints,
+    /// Unsigned notices; none of these versions was released. Empty unless `osv` hints are on.
+    pub hints: Vec<AdvisoryHint>,
+    /// Why hints could not be produced, when they were requested.
+    pub hints_unavailable: Option<String>,
     pub rejected: Vec<Finding>,
     pub warned: Vec<Finding>,
     pub fast_path: Vec<Finding>,
@@ -485,6 +519,9 @@ impl ReleaseAgePolicy {
             unchecked: tally.unchecked.clone(),
             times_unavailable_count: tally.times_unavailable_count,
             fast_path_unavailable: None,
+            advisory_hints: self.advisory_hints,
+            hints: Vec::new(),
+            hints_unavailable: None,
             rejected: tally.rejected.clone(),
             warned: tally.warned.clone(),
             fast_path: tally.fast_path.clone(),
