@@ -21,7 +21,8 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `why` | Dependency explanation paths under `data.paths`; a confirmed empty match returns `data.not_found: true` and exit 1, while a bounded empty search is partial and exits 0 |
 | `cache`, `cache info`, `cache clean`, `clean` | Package cache inspection, preview, or cleanup result |
 | `init` | Creates `package.json` with committed change state; handled failures return a typed error |
-| `license`, `upgrade` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before execution |
+| `license` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before execution |
+| `upgrade` | Not a version 1 envelope: its own `tapid-upgrade-v1` object (see [Upgrade results](#upgrade-results)); failures exit 1, 3, 4, or 5 |
 | `run` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before launching a child |
 | Private release helpers, no command | `JSON_UNSUPPORTED_COMMAND`, exit 1 |
 | Invalid arguments | `ARGUMENT_INVALID`, exit 2 |
@@ -897,3 +898,14 @@ each; `omitted` counts the rest. `source` is `policy_file` or `flag`. `code` is
 `POLICY_RELEASE_AGE_COOLDOWN`, or `POLICY_RELEASE_AGE_UNKNOWN` when the registry gave no
 publication time. A held-back candidate also appears under `candidate_exclusions` with
 reason `release_age_cooldown` when it matters to a failed or narrowed resolution.
+
+## Upgrade results
+
+`tapid upgrade --json` prints one `tapid-upgrade-v1` object on stdout and sends progress to stderr. It never prompts. It is not a version 1 command envelope because an upgrade replaces the client, not a project.
+
+| `status` | Meaning |
+| --- | --- |
+| `upgraded`, `already_current`, `dry_run`, `restored` | Success, exit 0. `source_build` is `null` unless the archive was built on this machine. |
+| `error` | Failure. `code` is `upgrade_failed` (exit 1), `needs_source_build` (3), `command_line_tools_missing` (4), or `not_on_crates_io` (5). `next_command` holds the exact command to run next, or `null`. |
+
+`needs_source_build` means the signed release record is valid but lists no archive for this Mac. Run `next_command` (`tapid upgrade --build-from-source`) to consent to a local build. The build takes minutes, runs the crate's build scripts on this machine, and installs only after the same archive checks as a downloaded release. `not_on_crates_io` means the source is not published yet; try again later. Nothing falls back to another source.
