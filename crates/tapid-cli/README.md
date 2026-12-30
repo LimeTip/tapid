@@ -99,11 +99,13 @@ marks those checks and missing evidence explicitly. By default it does not fetch
 or verify attestations. `--provenance` fetches the attestation the registry
 reports (same origin only, at most 1 MiB) and verifies its SLSA provenance
 offline against a pinned Sigstore public-good root; `--attestations-file`
-verifies a local document, which works with `--registry-metadata`. The statement
+verifies a local document. Combine it with `--registry-metadata` for fully offline use; without that flag `explain` still contacts the registry for metadata. The statement
 must name the exact package version and the registry-declared SHA-512, or the
 digest of `--artifact-file` when supplied. Success prints the source repository,
-commit, ref, signer identity, OIDC issuer, and log index. Any failure exits 1
-with a `PROVENANCE_*` diagnostic and no partial claim. A verified result shows who
+commit, ref, signer identity, OIDC issuer, and log index. A failed verification exits 1
+with a `PROVENANCE_*` diagnostic and no partial claim. An unreadable or oversized
+attestation file reports `INVALID_DATA`, and a failed registry fetch reports the
+usual registry transport or metadata diagnostic. A verified result shows who
 built the tarball, not that it is safe; see
 [ADR 0017](../../docs/adr/0017-npm-provenance-verification.md). It records when Tapid fetched
 live metadata, read a local snapshot, or checked local bytes. Registry-reported

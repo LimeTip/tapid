@@ -33,7 +33,7 @@ a TUF fetch at run time.
   4. A pinned Rekor key signed the entry's `signedEntryTimestamp`, and the
      entry's body names the same payload hash, envelope signature, and
      certificate. The leaf's ten-minute validity is judged at the log's
-     integrated time, as Sigstore intends.
+     integrated time, as Sigstore intends. Bundle versions 0.2 (certificate chain, Rekor `intoto` body) and 0.3 (single certificate, Rekor `dsse` body) are both accepted; a bundle with both or neither certificate form is rejected, and the `dsse` envelope hash is not recomputed because Rekor hashes the submitted bytes.
   5. The statement has a subject `pkg:npm/<name>@<version>` whose `sha512` equals
      the registry-declared integrity, or the local tarball digest when
      `--artifact-file` is supplied.
@@ -50,7 +50,7 @@ a TUF fetch at run time.
   only if it shares the configured registry origin, bounds the document to 1 MiB,
   and sends no credentials elsewhere.
 - **Opt-in surface.** `tapid explain --provenance` fetches and verifies;
-  `--attestations-file` verifies a local document offline. Default output is
+  `--attestations-file` verifies a local document; pair it with `--registry-metadata` for fully offline use, because `explain` otherwise fetches metadata first. Default output is
   unchanged. A verified result reports repository, commit, ref, workflow
   identity, OIDC issuer, and log index. A failed verification exits 1 with
   `data.provenance.status = "failed"` and its `PROVENANCE_*` code.
@@ -60,7 +60,7 @@ a TUF fetch at run time.
 ## Consequences
 
 - A verified result proves that the OIDC identity in the certificate signed a
-  statement naming this tarball digest, and that a pinned log recorded it. It
+  statement naming this tarball digest, and that a pinned log signed a promise to include it. It
   does not prove the source is benign, the maintainer is trustworthy, or the
   workflow is unmodified beyond what the certificate states.
 - The log's inclusion proof and checkpoint are not verified (the signed entry

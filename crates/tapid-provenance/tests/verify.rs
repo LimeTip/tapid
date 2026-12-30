@@ -224,3 +224,80 @@ fn oversized_documents_are_refused() {
     let big = vec![b' '; tapid_provenance::MAX_DOCUMENT_BYTES + 1];
     expect_error(&big, "PROVENANCE_MALFORMED");
 }
+
+// Bundle version 0.3 with a single `certificate` and a Rekor `dsse` body, as npm publishes today.
+const DOCUMENT_V03: &[u8] = include_bytes!("fixtures/sigstore-4.0.0-attestations.json");
+const SHA512_V03: &str = "1b0fc5807b6b2ccf563fc3f994b7121a1f4e41cad3aee58210b0224b8f2293541b2f4707f9d7e3a268914d413dcf3cfe0f537aace2e4c1752f5665d902c344d1";
+
+fn edit_v03(change: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    let mut doc: serde_json::Value = serde_json::from_slice(DOCUMENT_V03).unwrap();
+    change(&mut doc);
+    serde_json::to_vec(&doc).unwrap()
+}
+
+fn expect_v03_error(doc: &[u8], code: &str) {
+    match verify(doc, "sigstore", "4.0.0", SHA512_V03) {
+        Err(error) => assert_eq!(error.code(), code, "{error}"),
+        Ok(_) => panic!("expected {code}, verified"),
+    }
+}
+
+#[test]
+fn real_v03_bundle_with_dsse_log_body_verifies() {
+    let verified = verify(DOCUMENT_V03, "sigstore", "4.0.0", SHA512_V03).unwrap();
+    assert_eq!(
+        verified.signer.source_repository,
+        "https://github.com/sigstore/sigstore-js"
+    );
+}
+
+#[test]
+fn v03_bundle_rejects_a_different_artifact_digest() {
+    let other = "00".repeat(64);
+    match verify(DOCUMENT_V03, "sigstore", "4.0.0", &other) {
+        Err(error) => assert_eq!(error.code(), "PROVENANCE_DIGEST_MISMATCH", "{error}"),
+        Ok(_) => panic!("verified a different digest"),
+    }
+}
+
+#[test]
+fn v03_bundle_with_both_certificate_forms_or_none_is_rejected() {
+    let none = edit_v03(|doc| {
+        provenance_of(doc)["verificationMaterial"]
+            .as_object_mut()
+            .unwrap()
+            .remove("certificate");
+    });
+    expect_v03_error(&none, "PROVENANCE_UNTRUSTED_CHAIN");
+    let both = edit_v03(|doc| {
+        let material = &mut provenance_of(doc)["verificationMaterial"];
+        let certificate = material["certificate"].clone();
+        material["x509CertificateChain"] = serde_json::json!({ "certificates": [certificate] });
+    });
+    expect_v03_error(&both, "PROVENANCE_UNTRUSTED_CHAIN");
+}
+
+#[test]
+fn v03_dsse_log_body_for_another_signature_is_rejected() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let doc = edit_v03(|doc| {
+        let entry = &mut provenance_of(doc)["verificationMaterial"]["tlogEntries"][0];
+        let body = STANDARD
+            .decode(entry["canonicalizedBody"].as_str().unwrap())
+            .unwrap();
+        let mut body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        body["spec"]["payloadHash"]["value"] = "0".repeat(64).into();
+        entry["canonicalizedBody"] = STANDARD.encode(serde_json::to_vec(&body).unwrap()).into();
+    });
+    // The altered body no longer matches the signed entry timestamp.
+    expect_v03_error(&doc, "PROVENANCE_LOG_SIGNATURE_INVALID");
+}
+
+fn provenance_of(doc: &mut serde_json::Value) -> &mut serde_json::Value {
+    let attestations = doc["attestations"].as_array_mut().unwrap();
+    attestations
+        .iter_mut()
+        .find(|a| a["predicateType"] == "https://slsa.dev/provenance/v1")
+        .map(|a| &mut a["bundle"])
+        .unwrap()
+}

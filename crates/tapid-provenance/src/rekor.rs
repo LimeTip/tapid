@@ -24,7 +24,21 @@ pub(crate) struct Bound<'a> {
 #[derive(Deserialize)]
 struct Body {
     kind: String,
-    spec: Spec,
+    spec: serde_json::Value,
+}
+
+/// Rekor `dsse` entries: payload hash plus the signature and certificate, each base64 once.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DsseSpec {
+    payload_hash: Hash,
+    signatures: Vec<DsseSignature>,
+}
+
+#[derive(Deserialize)]
+struct DsseSignature {
+    signature: String,
+    verifier: String,
 }
 
 #[derive(Deserialize)]
@@ -106,26 +120,52 @@ pub(crate) fn verify(
 }
 
 /// The signed log body must describe this payload, signature, and certificate.
+///
+/// Both Rekor body kinds npm publishes with are accepted: the legacy `intoto` kind and the
+/// `dsse` kind used by newer bundles. The `dsse` envelope hash is not checked: Rekor hashes
+/// the submitted envelope bytes, which a verifier cannot reproduce, and the payload hash,
+/// signature and certificate already bind the entry to this envelope.
 fn bind(entry: &LogEntry, bound: &Bound<'_>) -> Result<(), ProvenanceError> {
     let mismatch = || ProvenanceError::LogEntryMismatch;
     let body: Body =
         serde_json::from_slice(&decode(&entry.canonicalized_body, "canonicalizedBody")?)
             .map_err(|_| mismatch())?;
-    if body.kind != "intoto" {
-        return Err(mismatch());
-    }
-    let content = body.spec.content;
-    let [signature] = content.envelope.signatures.as_slice() else {
-        return Err(mismatch());
+    let (payload_hash, logged_signature, logged_certificate) = match body.kind.as_str() {
+        "intoto" => {
+            let spec: Spec = serde_json::from_value(body.spec).map_err(|_| mismatch())?;
+            let content = spec.content;
+            let [signature] = content.envelope.signatures.as_slice() else {
+                return Err(mismatch());
+            };
+            // Rekor stores the envelope signature and certificate base64-encoded a second time.
+            (
+                content.payload_hash,
+                decode(&signature.sig, "logged signature")?,
+                decode(&signature.public_key, "logged certificate")?,
+            )
+        }
+        "dsse" => {
+            let spec: DsseSpec = serde_json::from_value(body.spec).map_err(|_| mismatch())?;
+            let [signature] = spec.signatures.as_slice() else {
+                return Err(mismatch());
+            };
+            (
+                spec.payload_hash,
+                // Compare decoded signatures: the bundle and the log both carry base64 DER.
+                decode(&signature.signature, "logged signature")?,
+                decode(&signature.verifier, "logged certificate")?,
+            )
+        }
+        _ => return Err(mismatch()),
     };
-    // Rekor stores the envelope signature and certificate base64-encoded a second time.
-    let logged_signature = decode(&signature.sig, "logged signature")?;
-    let logged_certificate = decode(&signature.public_key, "logged certificate")?;
+    let bundle_signature = match body.kind.as_str() {
+        "dsse" => decode(bound.envelope_signature, "signature")?,
+        _ => bound.envelope_signature.as_bytes().to_vec(),
+    };
     let logged_der = pem_body(&logged_certificate).ok_or_else(mismatch)?;
-    let payload_hash = hex(&Sha256::digest(bound.payload));
-    if content.payload_hash.algorithm != "sha256"
-        || content.payload_hash.value != payload_hash
-        || logged_signature != bound.envelope_signature.as_bytes()
+    if payload_hash.algorithm != "sha256"
+        || payload_hash.value != hex(&Sha256::digest(bound.payload))
+        || logged_signature != bundle_signature
         || logged_der != bound.certificate_der
     {
         return Err(mismatch());

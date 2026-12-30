@@ -64,7 +64,7 @@ pub(crate) fn explain(
         },
         "byte_integrity": {"status": report.byte_integrity, "actual": report.actual_integrity, "scope": report.actual_integrity.as_ref().map(|_| "supplied_local_artifact"), "checked_at": report.bytes_checked_at},
         "registry_signatures": {"status": if evidence.signature_count.is_some() { "unverified" } else { "missing" }, "count": evidence.signature_count},
-        "provenance": provenance_data(report, attestation),
+        "provenance": provenance_data(report, attestation, &mut truncated),
         "publisher_identity": publisher_identity(&report.provenance),
         "vulnerabilities": {"status": "unavailable", "reason": "no_provider_queried"},
         "malware_analysis": {"status": "not_performed"},
@@ -108,9 +108,15 @@ pub(crate) fn explain(
 fn provenance_data(
     report: &crate::application::explain::ExplainReport,
     reference: Option<String>,
+    truncated: &mut Vec<String>,
 ) -> serde_json::Value {
     use crate::application::explain::ProvenanceReport;
     let reported = report.evidence.attestation_url.is_some();
+    let (document_source, fetched) = if report.attestation_from_file {
+        ("local_file", false)
+    } else {
+        ("registry", true)
+    };
     match &report.provenance {
         ProvenanceReport::NotChecked => json!({
             "status": if reported { "unverified" } else { "missing" },
@@ -123,25 +129,30 @@ fn provenance_data(
         ProvenanceReport::Failed { code, message } => json!({
             "status": "failed",
             "code": code,
-            "message": super::text(message).0,
+            "message": recorded_text(message, "/data/provenance/message", truncated),
             "reference": reference,
-            "fetched": true,
+            "document_source": document_source,
+            "fetched": fetched,
         }),
         ProvenanceReport::Verified { claims, bound_to } => {
             let signer = &claims.signer;
+            let mut field = |value: &str, name: &str| {
+                recorded_text(value, &format!("/data/provenance/{name}"), truncated)
+            };
             json!({
                 "status": "verified",
                 "reference": reference,
-                "fetched": true,
+                "document_source": document_source,
+                "fetched": fetched,
                 "trust_root": "sigstore_public_good",
                 "digest_bound_to": bound_to,
-                "source_repository": super::text(&signer.source_repository).0,
-                "source_commit": signer.source_commit.as_deref().map(|v| super::text(v).0),
-                "source_ref": signer.source_ref.as_deref().map(|v| super::text(v).0),
-                "workflow_path": claims.build.workflow_path.as_deref().map(|v| super::text(v).0),
-                "build_type": claims.build.build_type.as_deref().map(|v| super::text(v).0),
-                "signer_identity": super::text(&signer.subject).0,
-                "oidc_issuer": super::text(&signer.oidc_issuer).0,
+                "source_repository": field(&signer.source_repository, "source_repository"),
+                "source_commit": signer.source_commit.as_deref().map(|v| field(v, "source_commit")),
+                "source_ref": signer.source_ref.as_deref().map(|v| field(v, "source_ref")),
+                "workflow_path": claims.build.workflow_path.as_deref().map(|v| field(v, "workflow_path")),
+                "build_type": claims.build.build_type.as_deref().map(|v| field(v, "build_type")),
+                "signer_identity": field(&signer.subject, "signer_identity"),
+                "oidc_issuer": field(&signer.oidc_issuer, "oidc_issuer"),
                 "transparency_log": {"index": claims.log.log_index, "integrated_time": claims.log.integrated_time},
             })
         }

@@ -43,7 +43,10 @@ pub(crate) struct EnvelopeSignature {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Material {
+    /// Bundle versions up to 0.2 carry a certificate chain.
     pub(crate) x509_certificate_chain: Option<CertificateChain>,
+    /// Bundle version 0.3 carries the leaf certificate alone.
+    pub(crate) certificate: Option<RawCertificate>,
     #[serde(default)]
     pub(crate) tlog_entries: Vec<LogEntry>,
 }
@@ -101,6 +104,20 @@ pub(crate) fn provenance_bundle(document: &[u8]) -> Result<Bundle, ProvenanceErr
         ));
     }
     Ok(bundle)
+}
+
+impl Material {
+    /// The one leaf certificate; missing or competing representations are rejected.
+    pub(crate) fn leaf(&self) -> Result<&RawCertificate, ProvenanceError> {
+        match (&self.x509_certificate_chain, &self.certificate) {
+            (Some(chain), None) => chain.certificates.first(),
+            (None, Some(certificate)) => Some(certificate),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            ProvenanceError::UntrustedChain("bundle needs exactly one certificate form".into())
+        })
+    }
 }
 
 pub(crate) fn decode(value: &str, what: &str) -> Result<Vec<u8>, ProvenanceError> {

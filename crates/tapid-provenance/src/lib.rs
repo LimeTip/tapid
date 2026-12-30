@@ -57,12 +57,7 @@ pub fn verify_npm_provenance(
     let [entry] = bundle.verification_material.tlog_entries.as_slice() else {
         return Err(ProvenanceError::MissingLogEvidence);
     };
-    let chain = bundle
-        .verification_material
-        .x509_certificate_chain
-        .as_ref()
-        .and_then(|chain| chain.certificates.first())
-        .ok_or_else(|| ProvenanceError::UntrustedChain("bundle carries no certificate".into()))?;
+    let chain = bundle.verification_material.leaf()?;
     let certificate_der = bundle::decode(&chain.raw_bytes, "certificate")?;
     let leaf = Certificate::from_der(&certificate_der)
         .map_err(|_| ProvenanceError::Malformed("certificate DER".into()))?;

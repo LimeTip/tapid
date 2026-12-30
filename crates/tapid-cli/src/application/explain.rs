@@ -39,6 +39,8 @@ pub(crate) enum ProvenanceReport {
 }
 
 pub(crate) struct ExplainReport {
+    /// The attestation document came from `--attestations-file`, not a registry request.
+    pub(crate) attestation_from_file: bool,
     pub(crate) evidence: NpmPackageEvidence,
     pub(crate) source: String,
     pub(crate) byte_integrity: ByteIntegrity,
@@ -119,6 +121,7 @@ pub(crate) fn explain(
     };
     let mut local_digest = None;
     let mut report = ExplainReport {
+        attestation_from_file: false,
         evidence,
         source,
         byte_integrity: ByteIntegrity::NotChecked,
@@ -149,6 +152,7 @@ pub(crate) fn explain(
     report.provenance = match provenance {
         ProvenanceSource::Off => ProvenanceReport::NotChecked,
         ProvenanceSource::File(path) => {
+            report.attestation_from_file = true;
             let document = crate::filesystem::read::read_bounded_file(
                 path,
                 tapid_provenance::MAX_DOCUMENT_BYTES,
