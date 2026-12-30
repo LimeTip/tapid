@@ -1,0 +1,403 @@
+# Native macOS lanes, kept apart from CI. Hosted macOS runners can be unavailable
+# for days, and a queued job holds its whole workflow run open. CI gate and the
+# release preflight wait on CI only, so they never wait on a Mac runner. Results
+# still appear on every pull request and main commit as "CI macOS".
+# The job steps below must match ci.yml; tools/release/ci_macos_test.ts checks that.
+name: CI macOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+
+concurrency:
+  group: ci-macos-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Select CI lanes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.select.outputs.full }}
+      rust: ${{ steps.select.outputs.rust }}
+      msvc: ${{ steps.select.outputs.msvc }}
+      extended: ${{ steps.select.outputs.extended }}
+      linux: ${{ steps.select.outputs.linux }}
+      macos: ${{ steps.select.outputs.macos }}
+      windows: ${{ steps.select.outputs.windows }}
+      native_os: ${{ steps.select.outputs.native_os }}
+      consumer: ${{ steps.select.outputs.consumer }}
+      consumer_os: ${{ steps.select.outputs.consumer_os }}
+      release: ${{ steps.select.outputs.release }}
+      macos_lanes: ${{ steps.select.outputs.macos_lanes }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Install Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+      - name: Select lanes from changed files
+        id: select
+        shell: bash
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_DRAFT: ${{ github.event.pull_request.draft == true }}
+          CI_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          set -euo pipefail
+          CI_CHANGED_PATHS=''
+          # The pull request checkout is the merge commit; its first parent is the current base.
+          if [ "$CI_EVENT" = pull_request ]; then CI_CHANGED_PATHS="$(git diff --name-only HEAD^1 HEAD)"; fi
+          export CI_CHANGED_PATHS
+          node --experimental-strip-types tools/release/ci_selection.ts
+
+  test:
+    name: Test (${{ matrix.os }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.macos_lanes == 'true' }}
+    runs-on: ${{ matrix.os }}
+    env:
+      TAPID_SOURCE_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Node 22 below owns the otherwise optional CLI assertion probes.
+      TAPID_REQUIRE_NODE_ASSERTIONS: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS only: Ubuntu and Windows run in CI, where CI gate requires them.
+        os: [macos-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: rustfmt, clippy
+      - name: Cache Rust build artifacts
+        if: runner.os != 'Windows'
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: source-install-release-v1
+      - name: Install relocatable Node.js for native sandbox tests
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+      - name: Bind absolute Node for Windows native write tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          if (-not [IO.Path]::IsPathFullyQualified($node) -or -not (Test-Path -LiteralPath $node -PathType Leaf)) {
+            throw 'Native write tests require an absolute existing Node executable'
+          }
+          & $node --version
+          if ($LASTEXITCODE -ne 0) { throw 'Native write test Node is not executable' }
+          "TAPID_TEST_NODE=$node" >> $env:GITHUB_ENV
+      - name: Verify pinned node-semver compatibility oracle
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: tests/node-semver-oracle
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test --offline
+      - name: Check formatting
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Install Windows network guard for native containment tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --experimental-strip-types scripts/dev.ts build -p tapid --bin tapid --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Guard CLI build failed' }
+          $metadata = node --experimental-strip-types scripts/dev.ts metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata failed' }
+          $binary = Join-Path $metadata.target_directory 'debug/tapid.exe'
+          & $binary sandbox install
+          if ($LASTEXITCODE -ne 0) { throw 'Administrator guard installation failed' }
+          "TAPID_CI_GUARD_CLI=$binary" >> $env:GITHUB_ENV
+          & $binary sandbox status
+          if ($LASTEXITCODE -ne 0) { throw 'Guard status failed' }
+      - name: Verify Windows guard namespace removal and rollback
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: node --experimental-strip-types scripts/dev.ts test -p tapid-runner --lib --locked guard_owned_namespace_removal -- --ignored
+      - name: Run native Windows dependency acceptance
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:TAPID_TEST_NODE = (Get-Command node -ErrorAction Stop).Source
+          cargo test -p tapid-store --lib --locked lifecycle_authentication_ -- --show-output
+          $keyStatus = $LASTEXITCODE
+          cargo test -p tapid-runner --test windows_containment --locked -- --show-output
+          $writeStatus = $LASTEXITCODE
+          if ($keyStatus -ne 0 -or $writeStatus -ne 0) {
+            throw "Native dependency acceptance failed: key=$keyStatus write=$writeStatus"
+          }
+      - name: Run tests
+        # Retain success output so each Node assertion branch has a receipt.
+        run: cargo test --workspace --all-features --locked -- --show-output
+      - name: Verify generated release record end to end (Unix, offline)
+        if: runner.os != 'Windows'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          cargo build --locked --bin tapid
+          node --experimental-strip-types scripts/check-release-record.ts --binary target/debug/tapid
+      - name: Test executable documentation runner (Unix)
+        if: runner.os != 'Windows'
+        run: node --experimental-strip-types --test tests/doc_examples_test.ts
+      - name: Test development build cache selection
+        run: node --experimental-strip-types --test tests/dev_test.ts
+      - name: Test offline release fixture signing
+        run: node --experimental-strip-types --test tests/release_record_test.ts
+      - name: Verify source documentation artifact (Unix, offline)
+        if: runner.os != 'Windows'
+        run: node --experimental-strip-types scripts/check-doc-examples.ts --lane source --example init --example upgrade-help --report doc-contract-source.json
+      - name: Retain documentation evidence
+        if: always() && runner.os != 'Windows'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: doc-contract-source-${{ runner.os }}
+          path: doc-contract-source.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Run nested integration workspace
+        run: cargo test --manifest-path tests/integration/Cargo.toml --locked
+      - name: Validate Unix developer installer at the checked head
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          set -euo pipefail
+          install_dir="$RUNNER_TEMP/tapid-install"
+          bash "$GITHUB_WORKSPACE/scripts/install.sh" \
+            --repo LimeTip/tapid \
+            --source-ref "$TAPID_SOURCE_REF" \
+            --install-dir "$install_dir"
+          "$install_dir/tapid" --help >/dev/null
+          bash "$GITHUB_WORKSPACE/scripts/uninstall.sh" --install-dir "$install_dir"
+          test ! -e "$install_dir/tapid"
+      - name: Validate Windows developer installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP 'tapid-install'
+          & "$env:GITHUB_WORKSPACE\scripts\install.ps1" -Repo LimeTip/tapid -SourceRef $env:TAPID_SOURCE_REF -InstallDir $installDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binary = Join-Path $installDir 'tapid.exe'
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Tapid was not installed' }
+          & $binary --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:GITHUB_WORKSPACE\scripts\uninstall.ps1" -InstallDir $installDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $binary) { throw 'Tapid was not uninstalled' }
+          Write-Host 'Windows developer install and uninstall passed.'
+
+      - name: Remove Windows network guard after native tests
+        if: always() && runner.os == 'Windows' && env.TAPID_CI_GUARD_CLI != ''
+        shell: pwsh
+        run: |
+          & $env:TAPID_CI_GUARD_CLI sandbox status
+          if ($LASTEXITCODE -ne 0) { throw 'Final guard status failed' }
+          & $env:TAPID_CI_GUARD_CLI sandbox uninstall
+          if ($LASTEXITCODE -ne 0) { throw 'Idle guard removal failed; inspect retained filters' }
+
+  platform-consumer-validation:
+    name: Consumer validation (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.macos_lanes == 'true' }}
+    runs-on: ${{ matrix.os }}
+    outputs:
+      windows-image-version: ${{ steps.windows-cli-provenance.outputs.image-version }}
+    env:
+      TAPID_FIXTURE: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        # Keep all released, non-EOL majors from https://nodejs.org/en/about/previous-releases.
+        node-version: ['26', '24', '22']
+      # Hosted Windows CI complements native Windows 11 acceptance on VM 126.
+    # Derive the shell from the OS: include entries for an OS that lane
+    # selection left out would add extra matrix legs without a Node version.
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-latest' && 'pwsh' || 'bash' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Install Node.js fixture runtime
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          check-latest: true
+      - name: Build Tapid binary
+        run: cargo build --bin tapid --locked
+      - name: Install Windows network guard for consumer validation
+        if: runner.os == 'Windows'
+        id: consumer-guard
+        run: |
+          & target/debug/tapid.exe sandbox install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & target/debug/tapid.exe sandbox status
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Create dynamic Node fixture project
+        run: |
+          node tests/fixtures/create_consumer_project.js
+      - name: Verify install and lifecycle suppression; reject unsupported Linux containment
+        if: runner.os == 'Linux'
+        run: node tests/fixtures/validate_consumer_project.js
+      - name: Verify native read-only child, forwarding and exit codes (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: node tests/fixtures/validate_consumer_project.js
+      - name: Verify native Restricted child, forwarding and exit codes (macOS)
+        if: runner.os == 'macOS'
+        run: node tests/fixtures/validate_consumer_project.js
+      - name: Prepare same-run Windows CLI handoff
+        if: runner.os == 'Windows' && matrix.node-version == '26'
+        id: windows-cli-provenance
+        run: |
+          node --experimental-strip-types tools/release/ci_binary.ts prepare --directory "$env:RUNNER_TEMP/tapid-ci-cli" --binary target/debug/tapid.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "image-version=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+      - name: Retain same-run Windows CLI
+        if: runner.os == 'Windows' && matrix.node-version == '26'
+        id: windows-cli
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ci-cli-${{ github.run_id }}-${{ github.run_attempt }}-windows-latest-Windows-X64-default-debug
+          path: ${{ runner.temp }}/tapid-ci-cli/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: false
+      - name: Record Windows handoff artifact identity
+        if: runner.os == 'Windows' && matrix.node-version == '26'
+        env:
+          ARTIFACT_ID: ${{ steps.windows-cli.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.windows-cli.outputs.artifact-digest }}
+        run: Write-Host "Windows CLI artifact $env:ARTIFACT_ID digest $env:ARTIFACT_DIGEST"
+      - name: Remove Windows network guard after consumer validation
+        if: always() && runner.os == 'Windows' && steps.consumer-guard.outcome != 'skipped'
+        run: |
+          & target/debug/tapid.exe sandbox uninstall
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  pr-published-binary-smoke:
+    # Exact PR runner + immutable published binary: pre-merge regression evidence only.
+    # No release readiness, installer promotion, or website evidence is produced here.
+    name: PR published-binary regression (${{ matrix.os }})
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.macos_lanes == 'true'
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    env:
+      RELEASE_TAG: v0.0.10
+      RELEASE_SOURCE_SHA: 3d5f97c91f08b64a5ace26c2004081d57b88fee2
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+      - name: Verify exact PR runner and isolate directories
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($actual -cne $env:EXPECTED_HEAD) { throw 'Unexpected PR runner revision' }
+          $root = Join-Path $env:RUNNER_TEMP 'pr-published'
+          $homeDir = Join-Path $root 'home'
+          $tmpDir = Join-Path $root 'tmp'
+          New-Item -ItemType Directory -Force -Path $homeDir, $tmpDir, (Join-Path $root 'bin') | Out-Null
+          @("HOME=$homeDir", "USERPROFILE=$homeDir", "LOCALAPPDATA=$homeDir", "XDG_CACHE_HOME=$homeDir",
+            "TMPDIR=$tmpDir", "TEMP=$tmpDir", "TMP=$tmpDir") | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Write-Host "PR runner: $actual; published binary: $env:RELEASE_TAG ($env:RELEASE_SOURCE_SHA)"
+      - name: Install pinned published binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          installer_url="https://raw.githubusercontent.com/LimeTip/tapid/$RELEASE_SOURCE_SHA/scripts/install.sh"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --max-filesize 262144 -fsSL "$installer_url" -o "$RUNNER_TEMP/pr-published/install.sh"
+          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin SHELL=/bin/sh \
+            sh "$RUNNER_TEMP/pr-published/install.sh" --version "$RELEASE_TAG" --repo LimeTip/tapid --install-dir "$RUNNER_TEMP/pr-published/bin"
+      - name: Install pinned published binary (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'pr-published/install.ps1'
+          $installDir = Join-Path $env:RUNNER_TEMP 'pr-published/bin'
+          $installerUrl = "https://raw.githubusercontent.com/LimeTip/tapid/$env:RELEASE_SOURCE_SHA/scripts/install.ps1"
+          curl.exe --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --max-filesize 262144 -fsSL $installerUrl --output $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $originalUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          try {
+            & $installer -Version $env:RELEASE_TAG -Repo LimeTip/tapid -InstallDir $installDir
+            if ($LASTEXITCODE -ne 0) { throw 'Published installer failed' }
+          } finally {
+            [Environment]::SetEnvironmentVariable('Path', $originalUserPath, 'User')
+          }
+      - name: Verify published identity and create isolated fixture
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { 'tapid.exe' } else { 'tapid' }
+          $binary = Join-Path $env:RUNNER_TEMP "pr-published/bin/$exe"
+          $actual = & $binary --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($actual -cne 'tapid 0.0.10') { throw "Unexpected published version: $actual" }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $binary | Format-List
+          node tests/fixtures/create_consumer_project.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate published containment with exact PR source (not release approval)
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { 'tapid.exe' } else { 'tapid' }
+          $binary = Join-Path $env:RUNNER_TEMP "pr-published/bin/$exe"
+          # Reuse the reviewed platform contract; do not infer support from failures.
+          node tests/fixtures/validate_consumer_project.js --binary $binary --release-tag $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -14,7 +14,7 @@ function array(value: unknown): unknown[] {
   return value;
 }
 
-function environmentPolicy(environment: unknown, policies: unknown, name: string, approved: boolean): boolean {
+function environmentPolicy(environment: unknown, policies: unknown, name: string): boolean {
   const env = object(environment), branch = object(env.deployment_branch_policy), policy = object(policies);
   if (env.name !== name || env.can_admins_bypass !== false) fail(`${name} must disable administrator environment bypass`);
   const entries = array(policy.branch_policies);
@@ -22,10 +22,7 @@ function environmentPolicy(environment: unknown, policies: unknown, name: string
     fail(`${name} must allow only the main branch, without tag policies`);
   }
   const rules = array(env.protection_rules).map(object).filter((rule) => rule.type === "required_reviewers");
-  if (approved) {
-    // ADR 0012: a sole maintainer may approve a release they started, so self-review prevention is optional.
-    if (rules.length !== 1 || array(rules[0].reviewers).length === 0) fail(`${name} requires a release reviewer`);
-  }
+  // ADR 0012: stable-release authorization is the releaser allowlist, not an approval click, so a reviewer is optional here.
   for (const rule of rules) {
     for (const reviewer of array(rule.reviewers).map(object)) {
       const id = object(reviewer.reviewer).id;
@@ -42,8 +39,8 @@ function matchesMain(pattern: unknown, defaultBranch: unknown): boolean {
 /** Read-only policy validation. Malformed or inaccessible protections never permit publication. */
 export function validateReleasePolicy(value: unknown): { additionalCratesApproval: boolean } {
   const state = object(value);
-  environmentPolicy(state.stableRelease, state.stablePolicies, "stable-release", true);
-  const additionalCratesApproval = environmentPolicy(state.cratesRelease, state.cratesPolicies, "crates-io-release", false);
+  environmentPolicy(state.stableRelease, state.stablePolicies, "stable-release");
+  const additionalCratesApproval = environmentPolicy(state.cratesRelease, state.cratesPolicies, "crates-io-release");
   const mainRules = array(state.rulesets).map(object).filter((ruleset) => {
     if (ruleset.target !== "branch" || ruleset.enforcement !== "active") return false;
     const refs = object(object(ruleset.conditions).ref_name);
