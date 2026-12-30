@@ -225,4 +225,9 @@ test('platform jobs follow the archives an approved candidate lists', () => {
   const without = platformJobs('v0.0.16', names('v0.0.16', ['aarch64-apple-darwin']));
   assert.ok(!without.some(job => job.includes('macos')));
   assert.ok(without.includes('verify / Install and execute (ubuntu-latest)'));
+  // From 0.0.17 the Apple Silicon archive is cross-built: it is inspected, not executed, so no Mac job is required.
+  const crossBuilt = platformJobs('v0.0.17', names('v0.0.17'));
+  assert.ok(!crossBuilt.some(job => job.includes('macos')));
+  assert.deepEqual(crossBuilt, platformJobs('v0.0.17', names('v0.0.17', ['aarch64-apple-darwin'])));
+  assert.ok(crossBuilt.includes('verify / Install and execute (ubuntu-latest)'));
 });

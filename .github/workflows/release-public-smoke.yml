@@ -135,7 +135,11 @@ jobs:
             # macOS runs when the selected and latest releases ship an Apple Silicon archive. The inventory job
             # re-derives the same fact from the signed record, and the final report rejects any disagreement.
             macos=true
+            # Archives cross-built on Linux (CROSS_BUILT_SINCE in tools/release/release.ts) are not gated on a Mac runner;
+            # running them on Apple Silicon is the advisory release-macos-advisory workflow.
+            cross_built_since=0.0.17
             for smoke_tag in "$tag" "$latest_tag"; do
+              if [ "$(printf '%s\n%s\n' "${smoke_tag#v}" "$cross_built_since" | sort -V | head -n 1)" = "$cross_built_since" ]; then macos=false; fi
               smoke_assets="$(gh api "repos/LimeTip/tapid/releases/tags/$smoke_tag" --jq '.assets[].name')"
               # A record-bearing release that lists no Apple Silicon archive was published without it.
               if grep -qx tapid-release-v1.tsv <<<"$smoke_assets" && ! grep -qx "tapid-${smoke_tag#v}-aarch64-apple-darwin.tar.gz" <<<"$smoke_assets"; then macos=false; fi
