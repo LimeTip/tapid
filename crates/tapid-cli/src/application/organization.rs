@@ -69,7 +69,12 @@ pub(crate) fn apply(
     };
     let token = token
         .to_str()
-        .ok_or_else(|| format!("{TOKEN_VARIABLE} is not an organization token"))?;
+        .filter(|token| token.bytes().all(|byte| byte.is_ascii_graphic()))
+        .ok_or_else(|| {
+            format!(
+                "{TOKEN_VARIABLE} is not an organization token; check it for spaces and line breaks"
+            )
+        })?;
     let path = cache_path(token)?;
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let (rules, from_cache) = rules(&path, cache, now, || fetch(token))?;

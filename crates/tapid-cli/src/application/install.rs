@@ -435,6 +435,12 @@ fn load_layered_config(
     // Whether a flag weakens the rule depends on the organization's, which only
     // resolution reads; [`load_resolution_config`] judges the flags then.
     if super::organization::token().is_some() {
+        // A replay never gets there, so refuse malformed values here. Interactively,
+        // layering checks the values without asking whether they weaken a rule.
+        let mut check = crate::registry::RegistryConfig::default();
+        let anyone = tapid_policy::release_age::Invocation::Interactive;
+        check.layer_release_age(&overrides.release_age, anyone)?;
+        check.layer_provenance(&overrides.provenance, anyone)?;
         return Ok(config);
     }
     layer_flags(config, overrides)

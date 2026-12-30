@@ -9794,6 +9794,36 @@ fn malformed_release_age_flags_are_rejected_before_project_access() {
     }
 }
 
+#[test]
+fn a_lockfile_replay_still_refuses_invalid_flags_with_an_organization_token() {
+    let project = tapid_test_support::TempProject::new("organization-replay").unwrap();
+    let home = tapid_test_support::TempHome::new("organization-replay").unwrap();
+    let output = organization_command(
+        project.path(),
+        home.path(),
+        &["install", "--offline", "--min-release-age", "0s"],
+    )
+    .output()
+    .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("out of range"), "{error}");
+}
+
+#[test]
+fn a_token_that_cannot_be_sent_is_not_reported_as_an_outage() {
+    let project = tapid_test_support::TempProject::new("organization-token").unwrap();
+    let home = tapid_test_support::TempHome::new("organization-token").unwrap();
+    project
+        .write("package.json", br#"{"name":"root","version":"1.0.0"}"#)
+        .unwrap();
+    let output = organization_command(project.path(), home.path(), &["install"])
+        .env("TAPID_ORG_TOKEN", "test-token\n")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("TAPID_ORG_TOKEN is not"), "{error}");
+}
+
 /// A command with an organization token and no way to reach the portal.
 fn organization_command(project: &Path, home: &Path, args: &[&str]) -> Command {
     let mut command = command_support::command_in_home(project, home, args, true);
