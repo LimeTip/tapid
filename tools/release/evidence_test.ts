@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { collectAuthorization as collect, assertRunReleaser, parseReleasers, type Releaser } from './evidence.ts';
+import { collectAuthorization as collect, assertRunReleaser, parseReleasers, platformJobs, type Releaser } from './evidence.ts';
 import { expectedAssets, type UnsignedCandidate } from './candidate.ts';
 
 const candidate: UnsignedCandidate = {
@@ -110,7 +110,7 @@ test('complete ledger binds signed assets, authorization, plan, platforms and re
   // Use the canonical release asset order, independent of host collation.
   signed.assets.sort((a, b) => expectedAssets(unsigned.tag).indexOf(a.name) - expectedAssets(unsigned.tag).indexOf(b.name));
   const needs = Object.fromEntries(['preflight', 'select', 'candidate', 'verify', 'promote', 'smoke', 'publish'].map(stage => [stage, { result: 'success' }]));
-  const names = [ ...['ubuntu-latest', 'ubuntu-24.04-arm', 'macos-15-intel', 'macos-15', 'windows-latest', 'windows-11-vs2026-arm'].map(runner => `verify / Install and execute (${runner})`), 'smoke / Unix installer (ubuntu-latest)', 'smoke / Unix installer (macos-latest)', 'smoke / Windows installer' ];
+  const names = platformJobs(unsigned.tag, unsigned.assets.map(asset => asset.name));
   const jobs = names.map((name, i) => ({ ...job, id: i + 1, name, conclusion: 'success' }));
   const files = {
     preparation_pr: 115,
@@ -214,4 +214,15 @@ test('downstream reruns re-prove that the attempt was started by a listed releas
   await assert.rejects(assertRunReleaser(context, command({ run: { ...run, actor: stranger, triggering_actor: stranger } }), releasers), /authorized releaser/);
   await assert.rejects(assertRunReleaser(context, command({ run: { ...run, head_branch: 'feature' } }), releasers), /identity mismatch/);
   await assert.rejects(assertRunReleaser(context, command(), []), /authorized releaser/);
+});
+
+test('platform jobs follow the archives an approved candidate lists', () => {
+  const names = (tag: string, omitted: string[] = []) => expectedAssets(tag, omitted);
+  const jobs = platformJobs('v0.0.16', names('v0.0.16'));
+  assert.ok(jobs.includes('verify / Install and execute (macos-15)'));
+  assert.ok(jobs.includes('smoke / Unix installer (macos-latest)'));
+  assert.ok(platformJobs('v0.0.15', names('v0.0.15')).includes('verify / Install and execute (macos-15-intel)'));
+  const without = platformJobs('v0.0.16', names('v0.0.16', ['aarch64-apple-darwin']));
+  assert.ok(!without.some(job => job.includes('macos')));
+  assert.ok(without.includes('verify / Install and execute (ubuntu-latest)'));
 });

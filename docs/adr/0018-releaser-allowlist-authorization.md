@@ -12,6 +12,8 @@ This decision amends [ADR 0012](0012-maintainer-self-approved-releases.md). The 
 
 The signing key stays an environment secret restricted to `main`, and workflows that use it never run on pull request triggers. Changing the allowlist is a change to `main`, so it goes through the protected-branch review rules; an edit on a pull request has no effect until it is merged. Candidate identity, CI and CodeQL gates, native verification, public smoke tests, registry read-back and fresh authorization for each recovery run are unchanged.
 
+Omitting the Apple Silicon archive (`omit_apple_silicon`) is a dispatch input, so only a listed releaser can choose it. The omission is carried into the candidate's asset list, which every later stage and the completion ledger read, and the `promote` and `publish` actor checks apply to such releases as well.
+
 ## Consequences
 
 GitHub no longer stops a release started by mistake or by someone who controls a releaser's account. An assistant session that works through a releaser's account can release when that person asks for a named version; that wait is a rule the assistant follows, not a GitHub control. Account security for every listed releaser carries the risk. Re-add a required reviewer on `stable-release` to restore a hard checkpoint; it is compatible with this design.

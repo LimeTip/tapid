@@ -33,6 +33,15 @@ bootstrap_sha256() {
   esac
 }
 
+# A release can ship without its Apple Silicon archive while hosted macOS runners are unavailable.
+missing_platform_fail() {
+  case "$BOOTSTRAP_VERSION:$target" in
+    @*) ;;
+    *:*-apple-darwin) fail "this release has no prebuilt binary for $target; install from source with 'brew install limetip/tapid/tapid' or 'cargo install tapid --locked'" ;;
+  esac
+  fail "installer bootstrap pins are missing; use a published release installer"
+}
+
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'
@@ -594,7 +603,7 @@ fi
 
 case "$(uname -s):$(uname -m)" in
   Darwin:arm64|Darwin:aarch64) target="aarch64-apple-darwin" ;;
-  Darwin:x86_64) target="x86_64-apple-darwin" ;;
+  Darwin:x86_64) fail "Intel macOS is no longer supported; the last release with an Intel macOS build is 0.0.15" ;;
   Linux:x86_64|Linux:amd64) target="x86_64-unknown-linux-gnu" ;;
   Linux:arm64|Linux:aarch64) target="aarch64-unknown-linux-gnu" ;;
   *) fail "unsupported platform: $(uname -s) $(uname -m)" ;;
@@ -660,7 +669,7 @@ else
   fi
   [ "$(wc -c < "$tmp_dir/release.tsv" | tr -d '[:space:]')" -le "$MAX_RECORD_BYTES" ] || fail "release record exceeds the size limit"
   [ -s "$tmp_dir/release.tsv.sig" ] || fail "release record signature is empty"
-  bootstrap_hash="$(bootstrap_sha256 "$target")" || fail "installer bootstrap pins are missing; use a published release installer"
+  bootstrap_hash="$(bootstrap_sha256 "$target")" || missing_platform_fail
   bootstrap_archive="tapid-$BOOTSTRAP_VERSION-$target.tar.gz"
   bootstrap_path="$tmp_dir/bootstrap.tar.gz"
   curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize "$MAX_ARCHIVE_BYTES" "$BOOTSTRAP_BASE_URL/$bootstrap_archive" -o "$bootstrap_path" 2>/dev/null || fail "could not download installer bootstrap"

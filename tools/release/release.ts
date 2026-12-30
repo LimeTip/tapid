@@ -1,4 +1,4 @@
-import { stableVersionParts } from "./versions.ts";
+import { compareStableVersions, stableVersionParts } from "./versions.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -13,10 +13,63 @@ export const TARGETS = [
   "aarch64-apple-darwin",
   "aarch64-pc-windows-msvc",
   "aarch64-unknown-linux-gnu",
-  "x86_64-apple-darwin",
   "x86_64-pc-windows-msvc",
   "x86_64-unknown-linux-gnu",
 ] as const;
+
+/** Last release that published an Intel macOS archive. Later releases do not. */
+export const LAST_INTEL_MACOS_VERSION = "0.0.15";
+
+/**
+ * Targets a release may ship without. Hosted Apple Silicon runners can be
+ * unavailable for days; Linux and Windows archives must not wait for them.
+ * Only the Apple Silicon archive is optional. A release that omits it declares
+ * that explicitly when it is built, the approved candidate lists exactly the
+ * archives that exist, and every later stage verifies against that smaller set.
+ */
+export const OPTIONAL_TARGETS = ["aarch64-apple-darwin"] as const;
+
+/** Validates a comma-separated omission declaration such as "aarch64-apple-darwin". Empty means none. */
+export function parseOmittedTargets(value: string): string[] {
+  if (value === "") return [];
+  const targets = value.split(",");
+  if (new Set(targets).size !== targets.length) throw new Error("duplicate omitted target");
+  for (const target of targets) {
+    if (!(OPTIONAL_TARGETS as readonly string[]).includes(target)) throw new Error(`target cannot be omitted from a release: ${target}`);
+  }
+  return targets.sort();
+}
+
+/** Runner and executable name used to build and verify each target. */
+export const TARGET_RUNNERS: Readonly<Record<string, { runner: string; binary: string }>> = {
+  "x86_64-apple-darwin": { runner: "macos-15-intel", binary: "tapid" },
+  "aarch64-apple-darwin": { runner: "macos-15", binary: "tapid" },
+  "x86_64-unknown-linux-gnu": { runner: "ubuntu-latest", binary: "tapid" },
+  "aarch64-unknown-linux-gnu": { runner: "ubuntu-24.04-arm", binary: "tapid" },
+  "x86_64-pc-windows-msvc": { runner: "windows-latest", binary: "tapid.exe" },
+  "aarch64-pc-windows-msvc": { runner: "windows-11-vs2026-arm", binary: "tapid.exe" },
+};
+
+export function releaseTargets(version: string, omitted: readonly string[] = []): string[] {
+  const legacy = compareStableVersions(version, LAST_INTEL_MACOS_VERSION);
+  const targets: string[] = legacy === undefined || legacy > 0 ? [...TARGETS] : [...TARGETS, "x86_64-apple-darwin"];
+  const skipped = parseOmittedTargets(omitted.join(","));
+  return targets.filter((target) => !skipped.includes(target)).sort();
+}
+
+/**
+ * The optional targets whose archive is absent from an authenticated list of
+ * archive names (an approved candidate or a signed record). Anything else
+ * missing is not an omission, and callers' exact-set checks still reject it.
+ */
+export function omittedFromNames(version: string, names: readonly string[]): string[] {
+  return OPTIONAL_TARGETS.filter((target) => !names.includes(`tapid-${version}-${target}.tar.gz`)).sort();
+}
+
+/** Build matrix rows for the targets a release ships, in archive order. */
+export function buildMatrix(version: string, omitted: readonly string[] = []): { runner: string; target: string; binary: string }[] {
+  return releaseTargets(version, omitted).map((target) => ({ target, ...TARGET_RUNNERS[target] }));
+}
 
 export function releaseVersion(tag: string, cargoVersion: string): string {
   const match = /^v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))$/.exec(tag);
@@ -37,9 +90,9 @@ async function sha256(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-async function releaseArchives(directory: string, version: string): Promise<string[]> {
+async function releaseArchives(directory: string, version: string, omitted: readonly string[]): Promise<string[]> {
   releaseVersion(`v${version}`, version);
-  const expected = TARGETS.map((target) => `tapid-${version}-${target}.tar.gz`).sort();
+  const expected = releaseTargets(version, omitted).map((target) => `tapid-${version}-${target}.tar.gz`).sort();
   const actual = (await readdir(directory, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && entry.name.endsWith(".tar.gz"))
     .map((entry) => entry.name)
@@ -50,14 +103,14 @@ async function releaseArchives(directory: string, version: string): Promise<stri
   return expected;
 }
 
-export async function checksumLines(directory: string, version: string): Promise<string> {
-  const expected = await releaseArchives(directory, version);
+export async function checksumLines(directory: string, version: string, omitted: readonly string[] = []): Promise<string> {
+  const expected = await releaseArchives(directory, version, omitted);
   const lines: string[] = [];
   for (const name of expected) lines.push(`${await sha256(join(directory, name))}  ${name}`);
   return `${lines.join("\n")}\n`;
 }
 
-export async function releaseRecord(directory: string, version: string, baseUrl: string): Promise<string> {
+export async function releaseRecord(directory: string, version: string, baseUrl: string, omitted: readonly string[] = []): Promise<string> {
   // The caller supplies an immutable version directory, never a latest-release URL.
   if (!baseUrl.startsWith("https://") || /[^\x21-\x7e]|[\\#?@]/u.test(baseUrl)) {
     throw new Error("release base URL must be an HTTPS directory without whitespace, controls, backslashes, query, or fragment");
@@ -68,10 +121,10 @@ export async function releaseRecord(directory: string, version: string, baseUrl:
     throw new Error("release base URL must use HTTPS and must not contain credentials");
   }
   const base = baseUrl.replace(/\/+$/, "");
-  await releaseArchives(directory, version);
+  await releaseArchives(directory, version, omitted);
   const lines = [`tapid-release-v1\t${version}`];
   const maxArchiveBytes = 512 * 1024 * 1024;
-  for (const target of TARGETS) {
+  for (const target of releaseTargets(version, omitted)) {
     const name = `tapid-${version}-${target}.tar.gz`;
     const path = join(directory, name);
     const info = await stat(path);
@@ -116,16 +169,20 @@ if (isMain) {
   const [command, ...args] = process.argv.slice(2);
   if (command === "check-tag" && args.length === 1) {
     await checkTag(args[0]);
+  } else if (command === "targets" && (args.length === 1 || args.length === 2)) {
+    console.log(releaseTargets(args[0], parseOmittedTargets(args[1] ?? "")).join("\n"));
+  } else if (command === "build-matrix" && (args.length === 1 || args.length === 2)) {
+    console.log(JSON.stringify(buildMatrix(args[0], parseOmittedTargets(args[1] ?? ""))));
   } else if (command === "current-version" && args.length === 0) {
     console.log(await tapidVersion());
-  } else if (command === "checksums" && args.length === 2) {
-    const content = await checksumLines(args[0], args[1]);
+  } else if (command === "checksums" && (args.length === 2 || args.length === 3)) {
+    const content = await checksumLines(args[0], args[1], parseOmittedTargets(args[2] ?? ""));
     await writeFile(join(args[0], "SHA256SUMS"), content);
-  } else if (command === "metadata" && args.length === 3) {
-    const content = await releaseRecord(args[0], args[1], args[2]);
+  } else if (command === "metadata" && (args.length === 3 || args.length === 4)) {
+    const content = await releaseRecord(args[0], args[1], args[2], parseOmittedTargets(args[3] ?? ""));
     await writeFile(join(args[0], "tapid-release-v1.tsv"), content);
   } else {
-    console.error("usage: release.ts check-tag TAG | current-version | checksums DIRECTORY VERSION | metadata DIRECTORY VERSION BASE_URL");
+    console.error("usage: release.ts check-tag TAG | targets VERSION [OMITTED] | build-matrix VERSION [OMITTED] | current-version | checksums DIRECTORY VERSION [OMITTED] | metadata DIRECTORY VERSION BASE_URL [OMITTED]");
     process.exitCode = 2;
   }
 }

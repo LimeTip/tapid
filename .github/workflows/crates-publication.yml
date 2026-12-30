@@ -12,6 +12,11 @@ on:
         description: Recovery tag; empty prepares the intent at this main commit
         required: false
         type: string
+      omit_apple_silicon:
+        description: Ship without the Apple Silicon archive because hosted macOS runners are unavailable; the release then ships nine assets. A recovery run of a release that omitted it must set this again.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -30,6 +35,7 @@ jobs:
       tag_commit: ${{ steps.source.outputs.commit }}
       release_tag: ${{ steps.source.outputs.tag }}
       version: ${{ steps.source.outputs.version }}
+      omitted_targets: ${{ steps.omit.outputs.omitted_targets }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -44,6 +50,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node --experimental-strip-types tools/release/policy.ts check
+      - id: omit
+        name: Declare omitted release targets
+        env:
+          OMIT_APPLE_SILICON: ${{ inputs.omit_apple_silicon }}
+        run: |
+          set -euo pipefail
+          omitted=""
+          if [ "$OMIT_APPLE_SILICON" = true ]; then omitted="aarch64-apple-darwin"; fi
+          # Fails unless every declared target is one a release may omit.
+          node --experimental-strip-types tools/release/release.ts targets 9.9.9 "$omitted" >/dev/null
+          printf 'omitted_targets=%s\n' "$omitted" >> "$GITHUB_OUTPUT"
       - name: Resolve reviewed main source and release intent
         id: source
         env:
@@ -147,6 +164,7 @@ jobs:
       commit_sha: ${{ needs.preflight.outputs.tag_commit }}
       release_id: ${{ needs.select.outputs.release_id }}
       tag_object: ${{ needs.select.outputs.tag_object }}
+      omitted_targets: ${{ needs.preflight.outputs.omitted_targets }}
     secrets: inherit
 
   verify:
@@ -158,6 +176,7 @@ jobs:
       release_tag: ${{ needs.preflight.outputs.release_tag }}
       release_id: ${{ needs.candidate.outputs.release_id }}
       commit_sha: ${{ needs.preflight.outputs.tag_commit }}
+      omitted_targets: ${{ needs.preflight.outputs.omitted_targets }}
       allow_public: true
 
   promote:
