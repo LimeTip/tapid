@@ -2,6 +2,8 @@
 //! "no binary for this platform" message.
 use tapid_release_client::Fetcher;
 
+// The unix build constructs every variant; the shared failure mapping still matches them here.
+#[allow(dead_code)]
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SourceBuildError {
     CommandLineToolsMissing,
