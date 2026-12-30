@@ -196,7 +196,7 @@ fn check_prints_a_readable_summary() {
     );
     assert!(text.contains("- esbuild@0.27.2: install script"), "{text}");
     assert!(
-        text.contains("Not checked: release age, provenance, advisories"),
+        text.contains("Not checked: release age, lost provenance, known vulnerabilities. Zero blocked does not mean safe."),
         "{text}"
     );
 }

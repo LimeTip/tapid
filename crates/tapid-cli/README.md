@@ -557,7 +557,8 @@ Windows contained runs with network access disabled require one administrator se
 
 - `node_modules`, `.git`, and linked directories are skipped. When a folder has both files, `npm-shrinkwrap.json` is used, as npm does.
 - npm lockfileVersion 2 and 3 are supported. Version 1 does not record install scripts.
-- The result repeats what the lockfile records. Tapid does not open package archives here, so an incorrect or edited lockfile can hide a script. Release age, provenance, and advisories are not checked.
+- The result repeats what the lockfile records. Tapid does not open package archives here, so an incorrect or edited lockfile can hide a script.
+- **Zero blocked does not mean safe.** Only install scripts are checked. Release age, lost provenance, and known vulnerabilities, which `tapid install` and `tapid audit` cover, are not.
 - `tapid.lifecycle.toml` approvals are not considered: an approved package is still listed.
 
 Blocked packages alone exit 0. Add `--fail-on-blocked` to exit 1 for them, for example in CI. The command also exits 1 when it finds no lockfile, cannot list a folder, or cannot check one of the lockfiles; findings from the others are still reported. See [npm lockfile check results](../../docs/json-results.md#npm-lockfile-check) for `--json`.

@@ -18,7 +18,7 @@ Safe to run at any time. None install, activate or delete anything.
 | `lock inspect SNAPSHOT`, `lock compare BEFORE AFTER` | What a saved lock contains, and what changed between two | none | Take explicit lock files; no project or store needed. Follow continuation tokens; only a complete unfiltered result proves selections unchanged |
 | `why PACKAGE` | Which dependency paths pull a package in | none | Confirmed absence: `data.not_found: true` and exit 1. A bounded search that hit its limit is `partial`, exit 0. An imported npm lock returned `LOCKFILE_INVALID` in the 0.0.14 fixture check |
 | `explain PACKAGE@VERSION [--artifact-file PATH]` | Integrity and provenance evidence for one exact version | registry metadata, or none with `--registry-metadata` | A byte mismatch is `INTEGRITY_MISMATCH` with evidence in `data` |
-| `check [PATH]` | Which npm-locked packages have install scripts Tapid would block | none | After 0.0.16. Needs no Tapid project. Exit 0 even with blocked packages unless `--fail-on-blocked`. Exit 1 when any lockfile was not checked |
+| `check [PATH]` | Which npm-locked packages have install scripts Tapid would block | none | After 0.0.16. Needs no Tapid project. Exit 0 even with blocked packages unless `--fail-on-blocked`. Exit 1 when any lockfile was not checked. Checks install scripts only: never report zero blocked as safe |
 | `audit` | Known advisories for the locked graph | none without a source | [Audit](audit.md). Exits 0, 1, 2 or 3 |
 | `outdated` | Declared and locked versus registry versions | registry metadata | Can recover an interrupted transaction first. Partial metadata cannot prove freshness |
 | `cache`, `cache info` | Store location and sizes | none | `--store-dir PATH` selects another store |

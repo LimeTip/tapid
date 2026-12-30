@@ -66,7 +66,7 @@ pub(crate) enum Command {
     Audit(audit::Args),
     /// List the packages Tapid would block in npm lockfiles, without installing.
     #[command(
-        long_about = "Find every npm package-lock.json and npm-shrinkwrap.json below PATH and list the locked packages whose install scripts Tapid does not run by default. Works in repositories that do not use Tapid yet. Offline and read-only: reads directory listings and those lockfiles, sends nothing, and changes nothing. Skips node_modules, .git, and linked directories.\n\nInstall scripts come from the lockfile's own record, not from package archives. Release age, provenance, and advisories are not checked. Exits 1 when no lockfile is found or one cannot be read. Blocked packages alone exit 0 unless --fail-on-blocked is given.",
+        long_about = "Find every npm package-lock.json and npm-shrinkwrap.json below PATH and list the locked packages whose install scripts Tapid does not run by default. Works in repositories that do not use Tapid yet. Offline and read-only: reads directory listings and those lockfiles, sends nothing, and changes nothing. Skips node_modules, .git, and linked directories.\n\nInstall scripts come from the lockfile's own record, not from package archives. Release age, lost provenance, and known vulnerabilities are not checked, so zero blocked packages does not mean the lockfile is safe. Exits 1 when no lockfile is found or one cannot be read. Blocked packages alone exit 0 unless --fail-on-blocked is given.",
         after_help = "Examples:\n  tapid check\n  tapid check ./apps --fail-on-blocked\n  tapid --json check"
     )]
     Check(check::Args),

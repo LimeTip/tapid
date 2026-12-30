@@ -55,6 +55,8 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
     if blocked > 0 {
         println!("Tapid does not run these install scripts unless you approve them.");
     }
-    println!("Not checked: release age, provenance, advisories.");
+    println!(
+        "Only install scripts were checked. Not checked: release age, lost provenance, known vulnerabilities. Zero blocked does not mean safe."
+    );
     ExitCode::from(u8::from(failed || (args.fail_on_blocked && blocked > 0)))
 }
