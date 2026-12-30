@@ -3,7 +3,8 @@
 //! Import must reproduce npm's exact graph, so it rejects anything it cannot model.
 //! Inspection only needs names, versions, and the install-script flag, so it accepts
 //! copied, Git, and workspace-linked sources and lockfileVersion 2.
-use super::parse::{NpmImportError, error, flag, json, object, pointer};
+use super::parse::{NpmImportError, error, flag, json, object, pointer, text};
+use serde_json::Value;
 use std::{collections::BTreeMap, fmt};
 use tapid_core::PackageName;
 
@@ -52,7 +53,8 @@ impl From<NpmImportError> for NpmInventoryError {
 
 impl NpmLockInventory {
     /// Read an npm lock offline. The project's own root and workspace members are not
-    /// dependencies and are left out.
+    /// dependencies and are left out. A linked folder outside the recorded workspace
+    /// patterns is a dependency.
     pub fn parse(input: &str) -> Result<Self, NpmInventoryError> {
         let document = json(input)?;
         let top = object(&document, "/", "root")?;
@@ -81,22 +83,32 @@ impl NpmLockInventory {
             "/packages",
             "root",
         )?;
+        let workspaces = workspace_patterns(entries.get(""));
         let mut packages = BTreeMap::<(String, Option<String>), NpmLockedPackage>::new();
         for (path, value) in entries {
-            let at = pointer("/packages", path);
-            let entry = object(value, &at, path)?;
-            let Some(start) = path.rfind(PLACEMENT) else {
+            let mut at = pointer("/packages", path);
+            let mut entry = object(value, &at, path)?;
+            let Some(placed_name) = placed_name(path) else {
                 continue;
             };
             if flag(entry, "link", &at, path)? {
-                continue;
+                let target = text(entry, "resolved", &at, path)?;
+                if is_workspace(&workspaces, target) {
+                    continue;
+                }
+                // npm records a linked folder's version and scripts under its own path.
+                let folder = entries
+                    .get(target)
+                    .ok_or_else(|| error(&at, path, "resolved", "missing local target"))?;
+                at = pointer("/packages", target);
+                entry = object(folder, &at, target)?;
             }
             // An alias is placed under its local name and records the real one.
             let name = match entry.get("name") {
                 Some(value) => value.as_str().ok_or_else(|| {
                     error(&pointer(&at, "name"), path, "name", "expected a string")
                 })?,
-                None => &path[start + PLACEMENT.len()..],
+                None => placed_name,
             };
             let name = name
                 .parse::<PackageName>()
@@ -134,6 +146,86 @@ impl NpmLockInventory {
     }
 }
 
+/// The name after the last `node_modules` folder. A scope may contain that text too.
+fn placed_name(path: &str) -> Option<&str> {
+    path.rmatch_indices(PLACEMENT)
+        .find(|(start, _)| *start == 0 || path.as_bytes()[start - 1] == b'/')
+        .map(|(start, _)| &path[start + PLACEMENT.len()..])
+}
+
+fn workspace_patterns(root: Option<&Value>) -> Vec<&str> {
+    let workspaces = root.and_then(|root| root.get("workspaces"));
+    workspaces
+        .and_then(|value| value.get("packages").or(Some(value)))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// Whether the lock's own workspace patterns name this folder. A pattern this does not
+/// understand matches nothing, so the folder is listed as a dependency, never hidden.
+fn is_workspace(patterns: &[&str], folder: &str) -> bool {
+    let matches = |pattern: &str| {
+        let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
+        matches_segments(
+            &pattern.split('/').collect::<Vec<_>>(),
+            &folder.split('/').collect::<Vec<_>>(),
+        )
+    };
+    let excluded = patterns
+        .iter()
+        .filter_map(|pattern| pattern.strip_prefix('!'))
+        .any(matches);
+    !excluded && patterns.iter().any(|pattern| matches(pattern))
+}
+
+/// `**` stands for any number of segments. Backtracks to the last `**` only, so a
+/// hostile pattern cannot make this slow.
+fn matches_segments(pattern: &[&str], folder: &[&str]) -> bool {
+    let (mut at, mut segment) = (0, 0);
+    let mut last_wildcard = None;
+    while segment < folder.len() {
+        if pattern.get(at) == Some(&"**") {
+            last_wildcard = Some((at, segment));
+            at += 1;
+        } else if pattern
+            .get(at)
+            .is_some_and(|pattern| matches_segment(pattern, folder[segment]))
+        {
+            at += 1;
+            segment += 1;
+        } else if let Some((wildcard, start)) = last_wildcard {
+            last_wildcard = Some((wildcard, start + 1));
+            at = wildcard + 1;
+            segment = start + 1;
+        } else {
+            return false;
+        }
+    }
+    pattern[at..].iter().all(|rest| *rest == "**")
+}
+
+/// `*` stands for any text within one path segment.
+fn matches_segment(pattern: &str, name: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(mut name) = name.strip_prefix(start) else {
+        return false;
+    };
+    let mut parts = rest.split('*').collect::<Vec<_>>();
+    let end = parts.pop().unwrap_or_default();
+    for part in parts {
+        let Some(at) = name.find(part) else {
+            return false;
+        };
+        name = &name[at + part.len()..];
+    }
+    name.ends_with(end)
+}
+
 fn is_version_text(version: &str) -> bool {
     !version.is_empty()
         && version
@@ -144,7 +236,7 @@ fn is_version_text(version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     fn parse(version: u32, packages: Value) -> Result<NpmLockInventory, NpmInventoryError> {
         NpmLockInventory::parse(&json!({"lockfileVersion":version,"packages":packages}).to_string())
@@ -170,7 +262,7 @@ mod tests {
             let inventory = parse(
                 version,
                 json!({
-                    "":{"name":"app","hasInstallScript":true},
+                    "":{"name":"app","workspaces":["packages/*"],"hasInstallScript":true},
                     "packages/web":{"name":"web","version":"1.0.0","hasInstallScript":true},
                     "node_modules/web":{"resolved":"packages/web","link":true},
                     "node_modules/a":{"version":"1.0.0"},
@@ -196,6 +288,75 @@ mod tests {
     }
 
     #[test]
+    fn a_scope_named_like_the_folder_keeps_its_package_name() {
+        let inventory = parse(
+            3,
+            json!({
+                "node_modules/@node_modules/pkg":{"version":"1.0.0","hasInstallScript":true},
+                "node_modules/pkg":{"version":"1.0.0"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            summary(&inventory),
+            [
+                ("@node_modules/pkg".into(), Some("1.0.0"), true),
+                ("pkg".into(), Some("1.0.0"), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_linked_folder_is_a_dependency_unless_it_is_a_workspace_member() {
+        let packages = |workspaces: Value| {
+            json!({
+                "":{"name":"app","workspaces":workspaces},
+                "packages/web":{"version":"1.0.0","hasInstallScript":true},
+                "node_modules/web":{"resolved":"packages/web","link":true},
+                "vendor/local":{"version":"2.0.0","hasInstallScript":true},
+                "node_modules/local":{"resolved":"vendor/local","link":true},
+                "../outside":{"name":"real-name","version":"3.0.0"},
+                "node_modules/outside":{"resolved":"../outside","link":true}
+            })
+        };
+        let local = [
+            ("local".into(), Some("2.0.0"), true),
+            ("real-name".into(), Some("3.0.0"), false),
+        ];
+        for workspaces in [
+            json!(["packages/*"]),
+            json!(["./packages/web/"]),
+            json!(["pack*/w*b"]),
+            json!(["**/web"]),
+            json!(["**/packages/**/web/**"]),
+            json!({"packages":["packages/**"]}),
+        ] {
+            assert_eq!(
+                summary(&parse(3, packages(workspaces.clone())).unwrap()),
+                local,
+                "{workspaces}"
+            );
+        }
+        // When membership is unclear, listing a member is safer than hiding a dependency.
+        for workspaces in [
+            json!(null),
+            json!([]),
+            json!(["packages/web/*"]),
+            json!(["packages/*", "!packages/web"]),
+            json!(["packages/{web,api}"]),
+        ] {
+            assert_eq!(
+                parse(3, packages(workspaces.clone()))
+                    .unwrap()
+                    .packages
+                    .len(),
+                3,
+                "{workspaces}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_versions_without_script_records() {
         for version in [1, 4] {
             assert!(matches!(
@@ -216,6 +377,8 @@ mod tests {
             json!({"node_modules/a":{"version":"1.0.0","link":"true"}}),
             json!({"node_modules/a":{"name":7,"version":"1.0.0"}}),
             json!({"node_modules/../a":{"version":"1.0.0"}}),
+            json!({"node_modules/a":{"link":true}}),
+            json!({"node_modules/a":{"resolved":"vendor/a","link":true}}),
         ] {
             assert!(
                 matches!(

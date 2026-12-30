@@ -17,7 +17,7 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `explain` | Exact package evidence under `data`; registry metadata or a local snapshot, with optional artifact byte verification |
 | `status` | Read-only local project preflight; blockers and pending recovery retain `data` and exit 1 |
 | `capabilities` | Read-only machine report: platform, store location, network trust, and containment prerequisites; always exit 0 |
-| `check` | Offline npm lockfile check: packages whose install scripts Tapid would block, per lockfile |
+| `check` | Offline npm lockfile check: packages whose install scripts Tapid blocks by default, per lockfile |
 | `audit` | Read-only locked-graph security check; with `--advisory-db`, typed OSV findings labelled unauthenticated; without a source, exit 3 and never a clean assessment |
 | `why` | Dependency explanation paths under `data.paths`; a confirmed empty match returns `data.not_found: true` and exit 1, while a bounded empty search is partial and exits 0 |
 | `cache`, `cache info`, `cache clean`, `clean` | Package cache inspection, preview, or cleanup result |
@@ -111,7 +111,7 @@ Reason codes: `PLATFORM_UNSUPPORTED`, `ASSURANCE_LEVEL_UNSUPPORTED`, `LANDLOCK_U
 | Data field | Meaning |
 | --- | --- |
 | `lockfiles` | One entry per lockfile, sorted by path. `path` is relative to PATH and uses `/` on every platform; `status` is `checked` or `failed` |
-| `lockfiles[].packages` | Distinct name and version pairs in a checked lockfile, excluding the project and its workspace members |
+| `lockfiles[].packages` | Number of distinct name and version pairs in a checked lockfile, excluding the project and its workspace members. A linked local folder outside the workspace patterns counts |
 | `lockfiles[].blocked` | Blocked packages in a checked lockfile, each with `package`, `version` (null when npm recorded none), and `reasons`. The only reason today is `INSTALL_SCRIPT` |
 | `lockfiles[].error` | Error code for a failed lockfile |
 | `blocked` | Total of all `blocked` lists. A package in two lockfiles counts twice |

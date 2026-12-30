@@ -1,8 +1,8 @@
 //! Read-only npm lockfile check for repositories that may not use Tapid yet.
+use crate::filesystem::read::{ReadError, read_bounded_file};
 use std::{
     collections::BTreeSet,
     fs, io,
-    io::Read,
     path::{Path, PathBuf},
 };
 use tapid_lockfile::{NpmInventoryError, NpmLockInventory, NpmLockedPackage};
@@ -10,7 +10,7 @@ use tapid_lockfile::{NpmInventoryError, NpmLockInventory, NpmLockedPackage};
 /// In npm's order of precedence within one folder.
 const LOCKFILE_NAMES: [&str; 2] = ["npm-shrinkwrap.json", "package-lock.json"];
 const SKIPPED_DIRECTORIES: [&str; 2] = ["node_modules", ".git"];
-const MAX_LOCKFILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_LOCKFILE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct CheckReport {
@@ -158,25 +158,10 @@ fn check_lockfile(path: &Path) -> Result<LockfileFindings, CheckError> {
 }
 
 fn read_lockfile(path: &Path) -> Result<String, CheckError> {
-    let unreadable = |error: io::Error| CheckError::Unreadable(format!("cannot read it: {error}"));
-    // Checked before opening: a link could leave the folder and a pipe could block.
-    if !fs::symlink_metadata(path)
-        .map_err(unreadable)?
-        .file_type()
-        .is_file()
-    {
-        return Err(CheckError::Unreadable(
-            "it must be a regular, non-symlink file".into(),
-        ));
-    }
-    let mut input = String::new();
-    fs::File::open(path)
-        .map_err(unreadable)?
-        .take(MAX_LOCKFILE_BYTES + 1)
-        .read_to_string(&mut input)
-        .map_err(unreadable)?;
-    if input.len() as u64 > MAX_LOCKFILE_BYTES {
-        return Err(CheckError::Unreadable("it is larger than 64 MiB".into()));
-    }
-    Ok(input)
+    // Never follows a link out of the folder or waits on a pipe.
+    let bytes = read_bounded_file(path, MAX_LOCKFILE_BYTES).map_err(|error| match error {
+        ReadError::CapacityExceeded => CheckError::Unreadable("it is larger than 64 MiB".into()),
+        ReadError::Io(error) => CheckError::Unreadable(format!("cannot read it: {error}")),
+    })?;
+    String::from_utf8(bytes).map_err(|_| CheckError::Unreadable("it is not valid UTF-8".into()))
 }

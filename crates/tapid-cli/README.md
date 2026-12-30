@@ -556,12 +556,13 @@ Windows contained runs with network access disabled require one administrator se
 `tapid check [PATH]` finds every `package-lock.json` and `npm-shrinkwrap.json` below PATH (default: the current folder) and lists the locked packages whose install scripts Tapid [does not run by default](../../docs/dependency-lifecycle.md). It works in repositories that do not use Tapid. It reads directory listings and those lockfiles only, contacts no network, and writes nothing.
 
 - `node_modules`, `.git`, and linked directories are skipped. When a folder has both files, `npm-shrinkwrap.json` is used, as npm does.
+- Workspace members are your own code and are not listed. Other linked local folders are dependencies and are listed.
 - npm lockfileVersion 2 and 3 are supported. Version 1 does not record install scripts.
 - The result repeats what the lockfile records. Tapid does not open package archives here, so an incorrect or edited lockfile can hide a script.
 - **Zero blocked does not mean safe.** Only install scripts are checked. Release age, lost provenance, and known vulnerabilities, which `tapid install` and `tapid audit` cover, are not.
 - `tapid.lifecycle.toml` approvals are not considered: an approved package is still listed.
 
-Blocked packages alone exit 0. Add `--fail-on-blocked` to exit 1 for them, for example in CI. The command also exits 1 when it finds no lockfile, cannot list a folder, or cannot check one of the lockfiles; findings from the others are still reported. See [npm lockfile check results](../../docs/json-results.md#npm-lockfile-check) for `--json`.
+Blocked packages alone exit 0. Add `--fail-on-blocked` to exit 1 for them, for example in CI. The command also exits 1 when it finds no lockfile, cannot list a folder, or cannot check one of the lockfiles. A folder that cannot be listed stops the check before any lockfile is read. When one lockfile cannot be checked, findings from the others are still reported. See [npm lockfile check results](../../docs/json-results.md#npm-lockfile-check) for `--json`.
 
 ## Inspect a machine before operating
 
