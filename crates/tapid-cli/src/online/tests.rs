@@ -2090,6 +2090,32 @@ fn a_security_backport_to_an_older_major_is_not_a_downgrade() {
 }
 
 #[test]
+fn a_new_highest_version_without_provenance_is_held_back_across_lines() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.4.0", Some(NOW - 60 * DAY), true),
+        // A stolen token publishes a new major, which `latest` would pick up.
+        provenance_record("2.0.0", Some(NOW - 2 * DAY), false),
+        // A later patch in the attested line is judged against 1.4.0 as well.
+        provenance_record("1.4.1", Some(NOW - DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new());
+    assert!(provenance_exclusion(&records[1]).is_some());
+    assert!(provenance_exclusion(&records[2]).is_some());
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["rejected"][0]["attested_before"], "1.4.0");
+
+    // A backport to an older major is not the highest version and its line never had
+    // provenance, so it passes.
+    let mut backport = vec![
+        provenance_record("7.5.4", Some(NOW - 60 * DAY), true),
+        provenance_record("6.3.1", Some(NOW - 5 * DAY), false),
+    ];
+    apply_provenance(&mut backport, &config, &BTreeSet::new());
+    assert!(provenance_exclusion(&backport[1]).is_none());
+}
+
+#[test]
 fn a_candidate_with_no_publication_time_is_reported_unchecked_not_held_back() {
     let config = crate::registry::RegistryConfig::from_toml("").unwrap();
     let mut records = vec![

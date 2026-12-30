@@ -299,8 +299,9 @@ exempt.
 ### Provenance downgrade
 
 `[policy.provenance]` in `tapid.toml` holds back a version that has no npm provenance
-when an earlier version in the same release line had it. A release line is a major
-version, or a minor version below 1.0. "Earlier" is the registry's publication time, so
+when an earlier version in the same release line had it, or when it is a new highest
+version and any earlier version had it. A release line is a major version, or a minor
+version below 1.0. "Earlier" is the registry's publication time, so
 a patch published after an attested release is judged against it, while a security
 backport to an older major is not. The rule is on by default; `mode` is `enforce`,
 `warn` or `off`, and `[[policy.provenance.exceptions]]` allow one exact `package` and

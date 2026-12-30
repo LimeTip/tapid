@@ -905,11 +905,15 @@ fn release_line(version: &PackageVersion) -> (u64, u64) {
 /// Evaluates the provenance-downgrade rule over one package's fetched versions and
 /// marks held-back candidates so resolution treats them as absent.
 ///
-/// A version with no provenance is held back only when an earlier version in the same
-/// release line had it, so a security backport to an older major, which usually ships
-/// without provenance, is not mistaken for a takeover. "Earlier" is registry
-/// publication time, not semver, so a patch released after an attested one is judged
-/// against it. Locked selections are never held back.
+/// A version with no provenance is held back in two cases:
+/// - an earlier version in the same release line had provenance; or
+/// - it is a new highest version, above everything published before it, and any
+///   earlier version had provenance. That is what `latest` resolves to, so a stolen
+///   token publishing a new major is caught.
+///
+/// A security backport to an older line is neither, so it passes unless that line had
+/// provenance. "Earlier" is registry publication time, not semver. Locked selections
+/// are never held back.
 fn apply_provenance(
     records: &mut [PackageRecord],
     config: &crate::registry::RegistryConfig,
@@ -919,15 +923,13 @@ fn apply_provenance(
         return;
     };
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let attested: Vec<((u64, u64), Option<i64>, String)> = records
+    let history: Vec<History> = records
         .iter()
-        .filter(|record| record.has_attestation)
-        .map(|record| {
-            (
-                release_line(&record.version),
-                record.published_at,
-                record.version.to_string(),
-            )
+        .map(|record| History {
+            version: record.version.clone(),
+            line: release_line(&record.version),
+            published_at: record.published_at,
+            attested: record.has_attestation,
         })
         .collect();
     for record in records {
@@ -942,19 +944,14 @@ fn apply_provenance(
         }
         let name = record.name.to_string();
         let version = record.version.to_string();
-        let line = release_line(&record.version);
-        let in_line = || attested.iter().filter(|(other, _, _)| *other == line);
-        let latest_earlier = record.published_at.and_then(|published| {
-            in_line()
-                .filter_map(|(_, time, version)| {
-                    Some((time.filter(|time| *time < published)?, version))
-                })
-                .max_by_key(|(time, _)| *time)
-                .map(|(_, version)| version.as_str())
-        });
-        let prior = match latest_earlier {
+        let attested_before = attested_before(&history, record);
+        let prior = match &attested_before {
             Some(version) => tapid_policy::provenance::Prior::Attested(version),
-            None if record.published_at.is_none() && in_line().next().is_some() => {
+            None if record.published_at.is_none()
+                && history
+                    .iter()
+                    .any(|other| other.attested && other.line == release_line(&record.version)) =>
+            {
                 tapid_policy::provenance::Prior::Unordered
             }
             None => tapid_policy::provenance::Prior::None,
@@ -969,6 +966,38 @@ fn apply_provenance(
         record.provenance_hold = matches!(verdict, tapid_policy::provenance::Verdict::Rejected);
         config.record_provenance(&candidate, &verdict);
     }
+}
+
+struct History {
+    version: PackageVersion,
+    line: (u64, u64),
+    published_at: Option<i64>,
+    attested: bool,
+}
+
+/// The attested version that makes `record` a downgrade, if any: the latest earlier
+/// attested version in its release line, else, for a new highest version, the latest
+/// earlier attested version of any line.
+fn attested_before(history: &[History], record: &PackageRecord) -> Option<String> {
+    let published = record.published_at?;
+    let line = release_line(&record.version);
+    let earlier = || {
+        history
+            .iter()
+            .filter(|other| other.published_at.is_some_and(|time| time < published))
+    };
+    let latest_attested = |same_line: bool| {
+        earlier()
+            .filter(|other| other.attested && (!same_line || other.line == line))
+            .max_by_key(|other| other.published_at)
+            .map(|other| other.version.to_string())
+    };
+    latest_attested(true).or_else(|| {
+        earlier()
+            .all(|other| other.version < record.version)
+            .then(|| latest_attested(false))
+            .flatten()
+    })
 }
 
 fn remote_records(

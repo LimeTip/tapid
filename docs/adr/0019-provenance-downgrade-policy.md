@@ -21,8 +21,8 @@ keep such a version out of resolution, like the release-age rule of
 `--provenance-policy` and `--provenance-bypass`. The rule is on by default. A project
 that commits no section gets `enforce`, and the report says `source: "default"`.
 
-A candidate is held back when it reports no SLSA provenance and an earlier version in the
-same release line reported it. It is excluded from resolution like a platform mismatch,
+A candidate that reports no SLSA provenance is held back when an earlier version in its
+release line reported it, or when it is a new highest version and any earlier version did. It is excluded from resolution like a platform mismatch,
 so the newest older compatible version is selected, or resolution fails before any
 download with candidate exclusion `provenance_downgrade`, code `PROVENANCE_DOWNGRADE`
 and an exception snippet.
@@ -33,13 +33,28 @@ and an exception snippet.
   release-age rule already requests the full packument, which carries publication times.
 - **Order is registry time, not semver.** A patch published after an attested release is
   judged against it, so a back-dated or backported version cannot dodge the check.
-- **Release line.** The history is the same major version, or the same minor below 1.0.
-  Measured on 2026-12-30 against 42 popular packages, 24 had provenance somewhere. A
-  semver-wide history held back security backports to older majors (semver 5.7.2 and
-  6.3.1 came after attested 7.x releases), which would push users onto the older,
-  vulnerable versions. Line scoping removed those and held back 21 versions in 5
-  packages, none of them a `latest` tag. A takeover of a line that never had provenance
-  is not detected; neither is a takeover of an older line when only newer ones had it.
+- **When a version is held back.** Two cases. An earlier version in the same release
+  line (the same major version, or the same minor below 1.0) had provenance. Or the
+  candidate is a new highest version, above every version published before it, and any
+  earlier version had provenance. The second case is what `latest` resolves to, so a
+  stolen token publishing a new major is caught, which the line rule alone misses.
+- **Why not "any lower version had it".** Measured on 2026-12-30 against 42 popular
+  packages (24 had provenance somewhere), counting versions held back:
+  - same line only: 21 versions in 5 packages.
+  - same line, plus new highest version (chosen): 22. The addition is undici 7.0.0.
+  - every earlier, lower version, across lines: 27. It adds axios 0.29.0 to 0.30.3, old
+    line security releases, and undici 7.0.0.
+  No rule held back a `latest` tag. Comparing across lines holds back backports to old
+  lines whose maintainers never used provenance there, which sends users to older,
+  vulnerable versions. The chosen rule covers the new-major takeover without that.
+- **Undici.** 16 of the 21 are undici 6.x and 7.x releases published without provenance
+  between 2024 and 2025 by the maintainers, after attested releases in the same line
+  (for example 6.19.3 to 6.22.0, 7.2.0, 7.6.0). They include 6.21.1, a security fix
+  for CVE-2025-22150. Holding them back is a false block with a safety cost: the newest
+  older attested version in that line, 6.19.2, is vulnerable. Maintainers who ship some
+  releases without provenance get this until they add provenance or an exception is
+  added; the install output prints the exception to add. The real-project lane should
+  measure this before the default ships.
 - **No publication time.** A candidate without a time in a line with provenance cannot be
   ordered. It is allowed and listed under `unchecked`.
 - **Unchanged.** Versions already in `tapid.lock`, offline and frozen replay, registries
@@ -55,8 +70,9 @@ and an exception snippet.
   setting for an unreachable attestation endpoint and a stale-root rule, is the next step.
   This rule needs neither, because it fetches no attestation, so ordinary installs gain
   no new network failure.
-- An attacker who publishes with valid provenance from their own repository passes. Tying
-  the verified source repository to earlier versions covers that and is planned.
+- An attacker who publishes with valid provenance from their own repository passes. So does
+  a release on an older line that never had provenance. Tying the verified source
+  repository to earlier versions covers the first and is planned.
 - A maintainer who stops publishing with provenance is held back until an exception is
   added. That is the intended cost; exceptions are exact, expiring and reported.
 
