@@ -53,6 +53,8 @@ jobs:
       previous_installer_ps1: ${{ steps.release.outputs.previous_installer_ps1 }}
       record_aware: ${{ steps.release.outputs.record_aware }}
       unix_matrix: ${{ steps.release.outputs.unix_matrix }}
+      macos: ${{ steps.release.outputs.macos }}
+      previous_macos: ${{ steps.release.outputs.previous_macos }}
     steps:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
@@ -130,8 +132,28 @@ jobs:
           if [ "$EVENT_NAME" = schedule ]; then
             printf 'unix_matrix=["ubuntu-latest"]\n' >> "$GITHUB_OUTPUT"
           else
-            printf 'unix_matrix=["ubuntu-latest","macos-latest"]\n' >> "$GITHUB_OUTPUT"
+            # macOS runs when the selected and latest releases ship an Apple Silicon archive. The inventory job
+            # re-derives the same fact from the signed record, and the final report rejects any disagreement.
+            macos=true
+            # Archives cross-built on Linux (CROSS_BUILT_SINCE in tools/release/release.ts) are not gated on a Mac runner;
+            # running them on Apple Silicon is the advisory release-macos-advisory workflow.
+            cross_built_since=0.0.17
+            for smoke_tag in "$tag" "$latest_tag"; do
+              if [ "$(printf '%s\n%s\n' "${smoke_tag#v}" "$cross_built_since" | sort -V | head -n 1)" = "$cross_built_since" ]; then macos=false; fi
+              smoke_assets="$(gh api "repos/LimeTip/tapid/releases/tags/$smoke_tag" --jq '.assets[].name')"
+              # A record-bearing release that lists no Apple Silicon archive was published without it.
+              if grep -qx tapid-release-v1.tsv <<<"$smoke_assets" && ! grep -qx "tapid-${smoke_tag#v}-aarch64-apple-darwin.tar.gz" <<<"$smoke_assets"; then macos=false; fi
+            done
+            if [ "$macos" = true ]; then unix_matrix='["ubuntu-latest","macos-latest"]'; else unix_matrix='["ubuntu-latest"]'; fi
+            printf 'unix_matrix=%s\nmacos=%s\n' "$unix_matrix" "$macos" >> "$GITHUB_OUTPUT"
           fi
+          # A macOS leg cannot install a previous release that has no Apple Silicon archive; it skips that transition.
+          previous_macos=true
+          if [ -n "$previous_tag" ]; then
+            previous_assets="$(gh api "repos/LimeTip/tapid/releases/tags/$previous_tag" --jq '.assets[].name')"
+            if grep -qx tapid-release-v1.tsv <<<"$previous_assets" && ! grep -qx "tapid-${previous_tag#v}-aarch64-apple-darwin.tar.gz" <<<"$previous_assets"; then previous_macos=false; fi
+          fi
+          printf 'previous_macos=%s\n' "$previous_macos" >> "$GITHUB_OUTPUT"
   public-readback:
     name: Public release inventory
     needs: resolve
@@ -173,6 +195,7 @@ jobs:
           EXPECTED_RELEASE_ID: ${{ inputs.release_id }}
           EXPECTED_SOURCE_SHA: ${{ inputs.commit_sha }}
           EVENT_NAME: ${{ github.event_name }}
+          SMOKE_MACOS: ${{ needs.resolve.outputs.macos }}
         run: node --experimental-strip-types tools/release/public_smoke.ts "$RUNNER_TEMP/public-readback" "$SMOKE_VERIFIER"
       - name: Retain public inventory evidence
         if: always()
@@ -397,12 +420,14 @@ jobs:
           PREVIOUS_INSTALLER_URL: ${{ needs.resolve.outputs.previous_installer_sh }}
           LATEST_TAG: ${{ needs.resolve.outputs.latest_tag }}
           RECORD_AWARE: ${{ needs.resolve.outputs.record_aware }}
+          PREVIOUS_HAS_MACOS: ${{ needs.resolve.outputs.previous_macos }}
         run: |
           set -euo pipefail
           if [ "$RECORD_AWARE" != true ]; then
             echo 'Skip truthful repeat assertion: releases through 0.0.10 report every reinstall as an upgrade.' | tee "$RUNNER_TEMP/public-upgrade.txt"
             exit 0
           fi
+          if [ "$RUNNER_OS" = macOS ] && [ "$PREVIOUS_HAS_MACOS" != true ]; then PREVIOUS_TAG=""; fi
           binary="$RUNNER_TEMP/tapid-latest/tapid"
           expected_digest="$(shasum -a 256 "$binary" | cut -d ' ' -f 1)"
           if [ -n "$PREVIOUS_TAG" ]; then

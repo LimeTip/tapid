@@ -64,7 +64,6 @@ impl Fixture {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         let targets = [
             "aarch64-apple-darwin",
-            "x86_64-apple-darwin",
             "aarch64-unknown-linux-gnu",
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-musl",
@@ -627,7 +626,6 @@ fn signed_upgrade_selects_the_host_target_through_the_cli() {
 
     let target = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "aarch64-apple-darwin",
-        ("macos", "x86_64") => "x86_64-apple-darwin",
         ("linux", "aarch64") if cfg!(target_env = "musl") => "aarch64-unknown-linux-musl",
         ("linux", "x86_64") if cfg!(target_env = "musl") => "x86_64-unknown-linux-musl",
         ("linux", "aarch64") => "aarch64-unknown-linux-gnu",

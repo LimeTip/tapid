@@ -137,7 +137,6 @@ fn linux_target_env(is_musl: bool, is_gnu: bool) -> &'static str {
 fn release_target_for(os: &str, arch: &str, family: &str) -> &'static str {
     match (os, arch, family) {
         ("macos", "aarch64", _) => "aarch64-apple-darwin",
-        ("macos", "x86_64", _) => "x86_64-apple-darwin",
         ("linux", "aarch64", "musl") => "aarch64-unknown-linux-musl",
         ("linux", "x86_64", "musl") => "x86_64-unknown-linux-musl",
         ("linux", "aarch64", "gnu") => "aarch64-unknown-linux-gnu",

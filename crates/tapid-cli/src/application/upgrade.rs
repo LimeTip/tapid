@@ -245,6 +245,19 @@ fn fetch_record_and_sidecar<F: Fetcher>(
     Ok((body, sidecar))
 }
 
+/// A release may deliberately ship without its Apple Silicon archive while
+/// hosted macOS runners are unavailable, and no musl archives are published yet.
+/// Say how to install it anyway.
+fn missing_target_message(target: &str) -> String {
+    if target.ends_with("-apple-darwin") || target.ends_with("-unknown-linux-musl") {
+        format!(
+            "this release has no prebuilt binary for {target}; install it from source with 'cargo install tapid --locked'"
+        )
+    } else {
+        format!("this release has no binary for {target}")
+    }
+}
+
 fn download_record_release<F: Fetcher>(
     fetcher: &mut F,
     urls: &[&str],
@@ -303,7 +316,10 @@ fn download_record_release<F: Fetcher>(
         .map_err(|error| format!("cannot determine current time: {error}"))?;
     super::release_record::verify_signature(&body, &sidecar, keyring, &now)
         .map_err(|error| error.to_string())?;
-    let record = super::release_record::parse(&body, target).map_err(|error| error.to_string())?;
+    let record = super::release_record::parse(&body, target).map_err(|error| match error {
+        ReleaseError::TargetNotFound(missing) => missing_target_message(&missing),
+        other => other.to_string(),
+    })?;
     // A rejected record or download must never become a successful cached upgrade.
     let bytes = fetcher
         .fetch_with_limit(&record.url, record.size)
@@ -635,7 +651,23 @@ fn fetch_verified_release<F: Fetcher>(
 
 #[cfg(test)]
 mod upgrade_tests {
-    use super::{persist_activated_release, stable_discovery_endpoints};
+    #[test]
+    fn missing_optional_archive_names_a_source_install() {
+        let message = missing_target_message("aarch64-apple-darwin");
+        assert!(message.contains("no prebuilt binary for aarch64-apple-darwin"));
+        assert!(!message.contains("brew"));
+        assert!(message.contains("cargo install tapid --locked"));
+        assert!(
+            missing_target_message("x86_64-unknown-linux-musl")
+                .contains("cargo install tapid --locked")
+        );
+        assert_eq!(
+            missing_target_message("x86_64-unknown-linux-gnu"),
+            "this release has no binary for x86_64-unknown-linux-gnu"
+        );
+    }
+
+    use super::{missing_target_message, persist_activated_release, stable_discovery_endpoints};
     use crate::filesystem::atomic::materialize_artifact;
     use sha2::Digest;
     use std::{
