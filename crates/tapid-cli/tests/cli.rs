@@ -4608,47 +4608,49 @@ fn install_warns_when_an_indirect_dependency_gets_a_peer_outside_its_range() {
 
 #[test]
 fn a_missing_peer_never_replaces_a_workspace_package_of_the_same_name() {
-    let dir = temp_dir("automatic-peer-workspace-name");
-    fs::write(
+    for (peer, overrides) in [("^9", "{}"), ("^1", r#"{"host":"^9"}"#)] {
+        let dir = temp_dir("automatic-peer-workspace-name");
+        fs::write(
         dir.join("package.json"),
-        r#"{"name":"root","version":"1.0.0","private":true,"workspaces":["packages/*"],"dependencies":{"plugin":"1.0.0"}}"#,
+        format!(r#"{{"name":"root","version":"1.0.0","private":true,"workspaces":["packages/*"],"dependencies":{{"plugin":"1.0.0"}},"overrides":{overrides}}}"#),
     )
     .unwrap();
-    fs::create_dir_all(dir.join("packages/host")).unwrap();
-    fs::write(
-        dir.join("packages/host/package.json"),
-        r#"{"name":"host","version":"1.0.0"}"#,
-    )
-    .unwrap();
-    let fixture = dir.join("registry.json");
-    fs::write(
+        fs::create_dir_all(dir.join("packages/host")).unwrap();
+        fs::write(
+            dir.join("packages/host/package.json"),
+            r#"{"name":"host","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let fixture = dir.join("registry.json");
+        fs::write(
         &fixture,
-        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"^9"}},{"registry":"https://registry.npmjs.org","name":"host","version":"9.0.0","artifact":"unused"}]}"#,
+        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"PEER"}},{"registry":"https://registry.npmjs.org","name":"host","version":"9.0.0","artifact":"unused"}]}"#.replace("PEER", peer),
     )
     .unwrap();
-    let store = dir.join("store");
+        let store = dir.join("store");
 
-    let output = run(
-        &dir,
-        &[
-            "install",
-            "--allow-unverified-registry-artifacts",
-            "--store-dir",
-            store.to_str().unwrap(),
-            "--registry-fixture",
-            fixture.to_str().unwrap(),
-        ],
-    );
+        let output = run(
+            &dir,
+            &[
+                "install",
+                "--allow-unverified-registry-artifacts",
+                "--store-dir",
+                store.to_str().unwrap(),
+                "--registry-fixture",
+                fixture.to_str().unwrap(),
+            ],
+        );
 
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("'host', which is also the name of a local workspace package"),
-        "{stderr}"
-    );
-    assert!(!dir.join("tapid.lock").exists());
-    assert!(!dir.join("node_modules").exists());
-    cleanup(dir);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("'host', which is also the name of a local workspace package"),
+            "{stderr}"
+        );
+        assert!(!dir.join("tapid.lock").exists());
+        assert!(!dir.join("node_modules").exists());
+        cleanup(dir);
+    }
 }
 
 #[test]

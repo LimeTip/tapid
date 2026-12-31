@@ -281,20 +281,7 @@ where
     let mut inserted = BTreeMap::<PackageRecordKey, Option<PackageVersionMetadata>>::new();
     let mut inserted_names = BTreeMap::<String, BTreeSet<PackageName>>::new();
     for mut package in packages {
-        if package.registry.to_string() == NPM {
-            for (name, requirement) in overrides {
-                if let Some(dependency) = package.dependencies.get_mut(name.as_str()) {
-                    *dependency = overridden_requirement(name, dependency, requirement);
-                }
-                if let Some(dependency) = package.optional_dependencies.get_mut(name.as_str()) {
-                    *dependency = overridden_requirement(name, dependency, requirement);
-                }
-                // A missing peer is installed, so an override must decide its version.
-                if let Some(dependency) = package.peer_dependencies.get_mut(name.as_str()) {
-                    *dependency = overridden_requirement(name, dependency, requirement);
-                }
-            }
-        }
+        apply_overrides(&mut package, overrides);
         let registry = package.registry.to_string();
         let key = (
             registry.clone(),
@@ -482,6 +469,29 @@ fn withheld_latest(
             )
         })
         .collect()
+}
+
+/// Applies the overrides for every package to what one npm package requires. Applying them
+/// again changes nothing.
+pub(super) fn apply_overrides(
+    package: &mut PackageRecord,
+    overrides: &BTreeMap<PackageName, Requirement>,
+) {
+    if package.registry.to_string() != NPM {
+        return;
+    }
+    for (name, requirement) in overrides {
+        for requirements in [
+            &mut package.dependencies,
+            &mut package.optional_dependencies,
+            // A missing peer is installed, so an override must decide its version.
+            &mut package.peer_dependencies,
+        ] {
+            if let Some(dependency) = requirements.get_mut(name.as_str()) {
+                *dependency = overridden_requirement(name, dependency, requirement);
+            }
+        }
+    }
 }
 
 pub(super) fn overridden_requirement(

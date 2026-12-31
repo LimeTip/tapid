@@ -422,6 +422,8 @@ pub(super) fn resolve_package_graph(
     let folder_overrides = resolution::folder_overrides(manifest)?;
     let prepare = |record: &mut PackageRecord, active: &nested_overrides::Active| {
         nested_overrides::apply(record, &shared_overrides, active);
+        // A local version that an override excludes must not satisfy a peer below.
+        resolution::apply_overrides(record, &overrides_everywhere);
         // Local packages are linked at the top of the project, where Node.js finds them,
         // so what they provide needs no edge in the registry graph.
         for name in &folder_overrides {
