@@ -387,3 +387,25 @@ fn a_source_finding_names_both_repositories_or_why_they_were_not_compared() {
     );
     assert_eq!(report["unchecked"][0]["detail"], "offline");
 }
+
+#[test]
+fn source_counts_stay_exact_beyond_the_listing_bound() {
+    let policy = ProvenancePolicy::built_in();
+    let mut tally = Tally::default();
+    for _ in 0..150 {
+        tally.record_source(&attested(), STRANGER, &Verdict::Rejected);
+        tally.record_source(
+            &attested(),
+            SourceCheck::Unavailable("offline"),
+            &Verdict::Unchecked,
+        );
+    }
+    tally.record(&attested(), &Verdict::Rejected);
+    let report = policy.report(&tally);
+    assert_eq!(report.rejected.len(), 100);
+    assert_eq!((report.held_back, report.source_held_back), (151, 150));
+    assert_eq!(
+        (report.unchecked_count, report.source_unchecked_count),
+        (150, 150)
+    );
+}

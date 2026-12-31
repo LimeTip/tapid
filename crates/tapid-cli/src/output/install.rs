@@ -289,8 +289,14 @@ impl Reporter {
         };
         let mut lines = Vec::new();
         if report.held_back > 0 {
-            let changed = sources(&report.rejected, "held back");
-            let downgraded = report.held_back.saturating_sub(changed.len() as u64);
+            let mut changed = sources(&report.rejected, "held back");
+            let unlisted = report.source_held_back.saturating_sub(changed.len() as u64);
+            if unlisted > 0 {
+                changed.push(format!(
+                    "Provenance: held back {unlisted} more version(s) built from another repository (PROVENANCE_SOURCE_CHANGED)"
+                ));
+            }
+            let downgraded = report.held_back.saturating_sub(report.source_held_back);
             if downgraded > 0 {
                 lines.push(format!(
                     "Provenance: held back {downgraded} version(s) with no provenance after an earlier version had it (PROVENANCE_DOWNGRADE): {}",
@@ -333,11 +339,7 @@ impl Reporter {
             ));
         }
         lines.extend(sources(&report.warned, "allowed by policy (warn mode):"));
-        let mut uncompared = report
-            .unchecked
-            .iter()
-            .filter(|finding| finding.code == REASON_SOURCE_UNCHECKED);
-        let uncompared_count = count(&report.unchecked, REASON_SOURCE_UNCHECKED);
+        let uncompared_count = report.source_unchecked_count;
         let unordered = report.unchecked_count.saturating_sub(uncompared_count);
         if unordered > 0 {
             lines.push(format!(
@@ -345,7 +347,11 @@ impl Reporter {
                 list(&report.unchecked)
             ));
         }
-        if let Some(first) = uncompared.next() {
+        if let Some(first) = report
+            .unchecked
+            .iter()
+            .find(|finding| finding.code == REASON_SOURCE_UNCHECKED)
+        {
             lines.push(format!(
                 "Provenance: could not compare the source repository of {uncompared_count} version(s) with earlier ones, for example {}: {}",
                 sanitize(&format!("{}@{}", first.package, first.version)),
@@ -582,6 +588,25 @@ mod tests {
         assert!(held.contains("offline"), "{held}");
         assert!(!held.contains("publication time"), "{held}");
         assert_printed_policy_is_complete(&held, "  [policy.provenance]");
+
+        // The report lists a bounded number of findings; the totals stay exact.
+        let mut many = Tally::default();
+        for _ in 0..101 {
+            many.record_source(&candidate, stranger, &Verdict::Rejected);
+            many.record_source(
+                &candidate,
+                SourceCheck::Unavailable("offline"),
+                &Verdict::Unchecked,
+            );
+        }
+        let many = text(&many);
+        assert!(!many.contains("PROVENANCE_DOWNGRADE"), "{many}");
+        assert!(!many.contains("publication time"), "{many}");
+        assert!(many.contains("held back 1 more version(s)"), "{many}");
+        assert!(
+            many.contains("source repository of 101 version(s)"),
+            "{many}"
+        );
     }
 
     #[test]

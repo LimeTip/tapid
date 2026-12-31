@@ -906,7 +906,9 @@ release-age report below.
 
 A selected version built from another owner's repository than an earlier one has code
 `PROVENANCE_SOURCE_CHANGED`, with the repositories from both verified attestations in
-`source` and `source_before`. The earlier version is `attested_before`. In `candidate_exclusions` its reason is
+`source` and `source_before`. Both the repository's numeric ID and its owner's ID must
+differ, so a renamed or transferred repository does not get this code. The earlier
+version is `attested_before`. In `candidate_exclusions` its reason is
 `provenance_source_changed`. A version whose source could not be compared is allowed and
 listed under `unchecked` with code `PROVENANCE_SOURCE_UNCHECKED` and the cause in `detail`.
 

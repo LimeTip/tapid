@@ -48,4 +48,5 @@ have held back none of them.
 - `tapid check --online`, versions already in `tapid.lock`, offline and frozen replay,
   and JSR packages are not compared.
 - An attacker who can make the attestation request fail avoids the comparison. The
-  install output names every version that was not compared.
+  install output says how many versions were not compared and names one, and the JSON
+  report lists them.

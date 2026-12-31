@@ -256,6 +256,17 @@ mod tests {
     ) -> Result<Vec<String>, String> {
         let source: PackageSource = NPM.parse().unwrap();
         let name: PackageName = "pkg".parse().unwrap();
+        // A lock records neither publication times nor attestations.
+        let seed = packages(&name)
+            .into_iter()
+            .filter(|record| locked.contains(&record.version.to_string().as_str()))
+            .map(|record| PackageRecord {
+                published_at: None,
+                has_attestation: false,
+                attestation_url: None,
+                ..record
+            })
+            .collect();
         let locked = locked
             .iter()
             .map(|version| (source.clone(), name.clone(), version.parse().unwrap()))
@@ -296,7 +307,7 @@ mod tests {
             &BTreeMap::new(),
             |_, name| Ok(packages(name)),
             &Default::default(),
-            Vec::new(),
+            seed,
             config.organization_exceptions(),
             |resolution, records| review.review(resolution, records),
             |_| {},
@@ -368,6 +379,16 @@ mod tests {
         ];
         assert_eq!(
             select(&built_in(), "^1", &packages, &owners, &[]).unwrap(),
+            "1.0.0"
+        );
+    }
+
+    #[test]
+    fn a_locked_version_is_still_the_one_to_compare_with() {
+        let packages = [release("1.0.0", 90), release("1.0.1", 2)];
+        let owners = [("1.0.0", "owner"), ("1.0.1", "stranger")];
+        assert_eq!(
+            select(&built_in(), "^1", &packages, &owners, &["1.0.0"]).unwrap(),
             "1.0.0"
         );
     }

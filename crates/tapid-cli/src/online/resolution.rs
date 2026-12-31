@@ -587,6 +587,10 @@ pub(super) fn preserve_pinned_record(
         preserved.artifact = package.artifact;
     }
     preserved.dist_tags = package.dist_tags;
+    // A new version is compared with the attestation of this one.
+    preserved.published_at = package.published_at;
+    preserved.has_attestation = package.has_attestation;
+    preserved.attestation_url = package.attestation_url;
     preserved.peer_dependencies = package.peer_dependencies;
     preserved.optional_peer_dependencies = package.optional_peer_dependencies;
     preserved

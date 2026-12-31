@@ -470,8 +470,10 @@ impl Finding {
 pub struct Tally {
     evaluated: u64,
     held_back: u64,
+    source_held_back: u64,
     omitted: u64,
     unchecked_count: u64,
+    source_unchecked_count: u64,
     rejected: Vec<Finding>,
     warned: Vec<Finding>,
     unchecked: Vec<Finding>,
@@ -515,6 +517,11 @@ impl Tally {
                 finding.code = REASON_SOURCE_UNCHECKED;
                 finding.detail = Some(why.to_owned());
             }
+        }
+        match verdict {
+            Verdict::Rejected => self.source_held_back += 1,
+            Verdict::Unchecked => self.source_unchecked_count += 1,
+            _ => {}
         }
         self.add(finding, verdict);
     }
@@ -569,11 +576,17 @@ pub struct ProvenanceReport {
     pub window: Window,
     pub evaluated: u64,
     pub held_back: u64,
+    /// How many of `held_back` were built from another owner's repository.
+    #[serde(skip)]
+    pub source_held_back: u64,
     /// Versions the existing lockfile already selects; never held back.
     pub kept_locked: u64,
     /// Candidates whose publication order could not be decided or whose source
     /// could not be compared; each finding's code says which.
     pub unchecked_count: u64,
+    /// How many of `unchecked_count` could not have their source compared.
+    #[serde(skip)]
+    pub source_unchecked_count: u64,
     pub unchecked: Vec<Finding>,
     pub rejected: Vec<Finding>,
     pub warned: Vec<Finding>,
@@ -597,8 +610,10 @@ impl ProvenancePolicy {
             window: self.window,
             evaluated: tally.evaluated,
             held_back: tally.held_back,
+            source_held_back: tally.source_held_back,
             kept_locked: tally.kept_locked,
             unchecked_count: tally.unchecked_count,
+            source_unchecked_count: tally.source_unchecked_count,
             unchecked: tally.unchecked.clone(),
             rejected: tally.rejected.clone(),
             warned: tally.warned.clone(),

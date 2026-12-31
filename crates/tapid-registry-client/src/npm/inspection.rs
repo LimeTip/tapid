@@ -86,8 +86,19 @@ impl<T: HttpTransport> NpmRegistry<T> {
 
 /// npm writes a scoped name as `@scope%2fname` in attestation URLs. Requests refuse an
 /// encoded path separator, and the registry serves the same document for a plain one.
+/// Every other encoded separator stays as the registry reported it.
 fn plain_scope_separator(url: &str) -> String {
-    url.replacen("%2f", "/", 1).replacen("%2F", "/", 1)
+    const SCOPED: &str = "/attestations/@";
+    let Some(start) = url.find(SCOPED).map(|index| index + SCOPED.len()) else {
+        return url.to_owned();
+    };
+    let (before, scoped) = url.split_at(start);
+    let scope = scoped.find(['%', '/']).unwrap_or(scoped.len());
+    let (scope, rest) = scoped.split_at(scope);
+    match rest.strip_prefix("%2f").or(rest.strip_prefix("%2F")) {
+        Some(name) => format!("{before}{scope}/{name}"),
+        None => url.to_owned(),
+    }
 }
 
 impl NpmPackageEvidence {
@@ -323,6 +334,14 @@ mod tests {
                 "{slash}"
             );
         }
+        // Any other encoded separator is part of the address and stays as reported.
+        let blob = "https://registry.npmjs.org/attestations/blob%2F123";
+        assert_eq!(plain_scope_separator(blob), blob);
+        let nested = "https://registry.npmjs.org/a%2fb/attestations/@scope%2ffoo@1.2.3%2f4";
+        assert_eq!(
+            plain_scope_separator(nested),
+            "https://registry.npmjs.org/a%2fb/attestations/@scope/foo@1.2.3%2f4"
+        );
         let bytes = registry(url)
             .fetch_attestations(&evidence_with_attestation(url))
             .unwrap();
