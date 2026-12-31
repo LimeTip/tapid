@@ -237,8 +237,9 @@ const assertSourceInstallers = (sh: string, ps: string) => {
   assert(unixStart >= 0 && windowsStart >= 0);
   // Freeze only the source branches, including clone/detached checkout/fetch,
   // actual locked Cargo install (default release), fresh root, and cleanup.
+  // Unix PATH updates go through update_path, which tolerates failure only for a default install.
   // Windows PATH failure now propagates after reporting that executable installation succeeded.
-  assert.equal(digest(sh.slice(unixStart, sh.indexOf('\ncommand -v curl', unixStart))), '983cbaca05be17464227d7cc59e358821bec7ff2f62714b00eef97ce85d2ff61');
+  assert.equal(digest(sh.slice(unixStart, sh.indexOf('\ncommand -v curl', unixStart))), '92d4883542e2720e31e5e9dd8e0bdc1a835b04289ef4689d49fa82a40f74d77f');
   assert.equal(digest(ps.slice(windowsStart, ps.indexOf('\n$legacyRelease =', windowsStart))), '1a308c309a6f904864caa53d4980d455513aa6b317ecb02052711992800cee7a');
 };
 

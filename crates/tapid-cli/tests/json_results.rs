@@ -37,13 +37,12 @@ fn command(project: &TempProject, home: &TempHome, args: &[&str]) -> Command {
 
 #[test]
 fn json_peer_conflict_is_actionable_without_human_output() {
-    for provider in [None, Some("2.0.0")] {
-        let project = TempProject::new("json-peer-context").unwrap();
-        let mut dependencies = serde_json::json!({"plugin":"1.0.0"});
-        if let Some(version) = provider {
-            dependencies["@local/host"] = serde_json::json!(format!("npm:h3@{version}"));
-        }
-        project
+    // A missing provider is added, so only an incompatible one is a conflict.
+    let version = "2.0.0";
+    let project = TempProject::new("json-peer-context").unwrap();
+    let dependencies =
+        serde_json::json!({"plugin":"1.0.0", "@local/host": format!("npm:h3@{version}")});
+    project
             .write(
                 "package.json",
                 serde_json::json!({"name":"app","version":"1.0.0","dependencies":dependencies,"peerDependencies":{"plugin":"1.0.0"}})
@@ -51,74 +50,62 @@ fn json_peer_conflict_is_actionable_without_human_output() {
                     .as_bytes(),
             )
             .unwrap();
-        let mut fixture: serde_json::Value =
-            serde_json::from_slice(include_bytes!("fixtures/npm-aliases.json")).unwrap();
-        let mut plugin = fixture["packages"][0].clone();
-        plugin["name"] = "plugin".into();
-        plugin["peerDependencies"] = serde_json::json!({"@local/host":"npm:h3@^1"});
-        fixture["packages"].as_array_mut().unwrap().push(plugin);
-        project
-            .write("registry.json", fixture.to_string().as_bytes())
-            .unwrap();
-        let (output, result) = invoke(
-            &project,
-            &[
-                "install",
-                "--json",
-                "--registry-fixture",
-                "registry.json",
-                "--store-dir",
-                "store",
-            ],
-        );
-        assert_eq!(output.status.code(), Some(1));
-        assert_eq!(result["errors"][0]["code"], "PEER_DEPENDENCY_UNSATISFIED");
-        assert_eq!(result["retry"], "after_correction");
-        assert_eq!(result["changes"]["state"], "unchanged");
-        assert_eq!(result["changes"]["files"], serde_json::json!([]));
-        let context = &result["errors"][0]["context"];
-        assert_eq!(context["package"]["name"], "plugin");
-        assert_eq!(context["package"]["version"], "1.0.0");
-        assert_eq!(context["package"]["source"], "https://registry.npmjs.org");
-        assert_eq!(context["peer"]["name"], "@local/host");
-        assert_eq!(context["peer"]["requirement"], "npm:h3@^1");
-        assert_eq!(
-            context["peer"]["status"],
-            if provider.is_some() {
-                "incompatible"
-            } else {
-                "missing"
-            }
-        );
-        assert_eq!(context["declaration"]["origin"], "metadata");
-        assert_eq!(context["requirements"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            context["declaration"]["pointer"],
-            "/peerDependencies/@local~1host"
-        );
-        assert_eq!(
-            context["requirements"][0]["declaration"]["pointer"],
-            "/dependencies/plugin"
-        );
-        if let Some(version) = provider {
-            assert_eq!(context["peer"]["provider"]["name"], "h3");
-            assert_eq!(context["peer"]["provider"]["version"], version);
-            assert_eq!(
-                context["peer"]["declaration"]["pointer"],
-                "/dependencies/@local~1host"
-            );
-            assert_eq!(
-                context["peer"]["declaration"]["manifest_path"]["value"],
-                std::fs::canonicalize(project.path())
-                    .unwrap()
-                    .join("package.json")
-                    .to_str()
-                    .unwrap()
-            );
-        } else {
-            assert!(context["peer"]["provider"].is_null());
-        }
-    }
+    let mut fixture: serde_json::Value =
+        serde_json::from_slice(include_bytes!("fixtures/npm-aliases.json")).unwrap();
+    let mut plugin = fixture["packages"][0].clone();
+    plugin["name"] = "plugin".into();
+    plugin["peerDependencies"] = serde_json::json!({"@local/host":"npm:h3@^1"});
+    fixture["packages"].as_array_mut().unwrap().push(plugin);
+    project
+        .write("registry.json", fixture.to_string().as_bytes())
+        .unwrap();
+    let (output, result) = invoke(
+        &project,
+        &[
+            "install",
+            "--json",
+            "--registry-fixture",
+            "registry.json",
+            "--store-dir",
+            "store",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(result["errors"][0]["code"], "PEER_DEPENDENCY_UNSATISFIED");
+    assert_eq!(result["retry"], "after_correction");
+    assert_eq!(result["changes"]["state"], "unchanged");
+    assert_eq!(result["changes"]["files"], serde_json::json!([]));
+    let context = &result["errors"][0]["context"];
+    assert_eq!(context["package"]["name"], "plugin");
+    assert_eq!(context["package"]["version"], "1.0.0");
+    assert_eq!(context["package"]["source"], "https://registry.npmjs.org");
+    assert_eq!(context["peer"]["name"], "@local/host");
+    assert_eq!(context["peer"]["requirement"], "npm:h3@^1");
+    assert_eq!(context["peer"]["status"], "incompatible");
+    assert_eq!(context["declaration"]["origin"], "metadata");
+    assert_eq!(context["requirements"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        context["declaration"]["pointer"],
+        "/peerDependencies/@local~1host"
+    );
+    assert_eq!(
+        context["requirements"][0]["declaration"]["pointer"],
+        "/dependencies/plugin"
+    );
+    assert_eq!(context["peer"]["provider"]["name"], "h3");
+    assert_eq!(context["peer"]["provider"]["version"], version);
+    assert_eq!(
+        context["peer"]["declaration"]["pointer"],
+        "/dependencies/@local~1host"
+    );
+    assert_eq!(
+        context["peer"]["declaration"]["manifest_path"]["value"],
+        std::fs::canonicalize(project.path())
+            .unwrap()
+            .join("package.json")
+            .to_str()
+            .unwrap()
+    );
 }
 
 #[test]

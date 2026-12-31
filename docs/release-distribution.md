@@ -6,9 +6,12 @@ Tapid 0.0.11 completed the first signed-record and generated-installer rollout. 
 
 ## Scope and sources of truth
 
-The Unix installer requires `--configure-path` to modify startup files. Smoke
-checks that exercise persistence must opt in; binary-only installs print a direct
-activation command. `--shell-mode login|interactive|both` defaults to both for
+The Unix installer updates startup files for the default install directory.
+`--no-modify-path` turns this off, and an unsafe startup file is left alone with
+printed instructions instead of failing the installation. A custom directory
+requires `--configure-path`, which fails the installation when a startup file
+cannot be updated safely. Smoke checks with a custom directory that exercise
+persistence must pass it; other installs print a direct activation command. `--shell-mode login|interactive|both` defaults to both for
 Bash/Zsh/fish and login for POSIX (which rejects other modes). Bash discovers login
 files in `.bash_profile`, `.bash_login`, `.profile` order and uses `.bashrc`
 for interactive startup. Zsh uses `.zprofile`/`.zshrc`, honoring an absolute
@@ -53,7 +56,7 @@ used as ownership evidence. Other target-set changes remain refused.
 Unreceipted two-profile blocks are also refused. Legacy cleanup searches bounded
 default locations with exact payload checks.
 
-Windows uses the same opt-in rule through `-ConfigurePath`, with direct literal
+Windows changes the user PATH only through `-ConfigurePath`, with direct literal
 PowerShell activation guidance and no implicit process activation. Comparison
 keys normalize case, slash direction and trailing separators for fully qualified
 paths; stored tokens, empty segments, ordering and registry String/ExpandString
@@ -731,7 +734,7 @@ pwsh -NoProfile -NonInteractive -File 'C:\Reviewed installers\detect-version.ps1
 
 | Operation | Scope, effects, and result |
 | --- | --- |
-| Install selected version | Executing user's context. Explicit absolute destination avoids reliance on PATH discovery. PATH persistence requires explicit `--configure-path` on Unix or `-ConfigurePath` on Windows, for default or custom destinations. Without consent, installers print activation guidance. Windows can report persistence failure after installing bytes. No input prompt or dedicated silent switch. |
+| Install selected version | Executing user's context. Explicit absolute destination avoids reliance on PATH discovery. On Unix, the default destination is added to PATH in startup files unless `--no-modify-path` is given; a custom destination requires `--configure-path`. Windows requires `-ConfigurePath` for any destination. When PATH is left unchanged, installers print activation guidance. Windows can report persistence failure after installing bytes. No input prompt or dedicated silent switch. |
 | Repeat install | Selected-version fixtures preserve managed executable and marker bytes. Native policy rejects changed bytes at the same version. This is not a universal package-manager idempotency guarantee. |
 | Upgrade / inspect | Invoke the installed executable by absolute path. Application success/failure is 0/1; argument parsing errors use the CLI parser's separate nonzero behavior. Dry-run does not replace the executable or persist recovery state. An unchanged verified upgrade reports already current. |
 | Uninstall | Existing [shell](../scripts/uninstall.sh) and [PowerShell](../scripts/uninstall.ps1) scripts require an owned marker for an installed binary. On Unix, a valid PATH receipt also permits cleanup after interrupted activation when both binary and marker are absent. Successful removal deletes the executable and marker, preserving durable release state and project files. Unix profile cleanup runs before binary removal; unsafe profile state preserves the installation and receipt; restore the exact receipted profile snapshot and retry cleanup. Conflicting edits retain the receipt and fail closed. After successful cleanup, another uninstall rejects the missing marker. Uninstall is not transactional. |

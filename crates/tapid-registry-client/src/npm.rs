@@ -440,13 +440,18 @@ pub(super) fn parse_npm_object(
         }
         let artifact_url = artifact_url.to_owned();
         let mut dependencies = parse_dependencies(version_entry.get("dependencies"))?;
-        let peer_dependencies = parse_dependencies(version_entry.get("peerDependencies"))?;
-        let optional_peer_dependencies = parse_optional_peer_dependencies(
+        let mut peer_dependencies = parse_dependencies(version_entry.get("peerDependencies"))?;
+        let mut optional_peer_dependencies = parse_optional_peer_dependencies(
             &peer_dependencies,
             version_entry.get("peerDependenciesMeta"),
         )?;
         let optional_dependencies = parse_dependencies(version_entry.get("optionalDependencies"))?;
         dependencies.retain(|name, _| !optional_dependencies.contains_key(name));
+        // A package that also depends on its peer uses its own dependency, as in npm.
+        peer_dependencies.retain(|name, _| {
+            !dependencies.contains_key(name) && !optional_dependencies.contains_key(name)
+        });
+        optional_peer_dependencies.retain(|name| peer_dependencies.contains_key(name));
         let platform = match (
             parse_platform_list(version_entry.get("os"), "os"),
             parse_platform_list(version_entry.get("cpu"), "cpu"),
@@ -984,6 +989,25 @@ mod tests {
         assert_eq!(
             artifacts[0].dependencies.get("required"),
             Some(&"3.0.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn npm_uses_the_dependency_when_a_package_also_declares_it_as_a_peer() {
+        // ajv-formats lists ajv in both.
+        let body = br#"{"name":"foo","versions":{"1.0.0":{"name":"foo","version":"1.0.0","dependencies":{"ajv":"^8"},"peerDependencies":{"ajv":"^8","other":"1"},"peerDependenciesMeta":{"ajv":{"optional":true},"other":{"optional":true}},"dist":{"tarball":"https://cdn.example/foo.tgz","integrity":"sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}}}}"#;
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let artifacts = NpmRegistry::new(fake(body, "https://registry.npmjs.org/foo"), origin)
+            .fetch("foo")
+            .unwrap();
+        assert_eq!(artifacts[0].dependencies["ajv"], "^8");
+        assert_eq!(
+            artifacts[0].peer_dependencies.keys().collect::<Vec<_>>(),
+            ["other"]
+        );
+        assert_eq!(
+            artifacts[0].optional_peer_dependencies,
+            BTreeSet::from(["other".to_owned()])
         );
     }
 
