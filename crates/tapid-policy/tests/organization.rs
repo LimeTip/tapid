@@ -116,6 +116,7 @@ fn bypass(policy: &ReleaseAgePolicy, package: &str) -> Option<BypassSource> {
         version: "1.0.0",
         published_at: Some(100),
         lowest_fixed_versions: &[],
+        reviewed_fixes: &[],
         times_unavailable: false,
     };
     match policy.evaluate(&candidate, 200) {

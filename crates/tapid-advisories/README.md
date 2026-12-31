@@ -1,7 +1,7 @@
 # tapid-advisories
 
 Offline matching of public [OSV](https://ossf.github.io/osv-schema/) advisory
-snapshots against exact package versions, for `tapid audit`.
+snapshots against exact package versions, for `tapid audit`, and live queries for installs.
 
 `OsvSnapshot::from_dir` loads every `*.json` record in a directory, such as the
 extracted OSV npm archive. A malformed, oversized or non-regular record fails the
@@ -23,15 +23,22 @@ name/version pairs, through an injected transport; `https_transport` is the
 production adapter (no credentials, no redirects, one collection deadline). Any
 failure, paginated result or malformed record fails the whole query.
 
+`reviewed_fixes(name, version)` returns the lowest fix that each active, GitHub-reviewed
+`GHSA-` record lists for the version, with its severity and review time. Malware reports are left out.
+`query_npm_fixes` asks the live API which of those apply to an older version but not to a
+newer one, for many packages in one batch. It returns nothing for a newer version that has
+a report the older one lacks. The caller decides whether a fix may be used early.
+
 `query_npm_malware` returns only `MAL-` record ids, read from the batch response without
 fetching records. It keeps the answers it got when a later request fails, because a
 report must still block. GitHub-only malware records are not recognised here.
 
 OSV data is unsigned. Only apply it to packages locked from
-`https://registry.npmjs.org`; the crate does not see origins. Only the two queries use the
+`https://registry.npmjs.org`; the crate does not see origins. Only the `query_` functions use the
 network, and nothing writes files. [ADR 0014](../../docs/adr/0014-osv-public-advisory-source.md)
 records the decision for audit, and
-[ADR 0021](../../docs/adr/0021-known-malware-check.md) for installs.
+[ADR 0021](../../docs/adr/0021-known-malware-check.md) and
+[ADR 0024](../../docs/adr/0024-security-fixes-skip-the-cooldown.md) for installs.
 
 ```text
 node --experimental-strip-types scripts/dev.ts test -p tapid-advisories --locked

@@ -1,10 +1,36 @@
+use std::borrow::Cow;
+
 pub(crate) fn parse(spec: &str) -> (&str, &str) {
+    let (name, requirement) = split(spec);
+    (name, requirement.unwrap_or("*"))
+}
+
+/// Reads a package to add. The flag is set when the request leaves the version open,
+/// by naming none or `latest`. It then resolves like `*`, which passes over a `latest`
+/// that may not be installed yet, and the resolved version decides what is saved.
+pub(crate) fn addition(spec: &str) -> (&str, Cow<'_, str>, bool) {
+    let open = |requirement: Option<&str>| matches!(requirement, None | Some("latest"));
+    let (name, requirement) = split(spec);
+    if open(requirement) {
+        return (name, "*".into(), true);
+    }
+    let requirement = requirement.unwrap_or("*");
+    if let Some((package, version)) = requirement.strip_prefix("npm:").map(split)
+        && !package.is_empty()
+        && open(version)
+    {
+        return (name, format!("npm:{package}@*").into(), true);
+    }
+    (name, requirement.into(), false)
+}
+
+fn split(spec: &str) -> (&str, Option<&str>) {
     let spec = spec.trim();
     for prefix in ["@npm:", "@file:", "@git+"] {
         if let Some((name, target)) = spec.split_once(prefix) {
             let alias_start = name.len() + 1;
             if !name.is_empty() && !target.is_empty() {
-                return (name, &spec[alias_start..]);
+                return (name, Some(&spec[alias_start..]));
             }
         }
     }
@@ -16,20 +42,41 @@ pub(crate) fn parse(spec: &str) -> (&str, &str) {
     match spec.rfind('@') {
         Some(position) if position > package_start => {
             let requirement = spec[position + 1..].trim();
-            if requirement.is_empty() {
-                (spec[..position].trim_end(), "*")
-            } else {
-                (spec[..position].trim_end(), requirement)
-            }
+            (
+                spec[..position].trim_end(),
+                (!requirement.is_empty()).then_some(requirement),
+            )
         }
-        _ => (spec, "*"),
+        _ => (spec, None),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{addition, parse};
     use proptest::prelude::*;
+
+    #[test]
+    fn additions_without_a_version_or_with_latest_are_open() {
+        for (spec, name, requirement) in [
+            ("foo", "foo", "*"),
+            ("foo@", "foo", "*"),
+            ("@scope/foo@latest", "@scope/foo", "*"),
+            ("jsr:@scope/foo@latest", "jsr:@scope/foo", "*"),
+            ("local@npm:@scope/foo", "local", "npm:@scope/foo@*"),
+            ("local@npm:foo@latest", "local", "npm:foo@*"),
+        ] {
+            assert_eq!(addition(spec), (name, requirement.into(), true), "{spec}");
+        }
+        for (spec, name, requirement) in [
+            ("foo@*", "foo", "*"),
+            ("foo@next", "foo", "next"),
+            ("local@npm:foo@^1", "local", "npm:foo@^1"),
+            ("local@file:latest", "local", "file:latest"),
+        ] {
+            assert_eq!(addition(spec), (name, requirement.into(), false), "{spec}");
+        }
+    }
 
     #[test]
     fn preserves_scoped_names_and_registry_prefixes() {

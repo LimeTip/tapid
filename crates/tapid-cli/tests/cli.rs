@@ -12,6 +12,8 @@ use tapid_lockfile::Lockfile;
 #[path = "support/named_archives.rs"]
 mod named_archives;
 
+#[path = "cli_cases/added_requirements.rs"]
+mod added_requirements_tests;
 #[path = "cli_cases/cache.rs"]
 mod cache_tests;
 #[path = "cli_cases/capabilities.rs"]
@@ -24,6 +26,8 @@ mod command_fixture_tests;
 mod command_support;
 #[path = "cli_cases/dependency_edits.rs"]
 mod dependency_edits_tests;
+#[path = "cli_cases/error_messages.rs"]
+mod error_messages_tests;
 #[path = "cli_cases/explain.rs"]
 mod explain_tests;
 #[path = "cli_cases/lifecycle_reporting.rs"]
@@ -319,10 +323,7 @@ fn install_output_reports_registry_failure_without_success_summary() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("Install failed during registry access."),
-        "{stderr}"
-    );
+    assert!(stderr.starts_with("error: "), "{stderr}");
     assert!(stderr.contains("REGISTRY_AUTH_MISSING"), "{stderr}");
     assert!(
         stderr.contains("Check the credentials configured"),
@@ -343,10 +344,7 @@ fn install_output_explains_missing_lock_without_claiming_changes() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("diagnostic: LOCKFILE_MISSING"), "{stderr}");
     assert!(stderr.contains("Project files unchanged."), "{stderr}");
-    assert!(
-        stderr.contains("Install failed during lockfile validation."),
-        "{stderr}"
-    );
+    assert!(stderr.starts_with("error: "), "{stderr}");
     assert!(
         stderr.contains("Run 'tapid install' online to create tapid.lock."),
         "{stderr}"
@@ -1068,7 +1066,7 @@ fn read_only_lifecycle_commands_fail_closed_without_writing() {
     fs::write(dir.join("package.json"), manifest).unwrap();
     let outdated = run(&dir, &["outdated"]);
     assert_eq!(outdated.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&outdated.stderr).contains("cannot read lockfile"));
+    assert!(String::from_utf8_lossy(&outdated.stderr).contains("there is no tapid.lock"));
     let prune = run(&dir, &["prune"]);
     assert_eq!(prune.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&prune.stderr).contains("requires tapid.lock"));
@@ -4241,7 +4239,7 @@ fn lifecycle_add_rolls_back_manifest_when_resolution_fails() {
 
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("resolution failed"),
+        String::from_utf8_lossy(&output.stderr).contains("package is-char was not found"),
         "unexpected error: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -5150,10 +5148,7 @@ fn install_preserves_project_and_store_on_integrity_and_archive_failures() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if failure == "integrity" {
             assert!(output.stdout.is_empty());
-            assert!(
-                stderr.contains("Install failed during artifact verification."),
-                "{stderr}"
-            );
+            assert!(stderr.starts_with("error: "), "{stderr}");
             assert!(stderr.contains("plugin"), "{stderr}");
             assert!(stderr.contains("integrity"), "unexpected error: {stderr}");
         } else if failure == "archive-entry-limit" {
@@ -6284,7 +6279,7 @@ fn run_rejects_missing_script_stably_before_policy_loading() {
     assert_eq!(missing.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&missing.stderr),
-        "error: root package script is missing: missing\n"
+        "error: package.json has no script named missing\nnext: Add it to \"scripts\" in package.json.\n"
     );
 
     let missing_member = run(
@@ -6301,7 +6296,7 @@ fn run_rejects_missing_script_stably_before_policy_loading() {
     assert_eq!(missing_member.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&missing_member.stderr),
-        "error: workspace member 'news' package script is missing: missing\n"
+        "error: workspace member news has no script named missing\nnext: Add it to \"scripts\" in its package.json.\n"
     );
     cleanup(dir);
 }
@@ -6552,7 +6547,7 @@ fn install_accepts_explicit_specs_for_ambiguous_package_names() {
             let output = run(&dir, &[command, package]);
             assert_eq!(output.status.code(), Some(1));
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(stderr.contains("cannot read manifest"), "{stderr}");
+            assert!(stderr.contains("there is no package.json"), "{stderr}");
         }
     }
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);

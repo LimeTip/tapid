@@ -3,7 +3,8 @@
 Status: Accepted
 Date: 2026-12-11
 Amended by: [ADR 0021](0021-known-malware-check.md), which asks OSV about known malware
-during install. Audit is unchanged.
+during install, and [ADR 0024](0024-security-fixes-skip-the-cooldown.md), which lets
+advisories end a cooldown. Audit is unchanged.
 
 ## Context
 

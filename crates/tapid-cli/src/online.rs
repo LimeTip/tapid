@@ -32,6 +32,7 @@ pub(crate) use resolution::{manifest_overrides, manifest_roots};
 
 mod prefetch;
 mod routing;
+mod security_fixes;
 mod source_review;
 pub(crate) use routing::metadata_transport_for_package;
 #[cfg(test)]
@@ -881,9 +882,6 @@ fn fixture(path: &Path) -> Result<Fixture, String> {
     Ok(f)
 }
 
-/// Evaluates the release-age rule for freshly fetched registry candidates and marks
-/// held-back ones so resolution treats them as absent. Locked selections never pass
-/// through here, so an existing lock keeps its versions.
 /// Why the release-age rule kept a candidate out of resolution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ReleaseAgeHold {
@@ -894,6 +892,9 @@ enum ReleaseAgeHold {
     TimesUnavailable,
 }
 
+/// Evaluates the release-age rule for one package's freshly fetched candidates and marks
+/// held-back ones so resolution treats them as absent. Versions in the
+/// existing lock are kept.
 fn apply_release_age(
     records: &mut [PackageRecord],
     config: &crate::registry::RegistryConfig,
@@ -923,6 +924,8 @@ fn apply_release_age(
             version: &version,
             published_at: record.published_at,
             lowest_fixed_versions: &fixes,
+            // Read for the whole graph at once; see `security_fixes`.
+            reviewed_fixes: &[],
             times_unavailable: record.publication_times_unavailable,
         };
         let verdict = policy.evaluate(&candidate, now);
@@ -1373,9 +1376,9 @@ fn workspace_root_resolution(
             {
                 continue;
             }
-            let requirement = range.parse::<Requirement>().map_err(|error| {
-                format!("invalid {kind} dependency '{name}' range '{range}': {error}")
-            })?;
+            let requirement = range
+                .parse::<Requirement>()
+                .map_err(|error| format!("'{name}' in {kind}: {error}"))?;
             let (manifest_registry, local_package) = dep_parts(name)?;
             if manifest_registry.to_string() == JSR && requirement.is_alias() {
                 return Err(format!(

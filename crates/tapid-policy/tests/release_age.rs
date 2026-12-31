@@ -1,6 +1,7 @@
 use tapid_policy::RuleMode;
 use tapid_policy::release_age::{
-    BypassSource, Candidate, Invocation, Overlay, ReleaseAgePolicy, Verdict,
+    BypassSource, Candidate, Invocation, Overlay, ReleaseAgePolicy, ReviewedFix, SecurityFixes,
+    Verdict,
 };
 
 const DAY: u64 = 86_400;
@@ -22,6 +23,7 @@ fn candidate(published_at: Option<i64>) -> Candidate<'static> {
         version: "1.3.0",
         published_at,
         lowest_fixed_versions: &[],
+        reviewed_fixes: &[],
         times_unavailable: false,
     }
 }
@@ -250,6 +252,7 @@ fn tally_reports_rules_run_held_back_warned_and_bypasses() {
             version,
             published_at: at,
             lowest_fixed_versions: if fix { &["3.0.1"] } else { &[] },
+            reviewed_fixes: &[],
             times_unavailable: false,
         };
         tally.record(&candidate, &policy.evaluate(&candidate, NOW));
@@ -285,6 +288,7 @@ fn enforce_counts_held_back_candidates_without_listing_every_one() {
             version: &version,
             published_at: Some(NOW),
             lowest_fixed_versions: &[],
+            reviewed_fixes: &[],
             times_unavailable: false,
         };
         tally.record(&candidate, &policy.evaluate(&candidate, NOW));
@@ -398,6 +402,7 @@ fn unchecked_and_locked_candidates_are_counted_in_the_report() {
             version,
             published_at: None,
             lowest_fixed_versions: &[],
+            reviewed_fixes: &[],
             times_unavailable: false,
         };
         tally.record(&c, &policy.evaluate(&c, NOW));
@@ -537,4 +542,109 @@ fn times_that_exist_but_could_not_be_fetched_are_held_back_not_allowed_as_unknow
         warn.evaluate(&candidate, NOW),
         Verdict::Warned { .. }
     ));
+}
+
+fn reviewed(version: &str, severity: &str, reviewed_at: i64) -> ReviewedFix {
+    ReviewedFix {
+        advisory: "GHSA-1".into(),
+        severity: Some(severity.into()),
+        affected_version: "1.2.9".into(),
+        version: version.into(),
+        reviewed_at,
+    }
+}
+
+#[test]
+fn a_reviewed_advisory_releases_its_exact_fix_and_the_report_says_why() {
+    let policy = ReleaseAgePolicy::built_in();
+    let published = NOW - 3_600;
+    for severity in ["high", "critical"] {
+        let claims = [reviewed("1.3.0", severity, published)];
+        let mut fix = candidate(Some(published));
+        fix.reviewed_fixes = &claims;
+        let verdict = policy.evaluate(&fix, NOW);
+        assert!(matches!(
+            verdict,
+            Verdict::Allowed {
+                fast_path: true,
+                bypass: None
+            }
+        ));
+        // The version is held back until the advisories have been read.
+        let mut tally = tapid_policy::release_age::Tally::default();
+        let mut unread = fix;
+        unread.reviewed_fixes = &[];
+        tally.record(&unread, &policy.evaluate(&unread, NOW));
+        tally.revise_rejected(&fix, &verdict);
+        let report = serde_json::to_value(policy.report(&tally)).unwrap();
+        assert_eq!(report["held_back"], 0);
+        assert_eq!(report["evaluated"], 1);
+        assert_eq!(report["rejected"], serde_json::json!([]));
+        assert_eq!(report["omitted"], 0);
+        assert_eq!(report["security_fixes"], "release");
+        assert_eq!(report["fast_path"][0]["version"], fix.version);
+        assert_eq!(report["released_fixes"][0]["affected_version"], "1.2.9");
+        assert_eq!(report["released_fixes"][0]["advisories"][0], "GHSA-1");
+    }
+}
+
+#[test]
+fn an_advisory_releases_nothing_when_any_condition_is_missing() {
+    let published = NOW - 3_600;
+    let version = candidate(None).version;
+    let mut unknown_severity = reviewed(version, "high", published);
+    unknown_severity.severity = None;
+    let rejected = [
+        // The attack: the fixed version was announced before anyone published it.
+        (
+            reviewed(version, "critical", published - 1),
+            Some(published),
+        ),
+        // A release after the fix, inside the same "fixed in X and later" range.
+        (reviewed("1.2.10", "critical", NOW), Some(published)),
+        (reviewed(version, "moderate", NOW), Some(published)),
+        (reviewed(version, "low", NOW), Some(published)),
+        (unknown_severity, Some(published)),
+        // Without a publication time the order cannot be shown.
+        (reviewed(version, "critical", NOW), None),
+    ];
+    let policy = policy(serde_json::json!({"mode":"enforce","unknown-publication-time":"deny"}));
+    for (claim, published_at) in rejected {
+        let claims = [claim];
+        let mut held = candidate(published_at);
+        held.reviewed_fixes = &claims;
+        assert!(
+            matches!(policy.evaluate(&held, NOW), Verdict::Rejected { .. }),
+            "{claims:?}"
+        );
+    }
+}
+
+#[test]
+fn a_project_can_make_security_fixes_wait() {
+    let policy = policy(serde_json::json!({"mode":"enforce","security-fixes":"wait"}));
+    assert_eq!(policy.security_fixes(), SecurityFixes::Wait);
+    let mut fix = candidate(Some(NOW - 60));
+    let claims = [reviewed(fix.version, "critical", NOW)];
+    fix.reviewed_fixes = &claims;
+    assert!(matches!(
+        policy.evaluate(&fix, NOW),
+        Verdict::Rejected { .. }
+    ));
+    // Authenticated evidence is a separate door and stays open.
+    let fixed = [fix.version];
+    fix.lowest_fixed_versions = &fixed;
+    assert!(matches!(
+        policy.evaluate(&fix, NOW),
+        Verdict::Allowed {
+            fast_path: true,
+            ..
+        }
+    ));
+    assert!(
+        serde_json::from_value::<ReleaseAgePolicy>(
+            serde_json::json!({"mode":"enforce","security-fixes":"yes"})
+        )
+        .is_err()
+    );
 }

@@ -245,12 +245,23 @@ impl InstallSession {
 #[derive(Clone, Copy)]
 pub(crate) enum InstallMode<'a> {
     Online,
-    Refresh,
     Update(super::lifecycle::UpdateRequest<'a>),
     Offline,
     Frozen,
     Ci,
     CiOffline,
+}
+
+impl<'a> InstallMode<'a> {
+    /// `open` holds the additions to `target` that leave their version open.
+    pub(crate) fn for_additions(
+        open: Option<&'a super::lifecycle::LifecyclePlan>,
+        target: &'a Path,
+    ) -> Self {
+        open.map_or(Self::Online, |plan| {
+            Self::Update(super::lifecycle::UpdateRequest::for_additions(plan, target))
+        })
+    }
 }
 
 fn default_store_root_for<F>(platform: &str, mut environment: F) -> Result<PathBuf, String>
@@ -378,10 +389,7 @@ pub(crate) fn run_with_execution(
     }
     session.outcome.warnings.extend(overrides.warnings());
     if allow_unverified_registry_artifacts
-        && matches!(
-            mode,
-            InstallMode::Online | InstallMode::Refresh | InstallMode::Update(_)
-        )
+        && matches!(mode, InstallMode::Online | InstallMode::Update(_))
     {
         session
             .outcome
@@ -464,6 +472,7 @@ fn load_reporting_config(
         .with_release_age_sink(&overrides.release_age_sink)
         .with_provenance_sink(&overrides.provenance_sink)
         .with_malware_check(&overrides.malware_check)
+        .with_security_fixes(&overrides.security_fixes)
         .with_fix_index(overrides.fix_index.clone()))
 }
 
@@ -553,8 +562,7 @@ fn perform_install(
         project_dir.join(target_manifest_path)
     };
     let target_metadata = fs::symlink_metadata(&target_candidate).map_err(|error| {
-        OperationalError::from_source(ErrorKind::Manifest, error)
-            .context("cannot read manifest: cannot inspect target package.json")
+        OperationalError::from_read(ErrorKind::Manifest, error, &target_candidate)
     })?;
     if !target_metadata.file_type().is_file() {
         return Err(OperationalError::new(
@@ -578,7 +586,8 @@ fn perform_install(
         online::validate_manifest_roots(&project_dir, updated.updated)?;
     }
     if let Some(spec) = package {
-        let (name, requirement) = package_spec::parse(spec);
+        let (name, requirement, _) = package_spec::addition(spec);
+        let requirement = requirement.as_ref();
         if manifest_path != project_dir.join("package.json")
             && online::copied_declaration(requirement)?.is_some()
         {
@@ -651,7 +660,7 @@ fn perform_install(
         Some(InstallLock::Imported(lock)) => (None, Some(lock)),
         None => (None, None),
     };
-    if package.is_some() || manifest_override.is_some() || matches!(mode, InstallMode::Refresh) {
+    if package.is_some() || manifest_override.is_some() {
         imported = None;
     }
     if offline || frozen || manifest_override.is_some() || package.is_some() {
@@ -672,9 +681,9 @@ fn perform_install(
     let manifest = if let Some(updated) = manifest_override {
         updated.updated.clone()
     } else if let Some(spec) = package {
-        let (name, requirement) = package_spec::parse(spec);
+        let (name, requirement, _) = package_spec::addition(spec);
         current_manifest
-            .with_dependency(name, requirement)
+            .with_dependency(name, &requirement)
             .map_err(|error| {
                 OperationalError::from_source(ErrorKind::InvalidRequest, error)
                     .context(format!("cannot add dependency '{spec}'"))
@@ -717,10 +726,7 @@ fn perform_install(
             Ok(()) => {}
             Err(tapid_lockfile::LockfileError::UnverifiedRegistryArtifact(_))
                 if allow_unverified_registry_artifacts
-                    && matches!(
-                        mode,
-                        InstallMode::Online | InstallMode::Refresh | InstallMode::Update(_)
-                    ) =>
+                    && matches!(mode, InstallMode::Online | InstallMode::Update(_)) =>
             {
                 // Compatibility installs must resolve these entries again, never replay them.
                 replayable = false;
@@ -728,13 +734,22 @@ fn perform_install(
             Err(error) => return Err(OperationalError::from(error)),
         }
     }
-    let update = match mode {
-        InstallMode::Update(mut request) => {
-            request.original_root_digest = Some(&original_root_digest);
-            Some(request)
-        }
+    let open_addition = super::lifecycle::open_additions(
+        &manifest,
+        package.map(|spec| (tapid_manifest::DependencyKind::Dependencies, spec)),
+    );
+    let update = match (mode, &open_addition) {
+        (InstallMode::Update(request), _) => Some(request),
+        (_, Some(plan)) => Some(super::lifecycle::UpdateRequest::for_additions(
+            plan,
+            &manifest_path,
+        )),
         _ => None,
-    };
+    }
+    .map(|mut request| {
+        request.original_root_digest = Some(&original_root_digest);
+        request
+    });
     let preserve =
         matches!(mode, InstallMode::Online) || update.is_some_and(|request| request.named);
     let replay_existing = if preserve && update.is_none() {
@@ -815,7 +830,19 @@ fn perform_install(
             .as_mut()
             .unwrap()
             .selected_packages = Some(lock.packages().len());
-        if let (Some(request), Some(previous)) = (update, previous_lock.as_ref()) {
+        // Resolution may have saved the declarations that were there before.
+        if update.is_some_and(|request| request.save.is_some())
+            && fs::read(&manifest_path).is_ok_and(|bytes| bytes == original_manifest)
+        {
+            session
+                .outcome
+                .changed_files
+                .retain(|path| path != &manifest_path);
+        }
+        if let (Some(request), Some(previous)) = (
+            update.filter(|request| request.is_update()),
+            previous_lock.as_ref(),
+        ) {
             session
                 .outcome
                 .warnings

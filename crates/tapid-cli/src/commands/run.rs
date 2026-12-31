@@ -100,6 +100,8 @@ fn render_after_result_delivery(
     render()
 }
 
+const MAX_LISTED_SCRIPTS: usize = 20;
+
 fn execute(
     args: &Args,
     policy_inputs: &mut Option<serde_json::Value>,
@@ -149,22 +151,42 @@ fn execute(
         };
         (manifest, working_directory.to_owned())
     } else {
-        let manifest = match super::manifest::read_manifest(&project_dir.join("package.json")) {
+        let manifest = match super::manifest::read_manifest_typed(&project_dir.join("package.json"))
+        {
             Ok(value) => value,
             Err(error) => {
                 eprintln!("error: {error}");
+                crate::output::report_next_step(&error, &project_dir);
                 return Err(RunFailure::ManifestInvalid);
             }
         };
         (manifest, project_dir.clone())
     };
     let Some(script) = manifest.scripts().get(&args.script).cloned() else {
-        match args.workspace.as_deref() {
-            Some(workspace_name) => eprintln!(
-                "error: workspace member '{workspace_name}' package script is missing: {}",
-                args.script
-            ),
-            None => eprintln!("error: root package script is missing: {}", args.script),
+        let (owner, file) = match args.workspace.as_deref() {
+            Some(member) => (format!("workspace member {member}"), "its package.json"),
+            None => ("package.json".to_owned(), "package.json"),
+        };
+        eprintln!("error: {owner} has no script named {}", args.script);
+        let scripts: Vec<_> = manifest
+            .scripts()
+            .keys()
+            .take(MAX_LISTED_SCRIPTS)
+            .map(|name| crate::output::json::text(name).0)
+            .collect();
+        if scripts.is_empty() {
+            eprintln!("next: Add it to \"scripts\" in {file}.");
+        } else {
+            let omitted = manifest.scripts().len() - scripts.len();
+            let more = if omitted > 0 {
+                format!(" and {omitted} more")
+            } else {
+                String::new()
+            };
+            eprintln!(
+                "next: Run one of its scripts: {}{more}.",
+                scripts.join(", ")
+            );
         }
         return Err(RunFailure::ScriptMissing);
     };

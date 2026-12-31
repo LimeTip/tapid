@@ -34,6 +34,18 @@ pub struct PackageCheck {
     pub limitations: Vec<String>,
 }
 
+/// A fix named by an advisory that GitHub's security team reviewed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewedFix {
+    pub advisory: String,
+    /// `low`, `moderate`, `high` or `critical`, when the record says so.
+    pub severity: Option<String>,
+    /// The lowest version the advisory no longer covers.
+    pub version: String,
+    /// When GitHub reviewed the advisory, in Unix seconds.
+    pub reviewed_at: i64,
+}
+
 /// An immutable, in-memory index of the npm entries of an OSV snapshot.
 pub struct OsvSnapshot {
     by_name: HashMap<String, Vec<Entry>>,
@@ -44,8 +56,27 @@ pub struct OsvSnapshot {
 
 struct Entry {
     finding: SecurityFindingV2,
+    /// Set only for advisories GitHub reviewed.
+    reviewed_at: Option<i64>,
     ranges: Vec<Range>,
     versions: Vec<String>,
+}
+
+impl Entry {
+    /// `None` when a range cannot be evaluated.
+    fn covers(&self, version: &semver::Version) -> Option<bool> {
+        let mut covered = self.versions.iter().any(|listed| {
+            semver::Version::parse(listed)
+                .is_ok_and(|listed| listed.cmp_precedence(version).is_eq())
+        });
+        for range in &self.ranges {
+            if range.kind != "SEMVER" {
+                return None;
+            }
+            covered |= evaluate(&range.events, version).ok()?;
+        }
+        Some(covered)
+    }
 }
 
 #[derive(Deserialize)]
@@ -89,6 +120,9 @@ struct DatabaseSpecific {
     severity: Option<serde_json::Value>,
     #[serde(default)]
     cwe_ids: Vec<serde_json::Value>,
+    // Untyped, so that an unexpected value never makes a whole record unusable.
+    github_reviewed: Option<serde_json::Value>,
+    github_reviewed_at: Option<serde_json::Value>,
 }
 
 /// Accumulates records in a caller-chosen order; the digest covers names and bytes.
@@ -192,6 +226,17 @@ impl OsvSnapshot {
                     .iter()
                     .any(|cwe| cwe.as_str() == Some("CWE-506"))
             });
+        // Only GitHub's own database assigns GHSA- identifiers and says it reviewed them.
+        let reviewed_at = record
+            .database_specific
+            .as_ref()
+            .filter(|specific| {
+                record.id.starts_with("GHSA-")
+                    && specific.github_reviewed == Some(serde_json::Value::Bool(true))
+            })
+            .and_then(|specific| specific.github_reviewed_at.as_ref()?.as_str())
+            .and_then(crate::time::rfc3339_utc_seconds)
+            .and_then(|seconds| i64::try_from(seconds).ok());
         let severity = record
             .database_specific
             .and_then(|specific| specific.severity)
@@ -223,6 +268,7 @@ impl OsvSnapshot {
             }
             self.by_name.entry(package.name).or_default().push(Entry {
                 finding: finding.clone(),
+                reviewed_at,
                 ranges: affected.ranges,
                 versions: affected.versions,
             });
@@ -287,6 +333,61 @@ impl OsvSnapshot {
             }
         }
         check
+    }
+
+    /// For each active advisory that GitHub reviewed and that covers `name@version`, the
+    /// lowest version it lists as fixed and no longer covers. Reports of malware are left
+    /// out: the account that published the malware may still be in the wrong hands. An
+    /// advisory that cannot be evaluated completely is left out too.
+    pub fn reviewed_fixes(&self, name: &str, version: &str) -> Vec<ReviewedFix> {
+        let (Some(entries), Ok(version)) =
+            (self.by_name.get(name), semver::Version::parse(version))
+        else {
+            return Vec::new();
+        };
+        // One advisory can describe a package in several entries, one per release line.
+        let mut advisories = BTreeMap::<&str, Vec<&Entry>>::new();
+        for entry in entries {
+            advisories.entry(&entry.finding.id).or_default().push(entry);
+        }
+        let covers = |entries: &[&Entry], version: &semver::Version| {
+            entries.iter().try_fold(false, |covered, entry| {
+                Some(entry.covers(version)? || covered)
+            })
+        };
+        advisories
+            .into_values()
+            .filter_map(|entries| {
+                let first = entries[0];
+                let reviewed_at = first.reviewed_at?;
+                if first.finding.state != ReportState::Active
+                    || first.finding.classification != ReportClassification::Advisory
+                    || covers(&entries, &version) != Some(true)
+                {
+                    return None;
+                }
+                let mut fixes = entries
+                    .iter()
+                    .flat_map(|entry| &entry.ranges)
+                    .flat_map(|range| &range.events)
+                    .filter_map(|event| {
+                        let fixed = event.get("fixed")?;
+                        Some((semver::Version::parse(fixed).ok()?, fixed))
+                    })
+                    .filter(|(fixed, _)| fixed.cmp_precedence(&version).is_gt())
+                    .collect::<Vec<_>>();
+                fixes.sort();
+                let (_, fixed) = fixes
+                    .into_iter()
+                    .find(|(fixed, _)| covers(&entries, fixed) == Some(false))?;
+                Some(ReviewedFix {
+                    advisory: first.finding.id.clone(),
+                    severity: first.finding.severity.clone(),
+                    version: fixed.clone(),
+                    reviewed_at,
+                })
+            })
+            .collect()
     }
 
     /// The lowest listed fix of `name@version` that no active report in this

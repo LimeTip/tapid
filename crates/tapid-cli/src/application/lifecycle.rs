@@ -64,6 +64,49 @@ pub(crate) struct UpdateRequest<'a> {
     pub(crate) save: Option<SavePolicy>,
 }
 
+impl<'a> UpdateRequest<'a> {
+    /// Saves what the open additions of [`open_additions`] resolve to.
+    pub(crate) fn for_additions(plan: &'a LifecyclePlan, target: &'a Path) -> Self {
+        Self {
+            plan,
+            target,
+            named: true,
+            original_root_digest: None,
+            save: Some(SavePolicy::Caret),
+        }
+    }
+
+    /// Additions share the refresh and save steps, but are not updates to report on.
+    pub(crate) fn is_update(&self) -> bool {
+        self.plan.action == LifecycleAction::Update
+    }
+}
+
+/// The additions that leave their version open, planned against the manifest that
+/// already declares them. None when every addition names a version.
+pub(crate) fn open_additions<'a>(
+    manifest: &PackageManifest,
+    specs: impl IntoIterator<Item = (DependencyKind, &'a str)>,
+) -> Option<LifecyclePlan> {
+    let mutations = specs
+        .into_iter()
+        .filter_map(|(kind, spec)| {
+            let (name, requirement, open) = crate::package_spec::addition(spec);
+            open.then(|| DependencyMutation {
+                name: name.to_owned(),
+                requirement: Some(requirement.into_owned()),
+                kind,
+            })
+        })
+        .collect::<Vec<_>>();
+    (!mutations.is_empty()).then(|| LifecyclePlan {
+        action: LifecycleAction::Add,
+        manifest: manifest.clone(),
+        mutations,
+        diagnostics: Vec::new(),
+    })
+}
+
 pub(crate) fn plan_add(
     manifest: &PackageManifest,
     mutations: &[DependencyMutation],
@@ -604,7 +647,7 @@ fn outdated_entries_with(
         } else {
             ErrorKind::Lockfile
         };
-        OperationalError::from_source(kind, error).context("cannot read lockfile")
+        OperationalError::from_read(kind, error, &lock_path)
     })?;
     let lock = Lockfile::from_json(&bytes).map_err(OperationalError::from)?;
     let locked = lock.packages_typed().map_err(OperationalError::from)?;

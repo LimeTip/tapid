@@ -253,6 +253,12 @@ pub(super) fn resolve_package_graph(
         ))
     });
     seed.extend(copied_records.values().cloned());
+    let target_member = update.and_then(|request| {
+        workspace_member_dirs
+            .iter()
+            .find(|(_, directory)| request.target.parent() == Some(directory.as_path()))
+            .map(|(key, _)| key.as_str())
+    });
     let mut metadata_lookups = 0;
     // Keep metadata shared by root refresh, tagged peers, and saved declarations.
     // Incremental resolution already deduplicates its own retrievals; retaining
@@ -274,7 +280,7 @@ pub(super) fn resolve_package_graph(
     if let Some(prefetcher) = &prefetcher {
         // Roots the lock already satisfies need no document, and a named update
         // fetches the packages it refreshes itself.
-        let named_update = update.is_some_and(|request| request.named);
+        let named_update = update.is_some_and(|request| request.named && request.is_update());
         let needs_metadata = |root: &tapid_resolver::Dependency| {
             !named_update
                 && !root.requirement.is_alias()
@@ -380,6 +386,7 @@ pub(super) fn resolve_package_graph(
     if let Some(request) = update.filter(|request| request.named) {
         update::refresh_selected(
             request,
+            target_member,
             &roots,
             &mut preferred,
             &mut seed,
@@ -406,10 +413,12 @@ pub(super) fn resolve_package_graph(
         }
     }
     resolving.set(true);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut fixes = security_fixes::SecurityFixReview::new(registry_config, now);
     let mut sources = source_review::SourceReview {
         config: registry_config,
         locked: &locked_versions,
-        now: time::OffsetDateTime::now_utc().unix_timestamp(),
+        now,
         signer: source_review::registry_signer(registry_config, &configured_origins),
         answers: BTreeMap::new(),
     };
@@ -457,6 +466,7 @@ pub(super) fn resolve_package_graph(
     };
     let (resolution, (records, candidate_exclusions)) =
         nested_overrides::settle(&nested, |active| {
+            fixes.start_round();
             resolution::resolve_with_preferences(
                 &roots,
                 |parent, dependency| registry_config.registry_for_dependency(parent, dependency),
@@ -477,6 +487,7 @@ pub(super) fn resolve_package_graph(
                     })
                     .collect(),
                 registry_config.organization_exceptions(),
+                |records| fixes.release(records),
                 |resolution, records| sources.review(resolution, records),
                 |fetched| progress(crate::application::install::Progress::Metadata(fetched)),
                 |selected| {
@@ -556,6 +567,7 @@ pub(super) fn resolve_package_graph(
             update::saved_manifest(
                 project,
                 request,
+                target_member,
                 registry_config,
                 &resolution,
                 &mut fetch_records,

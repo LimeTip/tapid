@@ -312,6 +312,7 @@ mod tests {
             &Default::default(),
             seed,
             config.organization_exceptions(),
+            |_| Vec::new(),
             |resolution, records| review.review(resolution, records),
             |_| {},
             |selected| {
@@ -328,7 +329,7 @@ mod tests {
                 .map(|package| format!("{}@{}", package.name, package.version))
                 .collect()
         })
-        .map_err(|error| error.to_string())
+        .map_err(|error| format!("{error}\n{}", error.next_step().unwrap_or_default()))
     }
 
     fn built_in() -> RegistryConfig {

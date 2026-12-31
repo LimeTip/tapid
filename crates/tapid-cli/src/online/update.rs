@@ -3,8 +3,11 @@ use crate::application::lifecycle::UpdateRequest;
 
 /// Release only selected root preferences. Other aliases of the same package
 /// retain their root binding, and transitive version preferences remain intact.
+/// An addition concerns the manifest it edits, the root or `member`; an update
+/// refreshes the package in the whole workspace.
 pub(super) fn refresh_selected(
     request: UpdateRequest<'_>,
+    member: Option<&str>,
     roots: &[Dependency],
     preferred: &mut tapid_resolver::ResolutionPreferences,
     seed: &mut Vec<PackageRecord>,
@@ -14,16 +17,28 @@ pub(super) fn refresh_selected(
         .plan
         .mutations
         .iter()
+        // A peer declaration selects no root, so it must not refresh one of the same name.
+        .filter(|mutation| mutation.kind != tapid_manifest::DependencyKind::PeerDependencies)
         .map(|mutation| dep_parts(&mutation.name).map(|(_, name)| name))
         .collect::<Result<BTreeSet<_>, _>>()?;
     let mut identities = BTreeSet::new();
+    let refreshes = |root: &Dependency| {
+        selected.contains(&root.name) && (request.is_update() || root.scope.as_deref() == member)
+    };
     for root in roots {
-        if selected.contains(&root.name) {
+        if refreshes(root) {
             let actual = root.requirement.package_name(&root.name).clone();
-            preferred
-                .roots
-                .remove(&(root.registry.clone(), root.name.clone(), actual.clone()));
+            // The remembered version still serves the scopes that keep theirs.
+            if !roots
+                .iter()
+                .any(|other| other.name == root.name && !refreshes(other))
+            {
+                preferred
+                    .roots
+                    .remove(&(root.registry.clone(), root.name.clone(), actual.clone()));
+            }
             preferred.refresh_roots.insert((
+                root.scope.clone(),
                 root.registry.clone(),
                 root.name.clone(),
                 actual.clone(),
@@ -53,10 +68,12 @@ pub(super) fn refresh_selected(
 }
 
 /// Compute saved declarations without writing, so installs and previews agree.
-/// Workspace and copied source declarations keep their source semantics.
+/// Workspace and copied source declarations keep their source semantics. `member` is
+/// the lockfile key of the workspace member that the request targets.
 pub(super) fn saved_manifest(
     project: &Path,
     request: UpdateRequest<'_>,
+    member: Option<&str>,
     config: &crate::registry::RegistryConfig,
     resolution: &Resolution,
     mut fetch: impl FnMut(&PackageSource, &PackageName) -> Result<Vec<PackageRecord>, OperationalError>,
@@ -84,9 +101,19 @@ pub(super) fn saved_manifest(
         let (_, local) = dep_parts(&mutation.name)?;
         let actual = requirement.package_name(&local);
         let registry = registry_for_requirement(config, &mutation.name, &requirement)?;
-        let selected = resolution
-            .root_bindings
-            .get(&(registry.clone(), local.clone()))
+        let selected = member
+            .and_then(|member| {
+                resolution.scoped_bindings.get(&(
+                    member.to_owned(),
+                    registry.clone(),
+                    local.clone(),
+                ))
+            })
+            .or_else(|| {
+                resolution
+                    .root_bindings
+                    .get(&(registry.clone(), local.clone()))
+            })
             .filter(|id| &id.name == actual && requirement.matches_locked_version(&id.version));
         let version = if let Some(id) = selected {
             id.version.clone()
@@ -96,12 +123,7 @@ pub(super) fn saved_manifest(
             if !metadata.contains_key(&key) {
                 metadata.insert(key.clone(), fetch(&registry, actual)?);
             }
-            requirement
-                .best_match(
-                    metadata[&key]
-                        .iter()
-                        .map(|record| (&record.version, &record.dist_tags)),
-                )
+            best_usable(&requirement, &metadata[&key])
                 .cloned()
                 .ok_or_else(|| {
                     OperationalError::new(
@@ -124,4 +146,27 @@ pub(super) fn saved_manifest(
             .map_err(|error| OperationalError::from_source(ErrorKind::InvalidRequest, error))?;
     }
     Ok(manifest)
+}
+
+/// The version resolution would select: one that policy holds back is no reason to
+/// require it, nor to prefer a later version that was never the default.
+pub(super) fn best_usable<'a>(
+    requirement: &Requirement,
+    records: &'a [PackageRecord],
+) -> Option<&'a PackageVersion> {
+    let usable = |record: &&PackageRecord| resolution::normalize_record(record).is_ok();
+    let withheld = records
+        .iter()
+        .find(|record| record.dist_tags.contains(tapid_resolver::LATEST_TAG) && !usable(record))
+        .map(|record| &record.version);
+    let best = |before: Option<&PackageVersion>| {
+        requirement.best_match(
+            records
+                .iter()
+                .filter(usable)
+                .filter(|record| before.is_none_or(|before| &record.version < before))
+                .map(|record| (&record.version, &record.dist_tags)),
+        )
+    };
+    best(withheld).or_else(|| best(None))
 }

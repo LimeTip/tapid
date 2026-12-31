@@ -624,6 +624,7 @@ where
         &tapid_resolver::ResolutionPreferences::default(),
         Vec::new(),
         Default::default(),
+        |_| Vec::new(),
         |_, _| Default::default(),
         progress,
         |_| Ok(BTreeSet::new()),
@@ -659,6 +660,7 @@ pub(super) fn resolve_with_preferences<R, F>(
     preferred: &tapid_resolver::ResolutionPreferences,
     seed: Vec<PackageRecord>,
     organization: crate::registry::OrganizationExceptions,
+    mut release_fixes: impl FnMut(&source_review::Records) -> Vec<PackageRecord>,
     mut review: impl FnMut(&Resolution, &source_review::Records) -> source_review::HeldSources,
     mut progress: impl FnMut(usize),
     mut refuse_malware: impl FnMut(
@@ -690,6 +692,22 @@ where
             )
         })
         .collect::<BTreeMap<_, _>>();
+    let pinned_records = std::cell::RefCell::new(pinned_records);
+    let mut release_fixes = |records: &source_review::Records| {
+        let released = release_fixes(records);
+        for record in &released {
+            let key = (
+                record.registry.to_string(),
+                record.name.to_string(),
+                record.version.to_string(),
+            );
+            // Its metadata may arrive again, and then takes the hold from here.
+            if let Some(pinned) = pinned_records.borrow_mut().get_mut(&key) {
+                pinned.release_age_hold = record.release_age_hold;
+            }
+        }
+        released
+    };
     let mut fetch = |registry: &PackageSource, name: &PackageName| {
         fetch(registry, name).map(|packages| {
             packages
@@ -700,7 +718,7 @@ where
                         package.name.to_string(),
                         package.version.to_string(),
                     );
-                    if let Some(pinned) = pinned_records.get(&key) {
+                    if let Some(pinned) = pinned_records.borrow().get(&key) {
                         preserve_pinned_record(package, pinned)
                     } else {
                         package
@@ -724,7 +742,7 @@ where
         RESOLVER_METADATA_BUILD_COUNT.set(RESOLVER_METADATA_BUILD_COUNT.get() + 1);
 
         preferred.withheld_latest = withheld_latest(&records, &normalized);
-        match tapid_resolver::resolve_graph_with_targets(
+        let attempt = tapid_resolver::resolve_graph_with_targets(
             &roots,
             &metadata,
             ResolutionOptions::default(),
@@ -732,7 +750,25 @@ where
                 routing::dependency_target(parent, dependency, &mut registry_for_dependency)
             },
             &preferred,
-        ) {
+        );
+        // A project may ask for exactly the fix that is held back.
+        if matches!(&attempt, Err(error) if !matches!(error, ResolveError::MissingMetadata { .. }))
+        {
+            let released = release_fixes(&records);
+            if !released.is_empty() {
+                insert_records(
+                    &mut records,
+                    &mut normalized,
+                    &mut metadata,
+                    overrides,
+                    &malware,
+                    released,
+                    &mut registry_for_dependency,
+                )?;
+                continue;
+            }
+        }
+        match attempt {
             Ok(resolution) => {
                 let mut optional_frontier = BTreeSet::<(PackageSource, PackageName)>::new();
                 for parent in &resolution.selected {
@@ -779,6 +815,19 @@ where
                         overrides,
                         &malware,
                         wave,
+                        &mut registry_for_dependency,
+                    )?;
+                    continue;
+                }
+                let released = release_fixes(&records);
+                if !released.is_empty() {
+                    insert_records(
+                        &mut records,
+                        &mut normalized,
+                        &mut metadata,
+                        overrides,
+                        &malware,
+                        released,
                         &mut registry_for_dependency,
                     )?;
                     continue;
@@ -862,12 +911,19 @@ where
                 for (registry, name) in packages {
                     let key = (registry.clone(), name.clone());
                     if !fetched.insert(key) {
-                        let error = OperationalError::new(
-                            ErrorKind::Resolution,
-                            format!(
-                                "resolution failed: metadata for {registry}:{name} remains unavailable"
-                            ),
-                        );
+                        // The registry knows the package when versions of it were left out.
+                        let error = if candidate_exclusions(&normalized, Some((&registry, &name)))
+                            .is_empty()
+                        {
+                            OperationalError::from(ResolveError::MissingMetadata {
+                                packages: vec![(registry.clone(), name.clone())],
+                            })
+                        } else {
+                            OperationalError::new(
+                                ErrorKind::Resolution,
+                                format!("no version of {name} can be used"),
+                            )
+                        };
                         return Err(with_exclusions(
                             error,
                             &normalized,
@@ -909,7 +965,7 @@ where
                 let key = (registry.clone(), name.clone());
                 if !fetched.insert(key) {
                     return Err(with_exclusions(
-                        resolution_error(error, &roots, &records).context("resolution failed"),
+                        resolution_error(error, &roots, &records),
                         &normalized,
                         &registry,
                         &name,
@@ -984,9 +1040,7 @@ where
                         )
                     });
                 let Some((registry, name, version)) = candidate else {
-                    return Err(
-                        resolution_error(error, &roots, &records).context("resolution failed")
-                    );
+                    return Err(resolution_error(error, &roots, &records));
                 };
                 if fetched.insert((registry.to_string(), name.to_string())) {
                     if metadata_progress_checkpoint(fetched.len()) {
@@ -1023,8 +1077,7 @@ where
                             .find(|root| root.name.as_str() == peer)
                             .cloned()
                         else {
-                            return Err(resolution_error(error, &roots, &records)
-                                .context("resolution failed"));
+                            return Err(resolution_error(error, &roots, &records));
                         };
                         let actual = root.requirement.package_name(&root.name).clone();
                         let provider_version = provider.as_deref().map(|id| id.version.clone());
@@ -1039,14 +1092,22 @@ where
                             .roots
                             .remove(&(root.registry.clone(), root.name.clone(), actual.clone()))
                             .is_some();
-                        let refreshed = preferred.refresh_roots.insert((
-                            root.registry.clone(),
-                            root.name.clone(),
-                            actual.clone(),
-                        ));
+                        // Every scope that declares the provider has to move with it.
+                        let mut refreshed = false;
+                        for same in roots.iter().filter(|other| {
+                            other.registry == root.registry
+                                && other.name == root.name
+                                && other.requirement.package_name(&other.name) == &actual
+                        }) {
+                            refreshed |= preferred.refresh_roots.insert((
+                                same.scope.clone(),
+                                root.registry.clone(),
+                                root.name.clone(),
+                                actual.clone(),
+                            ));
+                        }
                         if !(released_root || released_version && refreshed) {
-                            return Err(resolution_error(error, &roots, &records)
-                                .context("resolution failed"));
+                            return Err(resolution_error(error, &roots, &records));
                         }
                         // Keep the provider's declared range and intersect the new peer
                         // constraint. Releasing a preference never overrides a manifest pin.
@@ -1064,7 +1125,7 @@ where
                 }
             }
             Err(error) => {
-                return Err(resolution_error(error, &roots, &records).context("resolution failed"));
+                return Err(resolution_error(error, &roots, &records));
             }
         }
     }
@@ -1256,9 +1317,9 @@ pub(crate) fn manifest_roots(manifest: &PackageManifest) -> Result<Vec<Dependenc
                 continue;
             }
             let (registry, package) = dep_parts(name)?;
-            let requirement = range.parse::<Requirement>().map_err(|error| {
-                format!("invalid {kind} dependency '{name}' range '{range}': {error}")
-            })?;
+            let requirement = range
+                .parse::<Requirement>()
+                .map_err(|error| format!("'{name}' in {kind}: {error}"))?;
             if registry.as_str() == JSR && requirement.is_alias() {
                 return Err(format!(
                     "npm alias '{name}@{range}' cannot use a JSR dependency name"

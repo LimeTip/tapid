@@ -647,7 +647,7 @@ test("PowerShell installer stops a rejected native policy before replacing desti
   try {
     const source = await readFile(join(root, "scripts/install.ps1"), "utf8");
     const start = source.indexOf("    if (-not $legacyRelease) {");
-    const end = source.indexOf("    try {\n        Configure-UserPath", start);
+    const end = source.indexOf("    Update-Path\n", start);
     ok(start >= 0 && end > start);
     const block = source.slice(start, end);
     await writeFile(join(directory, "reject.ps1"), "exit 17\n");
@@ -1429,13 +1429,12 @@ $output = & (Join-Path $PSScriptRoot 'install.ps1') -SourceRef fixture -InstallD
 if ($env:Path -cne $before) { throw 'process PATH changed without consent' }
 if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $userBefore) { throw 'user PATH changed without consent' }
 if (-not (Test-Path (Join-Path $install 'tapid.exe'))) { throw 'binary missing' }
-$guidance = @($output | Where-Object { $_ -like '$env:Path =*' })
+$guidance = @($output | Where-Object { $_ -like '  $env:Path =*' })
 if ($guidance.Count -ne 1) { throw 'literal activation command missing' }
 Invoke-Expression $guidance[0]
 if ($env:Path.Split(';')[0] -cne $install) { throw 'activation did not preserve literal directory' }
-$activated = $env:Path
-Invoke-Expression $guidance[0]
-if ($env:Path -cne $activated) { throw 'repeated activation duplicated the directory' }
+$output = & (Join-Path $PSScriptRoot 'install.ps1') -SourceRef fixture -InstallDir $install
+if (@($output | Where-Object { $_ -like '*$env:Path =*' }).Count -ne 0) { throw 'active directory still printed an activation command' }
 foreach ($invalid in @($install + ';bad', $install + [char]10 + 'bad', $install + '%PATH%')) {
     $calls = $global:BuildCalls
     $refused = $false
@@ -1504,10 +1503,10 @@ foreach ($case in $cases) {
     & (Join-Path $PSScriptRoot 'install.ps1') -SourceRef fixture -InstallDir $install -ConfigurePath | Out-Null
     if ($global:FixturePath.Value -cne $case.After) { throw 'pending before snapshot not recovered' }
     $expected = Read-UserPath
-    $global:FixturePath.Value += ';user-edit'
+    $global:FixturePath.Value += ';' + $global:FixtureDirectory
     $refused = $false
     try { & (Join-Path $PSScriptRoot 'uninstall.ps1') -InstallDir $install | Out-Null } catch { $refused = $true }
-    if (-not $refused -or -not (Test-Path $receipt) -or -not (Test-Path (Join-Path $install 'tapid.exe'))) { throw 'edited PATH was not preserved with retry state' }
+    if (-not $refused -or -not (Test-Path $receipt) -or -not (Test-Path (Join-Path $install 'tapid.exe'))) { throw 'ambiguous PATH was not preserved with retry state' }
     $global:FixturePath = $expected
     $manifestPath = Join-Path $receipt 'manifest'
     $manifest = [IO.File]::ReadAllText($manifestPath)
@@ -1544,6 +1543,60 @@ Write-Output 'Token preservation verified'
   } finally { await f.cleanup(); }
 });
 
+test("default PowerShell install updates PATH, tolerates later edits, and stays optional", async (context) => {
+  try { await run("pwsh", ["-NoProfile", "-Command", "$null"]); }
+  catch { context.skip("PowerShell is unavailable"); return; }
+  const f = await fixture();
+  try {
+    const stub = (source: string) => source.replaceAll("function Read-UserPath", "function Read-NativeUserPath").replaceAll("function Write-UserPath", "function Write-NativeUserPath")
+      .replaceAll("function Send-EnvironmentChange", "function Send-NativeEnvironmentChange")
+      .replaceAll("Configure-UserPath $InstallDir", "Configure-UserPath 'C:\\Tapid'").replaceAll("Read-PathReceipt $receipt $InstallDir", "Read-PathReceipt $receipt 'C:\\Tapid'")
+      .replaceAll("(Join-Path $HOME '.local\\bin')", "$global:FixtureDefault").replaceAll('(Join-Path $HOME ".local\\bin")', "$global:FixtureDefault");
+    await writeFile(join(f.directory, "install.ps1"), stub(await readFile(join(f.directory, "bootstrap-assets/install.ps1"), "utf8")));
+    await writeFile(join(f.directory, "uninstall.ps1"), stub(await readFile(join(root, "scripts/uninstall.ps1"), "utf8")));
+    await writeFile(join(f.directory, "test.ps1"), `$ErrorActionPreference = 'Stop'
+function Read-UserPath { return $global:FixturePath.PSObject.Copy() }
+function Write-UserPath($Snapshot) { if ($global:FixtureDenyWrite) { throw 'denied' }; $global:FixturePath = $Snapshot.PSObject.Copy() }
+function Send-EnvironmentChange { $global:FixtureNotices++ }
+${powerShellSourceStubs}
+$global:FixtureDefault = Join-Path $PSScriptRoot 'default'
+$global:FixturePath = [pscustomobject]@{ Present = $true; Value = 'C:\\one;;%TWO%'; Kind = 'ExpandString' }
+$processPath = $env:Path
+$install = { param([string[]]$Switches) $options = @{ SourceRef = 'fixture' }; foreach ($name in $Switches) { $options[$name] = $true }; & (Join-Path $PSScriptRoot 'install.ps1') @options 3>&1 | Out-String }
+
+$output = & $install 'NoModifyPath'
+if ($global:FixturePath.Value -cne 'C:\\one;;%TWO%' -or $env:Path -cne $processPath -or $output -notlike '*PATH was not changed*') { throw "opt-out changed PATH: $output" }
+
+$global:FixtureDenyWrite = $true
+$output = & $install
+if (-not (Test-Path (Join-Path $global:FixtureDefault 'tapid.exe')) -or $output -notlike '*could not be updated*' -or $output -notlike '*Edit environment variables*' -or $env:Path -cne $processPath) { throw "refused update was not explained: $output" }
+$refused = $false
+try { & $install 'ConfigurePath' | Out-Null } catch { $refused = $true }
+if (-not $refused) { throw 'explicit request hid a failure' }
+$global:FixtureDenyWrite = $false
+
+$output = & $install
+if ($global:FixturePath.Value -cne 'C:\\one;;%TWO%;C:\\Tapid' -or $global:FixtureNotices -ne 1) { throw "default install did not update PATH once: $($global:FixturePath.Value)" }
+if ($env:Path.Split(';')[0] -cne $global:FixtureDefault) { throw 'this session cannot find tapid' }
+if ($output -notlike '*New terminals will find tapid*' -or $output -notlike '*Run tapid --version*' -or $output -like '*$env:Path =*') { throw "unclear result: $output" }
+
+$global:FixturePath.Value = 'C:\\before;' + $global:FixturePath.Value + ';C:\\after;'
+$output = & $install
+if ($output -notlike '*New terminals will find tapid*' -or $global:FixtureNotices -ne 1) { throw "an unrelated PATH edit broke a repeated install: $output" }
+& (Join-Path $PSScriptRoot 'uninstall.ps1') | Out-Null
+if ($global:FixturePath.Value -cne 'C:\\before;C:\\one;;%TWO%;C:\\after;' -or $global:FixturePath.Kind -cne 'ExpandString') { throw "uninstall lost an unrelated edit: $($global:FixturePath.Value)" }
+
+& $install | Out-Null
+$global:FixturePath.Value = 'C:\\one'
+& (Join-Path $PSScriptRoot 'uninstall.ps1') | Out-Null
+if ($global:FixturePath.Value -cne 'C:\\one' -or (Test-Path (Join-Path $global:FixtureDefault 'tapid.exe'))) { throw 'uninstall failed after the entry was already removed' }
+Write-Output 'Default PATH update verified'
+`);
+    const result = await run("pwsh", ["-NoProfile", "-File", join(f.directory, "test.ps1")]);
+    match(result.stdout, /Default PATH update verified/);
+  } finally { await f.cleanup(); }
+});
+
 test("native Windows PATH persistence resolves a fresh-session executable and restores registry kind", { skip: platform !== "win32" }, async () => {
   const f = await fixture();
   try {
@@ -1569,6 +1622,7 @@ try {
     & (Join-Path $PSScriptRoot 'bootstrap-assets/install.ps1') -SourceRef fixture -InstallDir $install -ConfigurePath | Out-Null
     $persisted = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
     if ($persisted -cne "$before;$install" -or $key.GetValueKind('Path') -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw 'registry persistence changed raw tokens or kind' }
+    if (@($key.GetValueNames() | Where-Object { $_ -like 'tapid-installer-*' }).Count -ne 0) { throw 'environment notification left a variable behind' }
     # Construct a fresh session solely from persisted values, never add the fixture directory separately.
     $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $env:Path = [Environment]::ExpandEnvironmentVariables("$machine;$persisted")
@@ -1577,8 +1631,9 @@ try {
     if ($LASTEXITCODE -ne 0 -or $resolved -cne (Join-Path $install 'tapid.exe')) { throw "wrong fresh-session executable: $resolved" }
     $version = & $pwsh -NoProfile -Command '& tapid --version'
     if ($LASTEXITCODE -ne 0 -or $version -cne $env:TAPID_FIXTURE_VERSION) { throw 'fixture executable did not run by name' }
+    $key.SetValue('Path', "$persisted;C:\\later", [Microsoft.Win32.RegistryValueKind]::ExpandString)
     & $env:TAPID_FIXTURE_UNINSTALLER -InstallDir $install | Out-Null
-    if ($key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -cne $before -or $key.GetValueKind('Path') -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw 'cleanup failed to preserve raw registry value and kind' }
+    if ($key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -cne "$before;C:\\later" -or $key.GetValueKind('Path') -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw 'cleanup failed to preserve raw registry value and kind' }
     Write-Output 'Native Windows fresh-session resolution verified'
 } finally {
     $env:Path = $processPath

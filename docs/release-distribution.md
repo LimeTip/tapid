@@ -56,8 +56,11 @@ used as ownership evidence. Other target-set changes remain refused.
 Unreceipted two-profile blocks are also refused. Legacy cleanup searches bounded
 default locations with exact payload checks.
 
-Windows changes the user PATH only through `-ConfigurePath`, with direct literal
-PowerShell activation guidance and no implicit process activation. Comparison
+A default Windows install updates the user PATH and the current session, and
+tells running programs that the environment changed. `-NoModifyPath` turns this
+off, and a failed update does not fail the installation. A custom directory
+requires `-ConfigurePath`, which reports a failure as an error and does not
+activate the current session. Comparison
 keys normalize case, slash direction and trailing separators for fully qualified
 paths; stored tokens, empty segments, ordering and registry String/ExpandString
 kinds remain intact. Environment-variable tokens are compared only after a
@@ -71,8 +74,9 @@ present, kind, inserted, state. It is staged before the registry write; pending
 before/after snapshots reconcile on retry and completion follows read-back.
 Readers reject unknown fields, unsupported versions, inconsistent snapshots,
 reparse points and foreign ownership. Uninstall restores an exact unchanged
-owned snapshot and preserves pre-existing equivalents. Conflicting edits retain
-the receipt and return an error; remove the conflict before retrying. Missing
+owned snapshot and preserves pre-existing equivalents. After other edits it
+removes only the single recorded entry; several matching entries retain the
+receipt and return an error, so remove the duplicates before retrying. Missing
 executables do not skip cleanup. Receipt parsers are deliberately repeated in
 the standalone scripts so generated installers need no sibling files.
 
@@ -290,7 +294,7 @@ From 0.0.17 the `aarch64-apple-darwin` archive is cross-compiled on a Linux runn
 
 No required job can execute this binary. Instead `tools/release/macho_check.ts` runs in the build job and again in draft verification, and fails the release unless the executable is arm64, carries an ad-hoc signature (Apple Silicon refuses unsigned binaries), requires macOS 11.0 or older, links only `libSystem`, `libiconv`, `libcharset` and `libsandbox`, and imports exactly the expected `sandbox_*` functions. The Mac install-and-execute job in draft verification and the macOS leg of the public smoke run are not required for these releases, which is how a missing Mac runner stops blocking them.
 
-What this does not establish: the binary was not run on Apple Silicon before release, so launch behavior, `tapid upgrade` and the Seatbelt sandbox on macOS are not verified by these workflows. The `ci-macos.yml` lanes test the same source on a Mac when a runner exists, but they test a natively built binary, not this archive. Release notes say the archive was cross-built and not run. After a release, start `.github/workflows/release-macos-advisory.yml` with the tag. On a hosted Apple Silicon runner it downloads the published archive, checks its checksum, code signature, `--version`, `--help` and the signed release record. It is manual, has no secrets and gates nothing; a queue or failure there means the archive needs attention, not that the release is invalid. Apple Silicon can still be omitted with `omit_apple_silicon`, and an omitted archive is left out of every list as described above.
+What this does not establish: the binary was not run on Apple Silicon before release, so launch behavior, `tapid upgrade` and the Seatbelt sandbox on macOS are not verified by these workflows. The `ci-macos.yml` lanes test the same source on a Mac when a runner exists, but they test a natively built binary, not this archive. Release notes say the archive was cross-built and not run. After a successful release run, `.github/workflows/release-macos-advisory.yml` starts by itself. On a hosted Apple Silicon runner it checks the published archive's checksum, code signature, `--version`, `--help` and signed release record, installs with the documented command, confirms that the installed file is the published binary, and runs the quickstart and the root-script sandbox contract. When the previous release also has an Apple Silicon archive, it upgrades from that release. GitHub cancels a job that gets no macOS runner, so the workflow tries again every six hours until a run on main has passed, for at most seven days after publication. Start it by hand with a tag to test an older release; that run does not test the upgrade and does not stop the retries. It has no secrets and gates nothing: a failed check means the archive needs attention, not that the release is invalid. Apple Silicon can still be omitted with `omit_apple_silicon`, and an omitted archive is left out of every list as described above.
 
 ### Homebrew source formula
 
@@ -436,7 +440,7 @@ The historical v0.0.10 contract requires that rejection on Linux as well. The hi
 without claiming containment. These expected contracts are not public execution
 evidence.
 
-Pull-request CI also runs `PR published-binary regression` on Linux, macOS and
+Pull-request CI also runs `PR published-binary regression` on Linux and
 Windows. This unprivileged test checks out the exact PR head, downloads the
 installer from the pinned v0.0.10 source commit, and installs that immutable
 published version with the installer's existing checksum and archive checks.
@@ -734,7 +738,7 @@ pwsh -NoProfile -NonInteractive -File 'C:\Reviewed installers\detect-version.ps1
 
 | Operation | Scope, effects, and result |
 | --- | --- |
-| Install selected version | Executing user's context. Explicit absolute destination avoids reliance on PATH discovery. On Unix, the default destination is added to PATH in startup files unless `--no-modify-path` is given; a custom destination requires `--configure-path`. Windows requires `-ConfigurePath` for any destination. When PATH is left unchanged, installers print activation guidance. Windows can report persistence failure after installing bytes. No input prompt or dedicated silent switch. |
+| Install selected version | Executing user's context. Explicit absolute destination avoids reliance on PATH discovery. On Unix, the default destination is added to PATH in startup files unless `--no-modify-path` is given; a custom destination requires `--configure-path`. Windows adds the default destination to the user PATH and the current session unless `-NoModifyPath` is given; a custom destination requires `-ConfigurePath`. When PATH is left unchanged, installers print activation guidance. Windows can report persistence failure after installing bytes. No input prompt or dedicated silent switch. |
 | Repeat install | Selected-version fixtures preserve managed executable and marker bytes. Native policy rejects changed bytes at the same version. This is not a universal package-manager idempotency guarantee. |
 | Upgrade / inspect | Invoke the installed executable by absolute path. Application success/failure is 0/1; argument parsing errors use the CLI parser's separate nonzero behavior. Dry-run does not replace the executable or persist recovery state. An unchanged verified upgrade reports already current. |
 | Uninstall | Existing [shell](../scripts/uninstall.sh) and [PowerShell](../scripts/uninstall.ps1) scripts require an owned marker for an installed binary. On Unix, a valid PATH receipt also permits cleanup after interrupted activation when both binary and marker are absent. Successful removal deletes the executable and marker, preserving durable release state and project files. Unix profile cleanup runs before binary removal; unsafe profile state preserves the installation and receipt; restore the exact receipted profile snapshot and retry cleanup. Conflicting edits retain the receipt and fail closed. After successful cleanup, another uninstall rejects the missing marker. Uninstall is not transactional. |

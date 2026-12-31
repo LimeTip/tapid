@@ -30,6 +30,10 @@ pub(crate) fn report_failure(failure: &crate::application::outcome::OperationFai
     use crate::application::outcome::{ChangeState, RetryAdvice};
     report_warnings(&failure.outcome.warnings);
     eprintln!("error: {failure}");
+    // Never suggest repeating a committed operation or bypassing recovery.
+    if failure.retry == RetryAdvice::AfterCorrection {
+        report_next_step(&failure.error, &failure.outcome.project_dir);
+    }
     eprintln!("diagnostic: {}", failure.error.kind.code());
     match failure.outcome.state {
         ChangeState::Committed => {
@@ -57,6 +61,41 @@ pub(crate) fn report_failure(failure: &crate::application::outcome::OperationFai
         eprintln!("retry after the competing operation finishes");
     }
 }
+
+/// Follows an error with what the person can do about it, when that is known.
+pub(crate) fn report_next_step(
+    error: &crate::application::outcome::OperationalError,
+    project: &std::path::Path,
+) {
+    use crate::application::outcome::ErrorKind;
+    let step = match error.kind {
+        _ if error.next_step().is_some() => error.next_step().unwrap_or_default(),
+        ErrorKind::Manifest | ErrorKind::Project if !project.join("package.json").exists() => {
+            NO_MANIFEST_NEXT_STEP
+        }
+        ErrorKind::LockfileMissing => "Run 'tapid install' online to create tapid.lock.",
+        ErrorKind::LockManifestMismatch => {
+            "Run 'tapid install' online to update tapid.lock for the current manifest."
+        }
+        ErrorKind::StoreUnavailable => {
+            "Run 'tapid install --frozen' online with the same store directory to fetch missing locked packages."
+        }
+        ErrorKind::RegistryCredentialMissing => {
+            "Check the credentials configured for this package's registry."
+        }
+        ErrorKind::RegistryTransport => {
+            "Check the registry address and network connection before retrying."
+        }
+        ErrorKind::Integrity => {
+            "Check the package source and registry integrity metadata before retrying."
+        }
+        _ => return,
+    };
+    eprintln!("next: {step}");
+}
+
+const NO_MANIFEST_NEXT_STEP: &str =
+    "Run 'tapid init' to create one, or pass the project's folder with --project-dir.";
 
 pub(crate) fn report_progress(event: crate::application::install::Progress, json: bool) {
     if json {

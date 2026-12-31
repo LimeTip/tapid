@@ -99,7 +99,11 @@ impl Workspace {
             message,
         };
         let root_metadata = fs::symlink_metadata(&root_manifest_path).map_err(|error| {
-            root_read_error(format!("cannot inspect workspace root manifest: {error}"))
+            root_read_error(if error.kind() == std::io::ErrorKind::NotFound {
+                format!("there is no package.json in {}", project_dir.display())
+            } else {
+                format!("cannot inspect workspace root manifest: {error}")
+            })
         })?;
         if !root_metadata.file_type().is_file() {
             return Err(root_read_error(

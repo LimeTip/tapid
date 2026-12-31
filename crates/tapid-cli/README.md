@@ -291,10 +291,20 @@ unsigned OSV data says a held-back version fixes an advisory in the version you 
 exact name and locked version of those packages to api.osv.dev. If a registry has times but they cannot be fetched
 (the package's full document exceeds the 96 MiB response bound), new versions are held back
 under `enforce` and named in the output, and an exception allows one. Versions already in `tapid.lock`, offline and frozen
-replay never change. A new version that fixes an advisory skips the cooldown only when
-`tapid install` is given the security provider inputs of `tapid audit`
+replay never change.
+
+A security fix does not wait when an advisory reviewed by GitHub rates the problem high or
+critical, covers the older version you would get instead, and names this exact version as
+the lowest fix. The review must be newer than the version, and every other rule still
+applies. Tapid sends the name and both versions of public npm packages with a version inside
+the cooldown to `api.osv.dev`. If it gives no answer, the fix waits and the install says so. Set
+`security-fixes = "wait"` to ask nothing and let fixes wait too. See
+[ADR 0024](../../docs/adr/0024-security-fixes-skip-the-cooldown.md). A signed security
+provider, given to `tapid install` with the inputs of `tapid audit`
 (`--provider-config`, `--inventory-consent`, `--provider-trust`, `--replay-state`,
-`--credential-mode`) and the version is the lowest fix; otherwise it waits. `tapid install` accepts `--release-age`,
+`--credential-mode`), can also name the lowest fix, at any severity.
+
+`tapid install` accepts `--release-age`,
 `--min-release-age` and `--release-age-bypass NAME@VERSION=REASON`. Without a
 terminal, or when `CI` is set, these flags may only tighten the committed policy;
 weakening needs a reviewed change to `tapid.toml`. `add`, `update` and `remove` take no
@@ -443,11 +453,11 @@ Lifecycle edits validate the manifest they were planned against after acquiring 
 
 Install reads lifecycle policy and classifies the current lockfile after acquiring the project lock and completing recovery. If recovery restores a different lock format, replay and CI restrictions apply to that recovered lock.
 
-`install`, `ci`, `add`, `remove`, `update`, `prune`, and `outdated` use typed application results. Failures retain an error category and print a `diagnostic:` code on stderr, such as `LOCKFILE_MISSING`, `LOCK_MANIFEST_MISMATCH`, `REGISTRY_AUTH_MISSING`, `RESOLUTION_FAILED`, or `INTEGRITY_MISMATCH`. Operational failures still exit with code `1`.
+`install`, `ci`, `add`, `remove`, `update`, `prune`, and `outdated` use typed application results. Failures print an `error:` line on stderr, a `next:` line when a next step is known, and a `diagnostic:` code, such as `LOCKFILE_MISSING`, `LOCK_MANIFEST_MISMATCH`, `REGISTRY_AUTH_MISSING`, `RESOLUTION_FAILED`, or `INTEGRITY_MISMATCH`. Operational failures still exit with code `1`.
 
 Results carry the effective project directory, affected project outputs, policy and recovery warnings, and retry advice. Dependency mutations distinguish unchanged state, successful rollback, committed changes, committed changes with cleanup pending, and recovery required. Output paths describe `package.json`, `tapid.lock`, and `node_modules`; shared-store effects are covered by the transaction state. A rollback clears those paths. Failed recovery retains the paths that need inspection. An `outdated` result is unchanged unless a pending transaction requires recovery. In that case it reports `recovery_required` and the paths to inspect without attempting recovery.
 
-Human `install` output reports resolving, verification, store replay, and linking progress on terminal stderr, at most once per second within a phase plus phase transitions and completion. Redirected stderr and `--json` suppress progress. Successful installs report elapsed time, changed project paths, and added, changed, reused, and removed registry lock selections when a valid comparison is available. Counts compare exact lock records, including version and peer/platform context. A version replacement counts as an addition and removal; reused selections do not imply cache hits or skipped filesystem work. Missing prior locks count as empty. Invalid native locks fail installation. Imported locks omit the comparison because their records are not directly comparable to verified-tree lock records. Failures identify the operation phase, retain the diagnostic and safe error context, describe unchanged or rolled-back project files, and give known next steps without suggesting a repeat after commit.
+Human `install` output reports resolving, verification, store replay, and linking progress on terminal stderr, at most once per second within a phase plus phase transitions and completion. Redirected stderr and `--json` suppress progress. Successful installs report elapsed time, changed project paths, and added, changed, reused, and removed registry lock selections when a valid comparison is available. Counts compare exact lock records, including version and peer/platform context. A version replacement counts as an addition and removal; reused selections do not imply cache hits or skipped filesystem work. Missing prior locks count as empty. Invalid native locks fail installation. Imported locks omit the comparison because their records are not directly comparable to verified-tree lock records. Failures start with an `error:` line, retain the diagnostic code, and describe unchanged or rolled-back project files.
 
 A nonzero exit after commit does not mean the dependency change failed. Tapid reports that the change committed and warns against repeating the operation. Cleanup failures preserve the durable commit decision. If rollback cannot finish, Tapid reports recovery required and retains its journal for the next recovery attempt. Contention errors advise waiting for the competing operation. Diagnostic messages are limited to 4 KiB each, and HTTP URL user information, query values, and fragments are redacted. Use global `--json` for versioned machine results from these commands. Use `outdated --json --json-limit 0` to include every direct dependency. See the [JSON protocol](../../docs/json-results.md) for fields, truncation markers, lossless recovery paths, partial results, parsing errors, and command coverage.
 
@@ -643,7 +653,7 @@ Windows contained runs with network access disabled require one administrator se
 
 | Check | What is reported | What is sent |
 | --- | --- | --- |
-| Release age | Versions published less than 24 hours ago, as blocked | Package names, to `registry.npmjs.org` |
+| Release age | Versions published less than 24 hours ago, as blocked, except [security fixes](#release-age-cooldown) | Package names, to `registry.npmjs.org`; for packages with such a version, names and versions to `api.osv.dev` |
 | Lost provenance | Versions from the last 30 days without the provenance earlier versions had, as blocked | The same request |
 | Known vulnerabilities | Active advisories and malware reports from [OSV](https://osv.dev), listed separately because `tapid install` does not block on them | Package names and versions, to `api.osv.dev` |
 

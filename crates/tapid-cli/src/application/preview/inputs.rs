@@ -187,7 +187,7 @@ impl Inputs {
         members.sort_by_key(|v| v["path"].as_str().unwrap_or_default().to_owned());
         let (mode_name, update) = match mode {
             InstallMode::Online => ("online", Value::Null),
-            InstallMode::Refresh => ("refresh", Value::Null),
+            InstallMode::Update(r) if !r.is_update() => ("online", Value::Null),
             InstallMode::Offline => ("offline", Value::Null),
             InstallMode::Frozen => ("frozen", Value::Null),
             InstallMode::Ci => ("ci", Value::Null),

@@ -5,7 +5,7 @@ import {
   strictEqual as assertEquals,
   throws as assertThrows,
 } from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -864,12 +864,107 @@ test("cross-build tooling is pinned by hash and the workflows inspect the archiv
   assert(smoke.includes(`cross_built_since=${CROSS_BUILT_SINCE}`));
 });
 
-test("the advisory Apple Silicon run is manual and cannot gate or publish anything", async () => {
+test("the advisory Apple Silicon run follows a release and cannot gate or publish anything", async () => {
   const advisory = await text(".github/workflows/release-macos-advisory.yml");
   const triggers = advisory.slice(advisory.indexOf("\non:"), advisory.indexOf("\npermissions:"));
   assert(triggers.includes("workflow_dispatch:"));
-  for (const trigger of ["release:", "schedule:", "workflow_call:", "workflow_run:", "pull_request", "push:"]) assert(!triggers.includes(trigger), trigger);
-  assert(advisory.includes("permissions:\n  contents: read"));
+  assert(triggers.includes("workflow_run:\n    workflows: [Release Tapid]\n    types: [completed]\n    branches: [main]"));
+  assert(triggers.includes("schedule:"));
+  // It must never run inside a release or on contributed code.
+  for (const trigger of ["release:", "workflow_call:", "pull_request", "push:"]) assert(!triggers.includes(trigger), trigger);
+  assert((await text(".github/workflows/crates-publication.yml")).includes("\nname: Release Tapid\n"));
+  assert(advisory.includes("permissions:\n  actions: read\n  contents: read"));
+  assert(!advisory.includes(": write"));
   assert(!advisory.includes("secrets."));
   for (const workflow of ["release-publication", "release-draft-verify", "crates-publication"]) assert(!(await text(`.github/workflows/${workflow}.yml`)).includes("release-macos-advisory"));
+});
+
+test("the advisory Apple Silicon run retries until a trusted run passed", async () => {
+  const advisory = await text(".github/workflows/release-macos-advisory.yml");
+  const body = advisory.slice(advisory.indexOf("        run: |\n") + 15, advisory.indexOf("\n  execute:"));
+  const script = body.split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  const directory = await mkdtemp(join(tmpdir(), "tapid-advisory-"));
+  const release = (tag: string, daysOld: number, mac = true) => ({
+    tag_name: tag, draft: false, prerelease: false,
+    published_at: new Date(Date.now() - daysOld * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z"),
+    assets: mac ? [{ name: `tapid-${tag.slice(1)}-aarch64-apple-darwin.tar.gz` }] : [],
+  });
+  const artifact = (branch: string, repository: number) => ({ workflow_run: { head_branch: branch, head_repository_id: repository } });
+  /** Run the real selector against fixed GitHub responses. */
+  const select = async (releases: ReturnType<typeof release>[], artifacts: unknown[], requested = "") => {
+    await writeFile(join(directory, "releases.json"), JSON.stringify(releases));
+    await writeFile(join(directory, "artifacts.json"), JSON.stringify({ artifacts }));
+    await writeFile(join(directory, "gh"), `#!/usr/bin/env bash
+set -euo pipefail
+cd "$FAKE"
+case "$2" in
+  */releases/latest) jq -r '.[0].tag_name' releases.json ;;
+  */releases/tags/*) jq --arg tag "\${2##*/}" '.[] | select(.tag_name == $tag)' releases.json ;;
+  */releases\?*) cat releases.json ;;
+  */actions/artifacts\?*) cat artifacts.json ;;
+  */commits/*) printf '%040d\\n' 1 ;;
+  *) echo "unexpected request $2" >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+    const output = join(directory, "output");
+    await writeFile(output, "");
+    const result = spawnSync("bash", ["-c", script], {
+      encoding: "utf8",
+      env: { PATH: `${directory}:${process.env.PATH}`, FAKE: directory, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(directory, "summary"), REQUESTED_TAG: requested, REPOSITORY_ID: "7" },
+    });
+    assertEquals(result.status, 0, result.stderr);
+    return Object.fromEntries((await readFile(output, "utf8")).trim().split("\n").map((line) => line.split("=")));
+  };
+  try {
+    const releases = [release("v0.0.10", 1), release("v0.0.9", 9), release("v0.0.8", 20, false)];
+    const fresh = await select(releases, []);
+    deepEqual([fresh.pending, fresh.tag, fresh.previous_tag], ["true", "v0.0.10", "v0.0.9"]);
+    assertEquals((await select(releases, [artifact("main", 7)])).pending, "false");
+    // A pull request branch or a fork can upload the same artifact name; neither is proof.
+    assertEquals((await select(releases, [artifact("topic", 7), artifact("main", 8)])).pending, "true");
+    assertEquals((await select([release("v0.0.10", 8)], [])).pending, "false");
+    assertEquals((await select([release("v0.0.10", 1, false)], [])).pending, "false");
+    // By hand: old and already tested releases run again; a previous release without a Mac archive is not a baseline.
+    const manual = await select(releases, [artifact("main", 7)], "v0.0.9");
+    deepEqual([manual.pending, manual.tag, manual.previous_tag], ["true", "v0.0.9", ""]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+  assert(advisory.includes("if: ${{ needs.select.outputs.pending == 'true' }}"));
+  assert(advisory.includes("name: apple-silicon-install-${{ needs.select.outputs.tag }}"));
+  assert(advisory.includes('bash -s -- --version "$PREVIOUS_TAG"'));
+  // The pass marker is the last step, so a failed check can never record success.
+  assert(advisory.lastIndexOf("- name:") === advisory.indexOf("- name: Record that this release passed"));
+});
+
+test("the advisory Apple Silicon run tells a newer release from a wrong binary", async () => {
+  const advisory = await text(".github/workflows/release-macos-advisory.yml");
+  const start = advisory.indexOf("<<'SCRIPT'\n") + "<<'SCRIPT'\n".length;
+  const script = advisory.slice(start, advisory.indexOf("\n          SCRIPT\n", start)).split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  const directory = await mkdtemp(join(tmpdir(), "tapid-advisory-"));
+  /** Run the real comparison with a fixed latest release. */
+  const compare = async (binary: string, latest: string, byHand = false) => {
+    const environment = join(directory, "environment");
+    await writeFile(environment, "");
+    await writeFile(join(directory, "binary"), binary);
+    await writeFile(join(directory, "gh"), `#!/bin/sh\necho ${latest}\n`, { mode: 0o755 });
+    const result = spawnSync("bash", ["-c", script, "compare", join(directory, "binary")], {
+      encoding: "utf8",
+      env: { PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory, GITHUB_ENV: environment, GITHUB_STEP_SUMMARY: join(directory, "summary"), RELEASE_TAG: "v0.0.9", SELECTED_BY_HAND: String(byHand) },
+    });
+    return [result.status, await readFile(environment, "utf8")];
+  };
+  try {
+    await mkdir(join(directory, "archive"));
+    await writeFile(join(directory, "archive", "tapid"), "selected");
+    deepEqual(await compare("selected", "v0.0.10"), [0, ""]);
+    deepEqual(await compare("other", "v0.0.9"), [1, ""]);
+    deepEqual(await compare("other", "v0.0.10"), [0, "SUPERSEDED=true\n"]);
+    deepEqual(await compare("other", "v0.0.10", true), [1, ""]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+  // Everything after a superseded comparison is skipped, the pass marker above all.
+  const later = advisory.slice(advisory.indexOf("- name: Run the published quickstart")).split("- name: ").slice(1);
+  for (const step of later) assert(step.includes("env.SUPERSEDED != 'true'"), step);
 });

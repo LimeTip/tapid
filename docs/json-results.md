@@ -125,7 +125,7 @@ Reason codes: `PLATFORM_UNSUPPORTED`, `ASSURANCE_LEVEL_UNSUPPORTED`, `LANDLOCK_U
 | `lockfiles[].packages` | Number of distinct name and version pairs in a checked lockfile, excluding the project and its workspace members. A linked local folder outside the workspace patterns counts |
 | `lockfiles[].blocked` | Blocked packages in a checked lockfile, each with `package`, `version` (null when npm recorded none), and `reasons`: `INSTALL_SCRIPT`, and with `--online` also `POLICY_RELEASE_AGE_COOLDOWN`, `POLICY_RELEASE_AGE_TIMES_UNAVAILABLE`, or `PROVENANCE_DOWNGRADE` |
 | `lockfiles[].vulnerable` | With `--online`, packages with active OSV records, each with `package`, `version`, and `advisories` (`id`, `classification` of `advisory` or `reported_malware`, `severity` or null, `summary`, `fixed_versions`). Null when advisories were not evaluated |
-| `lockfiles[].not_checked` | With `--online`, packages an online rule could not decide about, each with `package`, `version`, and `reason`: `OTHER_SOURCE` (not recorded from the public npm registry; not sent), `VERSION_NOT_FOUND`, `PUBLICATION_TIME_UNKNOWN`, or `ADVISORY_UNSUPPORTED`. A package can appear once per reason. Null without `--online` |
+| `lockfiles[].not_checked` | With `--online`, packages an online rule could not decide about, each with `package`, `version`, and `reason`: `OTHER_SOURCE` (not recorded from the public npm registry; not sent), `VERSION_NOT_FOUND`, `PUBLICATION_TIME_UNKNOWN`, `SECURITY_FIX_UNKNOWN` (blocked by the cooldown, and OSV could not say whether it is a fix that skips it), or `ADVISORY_UNSUPPORTED`. A package can appear once per reason. Null without `--online` |
 | `lockfiles[].error` | Error code for a failed lockfile |
 | `blocked` | Total of all `blocked` lists. A package in two lockfiles counts twice |
 | `vulnerable` | Total of all `vulnerable` lists; null when advisories were not evaluated |
@@ -960,8 +960,11 @@ While the rule is active, which is the default, install, add and update results 
 {"rule":"release-age","mode":"enforce","source":"default","cooldown_seconds":86400,
  "unknown_publication_time":"report","evaluated":42,"kept_locked":120,"unchecked_count":1,
  "unchecked":[{"package":"some-pkg","version":"2.0.0","code":"POLICY_RELEASE_AGE_UNKNOWN"}],
- "fast_path_unavailable":"RELEASE_AGE_FAST_PATH_NO_PROVIDER","held_back":3,"rejected":[{"package":"left-pad","version":"1.3.1","code":"POLICY_RELEASE_AGE_COOLDOWN"}],
- "warned":[],"fast_path":[],"bypasses":[{"package":"left-pad","version":"1.3.0",
+ "fast_path_unavailable":null,"held_back":3,"rejected":[{"package":"left-pad","version":"1.3.1","code":"POLICY_RELEASE_AGE_COOLDOWN"}],
+ "warned":[],"fast_path":[{"package":"vite","version":"7.3.2","code":"POLICY_RELEASE_AGE_COOLDOWN"}],
+ "security_fixes":"release","released_fixes":[{"package":"vite","version":"7.3.2",
+ "affected_version":"7.3.1","advisories":["GHSA-xxxx-xxxx-xxxx"]}],
+ "bypasses":[{"package":"left-pad","version":"1.3.0",
  "reason":"hotfix reviewed in SEC-12","source":"policy_file"}],"omitted":0}
 ```
 
@@ -977,8 +980,15 @@ The warning `ORGANIZATION_RULES_CACHED` means the portal could not be
 reached and a copy of the organization's rules from the last 7 days was used. `evaluated` and `held_back` count candidate
 versions fetched this run, not selected packages; `kept_locked` counts candidates the
 existing lockfile selected, which are never held back. `unchecked` lists candidates
-allowed without a publication time, and `fast_path_unavailable` is `null` when
-authenticated advisory evidence was supplied. `rejected`, `warned`, `fast_path` and `bypasses` list at most 100 entries
+allowed without a publication time, and `fast_path` lists versions
+allowed inside the cooldown because they fix a vulnerability. `released_fixes` gives the
+advisories for those that a GitHub-reviewed advisory allowed, and the version they fix it
+in. A listed version became available; it was not necessarily selected. `security_fixes` is
+the setting, `release` or `wait`. `fast_path_unavailable` is `null` unless a fix may have
+waited because evidence was missing: `RELEASE_AGE_FAST_PATH_OSV_UNAVAILABLE` or
+`RELEASE_AGE_FAST_PATH_OSV_RESPONSE_INVALID` when OSV could not be used,
+`RELEASE_AGE_FAST_PATH_NO_PROVIDER` when `security_fixes` is `wait` and no provider was
+given, or the provider's own failure. `rejected`, `warned`, `fast_path` and `bypasses` list at most 100 entries
 each; `omitted` counts the rest. A bypass's `source` is `policy_file`, `organization` or `flag`. `code` is
 `POLICY_RELEASE_AGE_COOLDOWN`, or `POLICY_RELEASE_AGE_UNKNOWN` when the registry gave no
 publication time. A held-back candidate also appears under `candidate_exclusions` with

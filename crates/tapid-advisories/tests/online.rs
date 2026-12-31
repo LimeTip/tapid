@@ -1,4 +1,6 @@
-use tapid_advisories::{OnlineError, OsvRequest, query_npm, query_npm_malware};
+use tapid_advisories::{
+    FixQuery, OnlineError, OsvRequest, query_npm, query_npm_fixes, query_npm_malware,
+};
 
 const RECORD: &str = r#"{"id":"GHSA-35jh-r3h4-6jhm","modified":"2026-10-17T02:55:38Z","summary":"Command Injection in lodash",
 "affected":[{"package":{"name":"lodash","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"4.17.21"}]}]}],
@@ -132,4 +134,111 @@ fn a_malformed_malware_response_answers_nothing() {
         assert!(answer.answered.is_empty());
         assert_eq!(answer.error, Some(OnlineError::InvalidResponse));
     }
+}
+
+fn fix_query(version: &str) -> FixQuery {
+    FixQuery {
+        name: "p".into(),
+        version: version.into(),
+        older: "1.0.0".into(),
+    }
+}
+
+/// Answers a batch from `(name@version, ids)` and every record request with `record`.
+fn fixes(
+    queries: &[FixQuery],
+    reports: &[(&str, &str)],
+    record: &str,
+) -> (Result<Vec<Vec<String>>, OnlineError>, Vec<String>) {
+    let mut fetched = Vec::new();
+    let result = query_npm_fixes(queries, &mut |request| match request {
+        OsvRequest::QueryBatch(body) => {
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let results = body["queries"].as_array().unwrap().iter().map(|query| {
+                let version = query["version"].as_str().unwrap();
+                let ids = reports
+                    .iter()
+                    .find(|(v, _)| *v == version)
+                    .map_or("", |r| r.1);
+                let vulns = ids
+                    .split_whitespace()
+                    .map(|id| serde_json::json!({"id":id}));
+                serde_json::json!({"vulns": vulns.collect::<Vec<_>>()})
+            });
+            Ok(serde_json::json!({"results": results.collect::<Vec<_>>()})
+                .to_string()
+                .into_bytes())
+        }
+        OsvRequest::Vulnerability(id) => {
+            fetched.push(id.clone());
+            Ok(record.replace("GHSA-1", &id).into_bytes())
+        }
+    });
+    let ids =
+        |fixes: Vec<tapid_advisories::ReviewedFix>| fixes.into_iter().map(|f| f.advisory).collect();
+    (
+        result.map(|all| all.into_iter().map(ids).collect()),
+        fetched,
+    )
+}
+
+const FIXED: &str = r#"{"id":"GHSA-1","modified":"2026-01-02T00:00:00Z","summary":"s",
+"affected":[{"package":{"name":"p","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.0.1"}]}]}],
+"database_specific":{"severity":"HIGH","github_reviewed":true,"github_reviewed_at":"2026-01-01T00:00:00Z"}}"#;
+
+#[test]
+fn a_fix_query_fetches_only_advisories_that_the_new_version_no_longer_has() {
+    let queries = [fix_query("1.0.1"), fix_query("1.0.2")];
+    let reports = [
+        ("1.0.0", "GHSA-1 GHSA-old"),
+        ("1.0.1", "GHSA-old"),
+        ("1.0.2", "GHSA-old"),
+    ];
+    let (result, fetched) = fixes(&queries, &reports, FIXED);
+    // 1.0.2 has the fix too, but 1.0.1 is the lowest version with it.
+    assert_eq!(result.unwrap(), [vec!["GHSA-1".to_owned()], vec![]]);
+    assert_eq!(fetched, ["GHSA-1"]);
+    // Nothing changed between the versions, so there is nothing to fetch.
+    let same = [
+        ("1.0.0", "GHSA-old"),
+        ("1.0.1", "GHSA-old"),
+        ("1.0.2", "GHSA-old"),
+    ];
+    let (result, fetched) = fixes(&queries, &same, FIXED);
+    assert_eq!(result.unwrap(), [Vec::<String>::new(), vec![]]);
+    assert!(fetched.is_empty());
+}
+
+#[test]
+fn a_version_with_a_report_of_its_own_is_never_a_fix() {
+    for new in ["MAL-2026-1", "GHSA-new"] {
+        let (result, fetched) = fixes(
+            &[fix_query("1.0.1")],
+            &[("1.0.0", "GHSA-1"), ("1.0.1", new)],
+            FIXED,
+        );
+        assert_eq!(result.unwrap(), [Vec::<String>::new()]);
+        assert!(fetched.is_empty());
+    }
+}
+
+#[test]
+fn an_unusable_record_names_no_fix_and_a_failure_fails_the_query() {
+    let queries = [fix_query("1.0.1")];
+    let (result, _) = fixes(&queries, &[("1.0.0", "GHSA-1")], "{");
+    assert_eq!(result.unwrap(), [Vec::<String>::new()]);
+    let failed = query_npm_fixes(&queries, &mut |request| match request {
+        OsvRequest::QueryBatch(_) => {
+            Ok(br#"{"results":[{"vulns":[{"id":"GHSA-1"}]},{}]}"#.to_vec())
+        }
+        OsvRequest::Vulnerability(_) => Err(OnlineError::Unavailable),
+    });
+    assert_eq!(failed, Err(OnlineError::Unavailable));
+    let paged = query_npm_fixes(&queries, &mut |request| match request {
+        OsvRequest::QueryBatch(_) => {
+            Ok(br#"{"results":[{"vulns":[{"id":"GHSA-1"}]},{"next_page_token":"t"}]}"#.to_vec())
+        }
+        OsvRequest::Vulnerability(_) => panic!("must not fetch records"),
+    });
+    assert_eq!(paged, Ok(vec![Vec::new()]));
 }

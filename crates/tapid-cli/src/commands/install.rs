@@ -7,7 +7,7 @@ pub(crate) struct Args {
     /// Resolve and report dependency changes without project or cache writes. May fetch registry metadata. It reads the project policy only, so the release-age and provenance flags are not accepted with it.
     #[arg(long)]
     pub(crate) dry_run: bool,
-    /// Package to add to dependencies, such as react@^19.0.0. Defaults to * without a requirement. Online only.
+    /// Package to add to dependencies, such as react@^19.0.0. Without a version, or with @latest, saves a caret range of the version it installs. Online only.
     #[arg(value_parser = parse_package_argument)]
     pub(crate) package: Option<String>,
     /// Replay tapid.lock without network access. Requires a matching manifest and all verified trees in the store.
@@ -121,13 +121,13 @@ pub(crate) fn is_interactive() -> bool {
         && std::env::var_os("CI").is_none()
 }
 
-/// Reads the security fast path's evidence from the explicitly configured provider.
-/// Anything short of verified evidence leaves the fast path closed, and the report
-/// says why, so a young security fix is never released on unauthenticated data.
+/// Reads authenticated evidence for the security fast path from the explicitly
+/// configured provider. Anything short of verified evidence adds nothing here, and the
+/// report says why. Public advisories are judged separately, under stricter conditions.
 fn configure_fast_path(args: &Args, overrides: &mut crate::application::ExecutionOverrides) {
     let sink = &overrides.release_age_sink;
     match args.provider.inspect(&args.project_dir) {
-        None => sink.set_fast_path_unavailable("RELEASE_AGE_FAST_PATH_NO_PROVIDER"),
+        None => sink.set_fast_path_unavailable(crate::registry::NO_PROVIDER),
         Some(Err(code)) => sink.set_fast_path_unavailable(code),
         Some(Ok(report)) => {
             for evidence in &report.evidence {
@@ -257,12 +257,12 @@ fn preview(args: &Args, json: bool) -> ExitCode {
             ));
         }
         let next = if let Some(spec) = &args.package {
-            let (name, requirement) = crate::package_spec::parse(spec);
+            let (name, requirement, _) = crate::package_spec::addition(spec);
             crate::application::lifecycle::plan_add(
                 &selection.manifest,
                 &[crate::application::lifecycle::DependencyMutation {
                     name: name.to_owned(),
-                    requirement: Some(requirement.to_owned()),
+                    requirement: Some(requirement.into_owned()),
                     kind: tapid_manifest::DependencyKind::Dependencies,
                 }],
             )
@@ -271,6 +271,12 @@ fn preview(args: &Args, json: bool) -> ExitCode {
         } else {
             selection.manifest.clone()
         };
+        let open = crate::application::lifecycle::open_additions(
+            &next,
+            args.package
+                .as_deref()
+                .map(|spec| (tapid_manifest::DependencyKind::Dependencies, spec)),
+        );
         crate::application::preview::run(
             &selection.root_dir,
             &selection.manifest_path,
@@ -281,7 +287,10 @@ fn preview(args: &Args, json: bool) -> ExitCode {
             } else if args.frozen {
                 crate::application::install::InstallMode::Frozen
             } else {
-                crate::application::install::InstallMode::Online
+                crate::application::install::InstallMode::for_additions(
+                    open.as_ref(),
+                    &selection.manifest_path,
+                )
             },
             args.registry_fixture.as_deref(),
             args.allow_unverified_registry_artifacts,

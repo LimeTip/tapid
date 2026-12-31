@@ -92,8 +92,7 @@ pub(crate) fn explain(
 pub(super) fn read_validated_lock(root_dir: &Path) -> Result<Lockfile, OperationalError> {
     let root_manifest_path = root_dir.join("package.json");
     let root_manifest_bytes = fs::read(&root_manifest_path).map_err(|error| {
-        OperationalError::from_source(ErrorKind::Manifest, error)
-            .context("cannot read root package.json")
+        OperationalError::from_read(ErrorKind::Manifest, error, &root_manifest_path)
     })?;
     let root_digest = digest_bytes(&root_manifest_bytes);
     let lock_path = root_dir.join("tapid.lock");
@@ -103,7 +102,7 @@ pub(super) fn read_validated_lock(root_dir: &Path) -> Result<Lockfile, Operation
         } else {
             ErrorKind::Lockfile
         };
-        OperationalError::from_source(kind, error).context("cannot read tapid.lock")
+        OperationalError::from_read(kind, error, &lock_path)
     })?;
     let lock = Lockfile::from_json(&lock_bytes).map_err(OperationalError::from)?;
     lock.validate_replay(&root_digest)
