@@ -9,7 +9,8 @@ const MAX_EXCLUSION_PACKAGES: usize = 16;
 const MAX_EXCLUSIONS_PER_PACKAGE: usize = 8;
 const MAX_EXCLUSIONS: usize = 100;
 const MAX_EXCLUSION_FIELD_BYTES: usize = 256;
-const MAX_EXCLUSION_SUMMARY_BYTES: usize = 2048;
+// People get a sample; the diagnostic context holds the bounded list.
+const MAX_SUMMARY_CANDIDATES: usize = 3;
 
 fn display_identity(value: &str) -> (String, bool) {
     let mut text = crate::application::outcome::sanitize(value);
@@ -110,21 +111,25 @@ pub(super) fn with_exclusions(
         return error;
     }
     let group = &evidence.packages[0];
-    let mut summary = format!(
-        "excluded {} observed candidates for {}:{}",
-        group.total_candidates, group.source, group.name
+    let total = group.total_candidates;
+    let sample: Vec<_> = group
+        .candidates
+        .iter()
+        .take(MAX_SUMMARY_CANDIDATES)
+        .map(|candidate| format!("{} ({})", candidate.version, candidate.reason_code.code()))
+        .collect();
+    let mut details = format!(
+        "{total} {} left out: {}",
+        if total == 1 {
+            "version was"
+        } else {
+            "versions were"
+        },
+        sample.join(", ")
     );
-    let mut shown = 0;
-    for candidate in &group.candidates {
-        let entry = format!("; {} ({})", candidate.version, candidate.reason_code.code());
-        // Reserve space for the omission notice; append only complete entries.
-        if summary.len() + entry.len() + 80 > MAX_EXCLUSION_SUMMARY_BYTES {
-            break;
-        }
-        summary.push_str(&entry);
-        shown += 1;
+    if total > sample.len() {
+        details.push_str(&format!(" and {} more", total - sample.len()));
     }
-    summary.push_str(&format!("; {} omitted", group.total_candidates - shown));
     // Read the complete state, not the bounded display sample above.
     let (mut release_age, mut times_unavailable, mut provenance) = (false, false, false);
     let mut source_changed = None;
@@ -153,11 +158,6 @@ pub(super) fn with_exclusions(
             }
         }
     }
-    if malware {
-        summary.push_str(
-            "; malware: versions reported as malware on osv.dev are never selected (POLICY_KNOWN_MALWARE). Choose another version or another package",
-        );
-    }
     let exception = |from_organization: bool, rule: &str| {
         if from_organization {
             "ask an organization admin to add an exception".to_owned()
@@ -165,32 +165,52 @@ pub(super) fn with_exclusions(
             format!("add an expiring exception to [policy.{rule}] in tapid.toml")
         }
     };
+    let mut steps = Vec::new();
+    if malware {
+        details.push_str(
+            ". Versions reported as malware on osv.dev are never selected (POLICY_KNOWN_MALWARE)",
+        );
+        steps.push("Choose another version or another package.".to_owned());
+    }
     if times_unavailable {
-        summary.push_str(&format!(
-            "; release age: this package's publication times could not be fetched (response too large), so its new versions are held back. To allow one, {}",
+        details.push_str(
+            ". The package's publication times could not be fetched (response too large), so its new versions are held back",
+        );
+        steps.push(format!(
+            "To allow a version, {}.",
             exception(organization.release_age, "release-age")
         ));
     }
     if release_age {
-        summary.push_str(&format!(
-            "; release age: versions newer than the cooldown are held back. Wait, or {}",
+        details.push_str(". Versions newer than the cooldown are held back");
+        steps.push(format!(
+            "Wait, or {}.",
             exception(organization.release_age, "release-age")
         ));
     }
     if provenance {
-        summary.push_str(&format!(
-            "; provenance: versions without provenance are held back because an earlier version had it (PROVENANCE_DOWNGRADE). Check the release, or {}",
+        details.push_str(
+            ". Versions without provenance are held back because an earlier version had it (PROVENANCE_DOWNGRADE)",
+        );
+        steps.push(format!(
+            "Check the release, then {}.",
             exception(organization.provenance, "provenance")
         ));
     }
     if let Some(detail) = source_changed {
-        summary.push_str(&format!(
-            "; provenance: {} (PROVENANCE_SOURCE_CHANGED). This can mean a stolen publishing account. Check with the maintainers, or {}",
-            display_identity(detail).0,
+        details.push_str(&format!(
+            ". {} (PROVENANCE_SOURCE_CHANGED). This can mean a stolen publishing account",
+            display_identity(detail).0
+        ));
+        steps.push(format!(
+            "Check with the maintainers, then {}.",
             exception(organization.provenance, "provenance")
         ));
     }
-    error = error.context(summary);
+    error = error.with_details(details);
+    if !steps.is_empty() {
+        error = error.with_next_step(steps.join(" "));
+    }
     let context = error.diagnostic.get_or_insert_with(Default::default);
     if context.package.is_none() {
         context.package = Some(crate::application::outcome::DiagnosticPackage {

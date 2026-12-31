@@ -261,7 +261,7 @@ pub(super) fn resolve_package_graph(
     if let Some(prefetcher) = &prefetcher {
         // Roots the lock already satisfies need no document, and a named update
         // fetches the packages it refreshes itself.
-        let named_update = update.is_some_and(|request| request.named);
+        let named_update = update.is_some_and(|request| request.named && request.is_update());
         let needs_metadata = |root: &tapid_resolver::Dependency| {
             !named_update
                 && !root.requirement.is_alias()
@@ -468,9 +468,14 @@ pub(super) fn resolve_package_graph(
 
     let updated_manifest = update
         .map(|request| {
+            let member = workspace_member_dirs
+                .iter()
+                .find(|(_, directory)| request.target.parent() == Some(directory.as_path()))
+                .map(|(key, _)| key.as_str());
             update::saved_manifest(
                 project,
                 request,
+                member,
                 registry_config,
                 &resolution,
                 &mut fetch_records,

@@ -18,6 +18,20 @@ pub(crate) enum Edit<'a> {
     },
 }
 
+/// The added packages whose resolved version is saved, for the planned manifest.
+pub(crate) fn open_additions(
+    updated: &PackageManifest,
+    edits: &[Edit<'_>],
+) -> Option<LifecyclePlan> {
+    super::open_additions(
+        updated,
+        edits.iter().filter_map(|edit| match *edit {
+            Edit::Add { section, spec } => Some((section, spec)),
+            Edit::Remove { .. } | Edit::Move { .. } => None,
+        }),
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn run(
     project: &Path,
@@ -113,8 +127,8 @@ pub(crate) fn plan(
         let invalid = |message| invalid(message).at_edit(index);
         let result = match *edit {
             Edit::Add { section, spec } => {
-                let (name, requirement) = crate::package_spec::parse(spec);
-                candidate.insert_dependency_kind(section, name, requirement)
+                let (name, requirement, _) = crate::package_spec::addition(spec);
+                candidate.insert_dependency_kind(section, name, &requirement)
             }
             Edit::Remove { section, name } => {
                 if declared(section, name).is_none() {

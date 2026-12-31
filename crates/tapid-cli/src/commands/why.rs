@@ -66,6 +66,7 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                 return crate::output::json::why_failure(&args.project_dir, &error);
             }
             eprintln!("error: {error}");
+            crate::output::report_next_step(&error, &args.project_dir);
             eprintln!("diagnostic: {}", error.kind.code());
             ExitCode::from(1)
         }

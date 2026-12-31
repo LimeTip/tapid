@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::lifecycle::{LifecyclePlan, UpdateRequest, plan_update};
 use crate::application::outcome::{ChangeState, ErrorKind, RetryAdvice};
 use base64::Engine as _;
 use tapid_test_support::TempProject;
@@ -1611,13 +1612,15 @@ fn changed_roots_keep_compatible_locked_versions() {
             .iter()
             .any(|(key, _)| key.name.as_str() == "plugin" && key.version.to_string() == "1.0.0")
     );
+    let manifest = read_manifest(&project.path().join("package.json")).unwrap();
+    let update = plan_update(&manifest, &[], false).unwrap();
     run(
         InstallRequest {
             project_dir: project.path(),
             target_manifest_path: Path::new("package.json"),
             mutation: ManifestMutation::None,
             store_root: Some(&store),
-            mode: InstallMode::Refresh,
+            mode: update_all(&update),
             registry_fixture: Some(named(&fixture)),
             allow_unverified_registry_artifacts: false,
         },
@@ -1631,6 +1634,16 @@ fn changed_roots_keep_compatible_locked_versions() {
             .iter()
             .any(|(key, _)| key.name.as_str() == "plugin" && key.version.to_string() == "1.1.0")
     );
+}
+
+fn update_all(plan: &LifecyclePlan) -> InstallMode<'_> {
+    InstallMode::Update(UpdateRequest {
+        plan,
+        target: Path::new("package.json"),
+        named: false,
+        original_root_digest: None,
+        save: None,
+    })
 }
 
 fn pinned_fixture_project(label: &str) -> (TempProject, PathBuf, PathBuf) {
@@ -1874,10 +1887,13 @@ fn adding_a_root_does_not_require_metadata_for_unchanged_locked_packages() {
 
 #[test]
 fn online_compatibility_refetches_unverified_locks_and_preserves_verified_selections() {
-    for mode in [InstallMode::Online, InstallMode::Refresh] {
+    let manifest =
+        r#"{"name":"app","version":"1.0.0","dependencies":{"plugin":"*","verified":"*"}}"#;
+    let update = plan_update(&PackageManifest::parse(manifest).unwrap(), &[], false).unwrap();
+    for mode in [InstallMode::Online, update_all(&update)] {
         for changed in [false, true] {
             let (project, fixture) = project_with_fixture("unverified-existing-lock", INTEGRITY);
-            project.write("package.json", br#"{"name":"app","version":"1.0.0","dependencies":{"plugin":"*","verified":"*"}}"#).unwrap();
+            project.write("package.json", manifest.as_bytes()).unwrap();
             let mut metadata: serde_json::Value =
                 serde_json::from_slice(&fs::read(&fixture).unwrap()).unwrap();
             let mut verified = metadata["packages"][0].clone();
@@ -1908,7 +1924,7 @@ fn online_compatibility_refetches_unverified_locks_and_preserves_verified_select
             let before = fs::read(project.path().join("tapid.lock")).unwrap();
             for strict_mode in [
                 InstallMode::Online,
-                InstallMode::Refresh,
+                update_all(&update),
                 InstallMode::Offline,
                 InstallMode::Frozen,
                 InstallMode::Ci,

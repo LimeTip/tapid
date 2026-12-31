@@ -182,6 +182,7 @@ pub(crate) struct OperationalError {
     message: String,
     source: Option<Box<dyn Error + Send + Sync>>,
     pub(crate) diagnostic: Option<Box<DiagnosticContext>>,
+    next_step: Option<String>,
 }
 
 impl OperationalError {
@@ -191,6 +192,7 @@ impl OperationalError {
             message: bounded(message.to_string()),
             source: None,
             diagnostic: None,
+            next_step: None,
         }
     }
 
@@ -200,6 +202,7 @@ impl OperationalError {
             message: bounded(source.to_string()),
             diagnostic: DiagnosticContext::from_error(&source).map(Box::new),
             source: Some(Box::new(source)),
+            next_step: None,
         }
     }
 
@@ -251,6 +254,41 @@ impl OperationalError {
         self
     }
 
+    /// A missing file reads better as a fact than as an operating system error.
+    pub(crate) fn from_read(kind: ErrorKind, error: std::io::Error, path: &Path) -> Self {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = Path::new(name).display();
+        let missing = error.kind() == std::io::ErrorKind::NotFound;
+        let mut result = Self::from_source(kind, error);
+        if let (true, Some(directory)) = (missing, path.parent()) {
+            let directory = if directory.as_os_str().is_empty() {
+                "the current folder".into()
+            } else {
+                directory.to_string_lossy()
+            };
+            result.message = bounded(format!("there is no {name} in {directory}"));
+            return result;
+        }
+        result.context(format!("cannot read {name}"))
+    }
+
+    /// Adds facts after the message, which states the problem itself.
+    pub(crate) fn with_details(mut self, details: impl fmt::Display) -> Self {
+        self.message = bounded(format!("{}; {details}", self.message));
+        self
+    }
+
+    /// Says what the person can do, where the kind of error alone does not tell.
+    /// People read this; the versioned JSON results do not carry it.
+    pub(crate) fn with_next_step(mut self, next_step: impl fmt::Display) -> Self {
+        self.next_step = Some(bounded(next_step.to_string()));
+        self
+    }
+
+    pub(crate) fn next_step(&self) -> Option<&str> {
+        self.next_step.as_deref()
+    }
+
     pub(crate) fn context(mut self, context: impl fmt::Display) -> Self {
         self.message = bounded(format!("{context}: {}", self.message));
         self
@@ -275,8 +313,57 @@ impl From<tapid_resolver::ResolveError> for OperationalError {
             tapid_resolver::ResolveError::PeerDependency { .. } => ErrorKind::PeerDependency,
             _ => ErrorKind::Resolution,
         };
-        Self::from_source(kind, error)
+        let next_step = resolution_next_step(&error);
+        let mut result = Self::from_source(kind, error);
+        result.next_step = next_step.map(bounded);
+        result
     }
+}
+
+fn resolution_next_step(error: &tapid_resolver::ResolveError) -> Option<String> {
+    use tapid_resolver::ResolveError;
+    let change_parent = |parent: &str, name: &str| {
+        format!(
+            "Use another version of {parent}, or set a version of {name} in \"overrides\" in package.json."
+        )
+    };
+    Some(match error {
+        ResolveError::MissingMetadata { .. } => {
+            "Check the name. If the package is private, configure its registry in tapid.toml."
+                .to_owned()
+        }
+        ResolveError::MissingCandidate { origin, name, .. }
+        | ResolveError::Conflict { origin, name, .. }
+            if origin.package.is_some() =>
+        {
+            change_parent(origin.package.as_ref()?.name.as_str(), name)
+        }
+        ResolveError::MissingCandidate {
+            name, available, ..
+        } => {
+            let version = *tapid_resolver::newest_versions(available, 1).first()?;
+            format!("Use an available version, such as {name}@^{version}.")
+        }
+        ResolveError::Conflict { name, .. } => {
+            format!("Change these ranges so that one version of {name} matches them all.")
+        }
+        ResolveError::PeerDependency {
+            package,
+            peer,
+            requirement,
+            provider: Some(provider),
+        } => format!(
+            "Change {peer} to {requirement}, or use a version of {} that works with {peer} {}.",
+            package.name, provider.version
+        ),
+        ResolveError::PeerDependency {
+            peer,
+            requirement,
+            provider: None,
+            ..
+        } => format!("Add {peer} {requirement} to the project."),
+        _ => return None,
+    })
 }
 impl From<tapid_manifest::WorkspaceError> for OperationalError {
     fn from(error: tapid_manifest::WorkspaceError) -> Self {

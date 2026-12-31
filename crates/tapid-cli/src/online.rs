@@ -1360,9 +1360,9 @@ fn workspace_root_resolution(
             {
                 continue;
             }
-            let requirement = range.parse::<Requirement>().map_err(|error| {
-                format!("invalid {kind} dependency '{name}' range '{range}': {error}")
-            })?;
+            let requirement = range
+                .parse::<Requirement>()
+                .map_err(|error| format!("'{name}' in {kind}: {error}"))?;
             let (manifest_registry, local_package) = dep_parts(name)?;
             if manifest_registry.to_string() == JSR && requirement.is_alias() {
                 return Err(format!(
