@@ -240,6 +240,12 @@ pub(super) fn resolve_package_graph(
         ))
     });
     seed.extend(copied_records.values().cloned());
+    let target_member = update.and_then(|request| {
+        workspace_member_dirs
+            .iter()
+            .find(|(_, directory)| request.target.parent() == Some(directory.as_path()))
+            .map(|(key, _)| key.as_str())
+    });
     let mut metadata_lookups = 0;
     // Keep metadata shared by root refresh, tagged peers, and saved declarations.
     // Incremental resolution already deduplicates its own retrievals; retaining
@@ -367,6 +373,7 @@ pub(super) fn resolve_package_graph(
     if let Some(request) = update.filter(|request| request.named) {
         update::refresh_selected(
             request,
+            target_member,
             &roots,
             &mut preferred,
             &mut seed,
@@ -468,14 +475,10 @@ pub(super) fn resolve_package_graph(
 
     let updated_manifest = update
         .map(|request| {
-            let member = workspace_member_dirs
-                .iter()
-                .find(|(_, directory)| request.target.parent() == Some(directory.as_path()))
-                .map(|(key, _)| key.as_str());
             update::saved_manifest(
                 project,
                 request,
-                member,
+                target_member,
                 registry_config,
                 &resolution,
                 &mut fetch_records,

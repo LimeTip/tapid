@@ -3,8 +3,11 @@ use crate::application::lifecycle::UpdateRequest;
 
 /// Release only selected root preferences. Other aliases of the same package
 /// retain their root binding, and transitive version preferences remain intact.
+/// An addition concerns the manifest it edits, the root or `member`; an update
+/// refreshes the package in the whole workspace.
 pub(super) fn refresh_selected(
     request: UpdateRequest<'_>,
+    member: Option<&str>,
     roots: &[Dependency],
     preferred: &mut tapid_resolver::ResolutionPreferences,
     seed: &mut Vec<PackageRecord>,
@@ -19,13 +22,23 @@ pub(super) fn refresh_selected(
         .map(|mutation| dep_parts(&mutation.name).map(|(_, name)| name))
         .collect::<Result<BTreeSet<_>, _>>()?;
     let mut identities = BTreeSet::new();
+    let refreshes = |root: &Dependency| {
+        selected.contains(&root.name) && (request.is_update() || root.scope.as_deref() == member)
+    };
     for root in roots {
-        if selected.contains(&root.name) {
+        if refreshes(root) {
             let actual = root.requirement.package_name(&root.name).clone();
-            preferred
-                .roots
-                .remove(&(root.registry.clone(), root.name.clone(), actual.clone()));
+            // The remembered version still serves the scopes that keep theirs.
+            if !roots
+                .iter()
+                .any(|other| other.name == root.name && !refreshes(other))
+            {
+                preferred
+                    .roots
+                    .remove(&(root.registry.clone(), root.name.clone(), actual.clone()));
+            }
             preferred.refresh_roots.insert((
+                root.scope.clone(),
                 root.registry.clone(),
                 root.name.clone(),
                 actual.clone(),

@@ -229,3 +229,45 @@ fn a_member_saves_its_own_version_and_keeps_local_packages_unpinned() {
     );
     run(&fixture, &["install", "--frozen"]);
 }
+
+#[test]
+fn an_addition_leaves_the_same_package_alone_in_the_rest_of_the_workspace() {
+    let root = |range: &str| {
+        format!(
+            r#"{{"name":"root","version":"1.0.0","workspaces":["packages/*"],"dependencies":{{"shared":"{range}"}}}}"#
+        )
+    };
+    let web = |range: &str| {
+        format!(r#"{{"name":"web","version":"1.0.0","dependencies":{{"shared":"{range}"}}}}"#)
+    };
+    // One of the two adds the package; the other accepts any version and has 1.0.0 locked.
+    for (args, added, other) in [
+        (
+            vec!["add", "shared", "--workspace", "web"],
+            "packages/web/node_modules/shared/package.json",
+            "node_modules/shared/package.json",
+        ),
+        (
+            vec!["add", "shared"],
+            "node_modules/shared/package.json",
+            "packages/web/node_modules/shared/package.json",
+        ),
+    ] {
+        let fixture = project(&root("1.0.0"));
+        let member = "packages/web/package.json";
+        fixture
+            .project
+            .write(member, web("1.0.0").as_bytes())
+            .unwrap();
+        run(&fixture, &["install"]);
+        fixture
+            .project
+            .write("package.json", root("*").as_bytes())
+            .unwrap();
+        fixture.project.write(member, web("*").as_bytes()).unwrap();
+        run(&fixture, &["install"]);
+        run(&fixture, &args);
+        assert_eq!(read(&fixture, added)["version"], "2.0.0", "{args:?}");
+        assert_eq!(read(&fixture, other)["version"], "1.0.0", "{args:?}");
+    }
+}

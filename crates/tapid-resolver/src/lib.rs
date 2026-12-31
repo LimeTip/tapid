@@ -553,7 +553,8 @@ pub struct ResolutionPreferences {
     /// Previously selected versions, including transitive versions.
     pub versions: BTreeSet<(PackageSource, PackageName, PackageVersion)>,
     /// Roots that use highest-version selection while retaining transitive preferences.
-    pub refresh_roots: BTreeSet<(PackageSource, PackageName, PackageName)>,
+    /// Each is limited to the scope that declares it, as in [`Dependency::scope`].
+    pub refresh_roots: BTreeSet<(Option<String>, PackageSource, PackageName, PackageName)>,
     /// Previously selected direct bindings, ahead of other locked versions.
     pub roots: BTreeMap<(PackageSource, PackageName, PackageName), PackageVersion>,
     /// Versions tagged `latest` that may not be selected, for example because they are
@@ -940,6 +941,7 @@ where
     };
     for ((scope, registry, local_name, name), requirements) in root_constraints.clone() {
         let preferred = if preferred.refresh_roots.contains(&(
+            scope.clone(),
             registry.clone(),
             local_name.clone(),
             name.clone(),

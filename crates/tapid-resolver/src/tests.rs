@@ -1343,6 +1343,7 @@ fn refreshed_alias_roots_keep_same_package_transitive_preferences() {
             "1.0.0".parse().unwrap(),
         )]),
         refresh_roots: BTreeSet::from([(
+            None,
             origin.clone(),
             "selected".parse().unwrap(),
             "foo".parse().unwrap(),

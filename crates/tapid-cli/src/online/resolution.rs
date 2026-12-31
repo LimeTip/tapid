@@ -1069,11 +1069,20 @@ where
                             .roots
                             .remove(&(root.registry.clone(), root.name.clone(), actual.clone()))
                             .is_some();
-                        let refreshed = preferred.refresh_roots.insert((
-                            root.registry.clone(),
-                            root.name.clone(),
-                            actual.clone(),
-                        ));
+                        // Every scope that declares the provider has to move with it.
+                        let mut refreshed = false;
+                        for same in roots.iter().filter(|other| {
+                            other.registry == root.registry
+                                && other.name == root.name
+                                && other.requirement.package_name(&other.name) == &actual
+                        }) {
+                            refreshed |= preferred.refresh_roots.insert((
+                                same.scope.clone(),
+                                root.registry.clone(),
+                                root.name.clone(),
+                                actual.clone(),
+                            ));
+                        }
                         if !(released_root || released_version && refreshed) {
                             return Err(resolution_error(error, &roots, &records));
                         }
