@@ -32,6 +32,11 @@ pub(crate) fn declaration(raw: &str) -> Result<Option<CopiedDeclaration>, String
             .map(CopiedDeclaration::Git)
             .map(Some);
     }
+    if let Some(spec) = hosted_repository(raw) {
+        return GitDependency::parse(&spec)
+            .map(CopiedDeclaration::Git)
+            .map(Some);
+    }
     if raw.contains("://")
         || raw.starts_with("github:")
         || raw.starts_with("git:")
@@ -40,6 +45,35 @@ pub(crate) fn declaration(raw: &str) -> Result<Option<CopiedDeclaration>, String
         return Err("unsupported dependency protocol; only git+https repositories and file tarballs are supported".into());
     }
     Ok(None)
+}
+
+/// Expands npm's short forms, such as `github:owner/name#v1` or `owner/name`, to the
+/// repository they stand for.
+fn hosted_repository(raw: &str) -> Option<String> {
+    let (host, path) = [
+        ("github:", "github.com"),
+        ("gitlab:", "gitlab.com"),
+        ("bitbucket:", "bitbucket.org"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, host)| Some((host, raw.strip_prefix(prefix)?)))
+    .unwrap_or(("github.com", raw));
+    let (path, reference) = match path.split_once('#') {
+        Some((path, reference)) => (path, Some(reference)),
+        None => (path, None),
+    };
+    let (owner, name) = path.split_once('/')?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let valid = |part: &str| {
+        part.starts_with(|first: char| first.is_ascii_alphanumeric() || first == '_')
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    (valid(owner) && valid(name)).then(|| {
+        let reference = reference.map_or_else(String::new, |value| format!("#{value}"));
+        format!("git+https://{host}/{owner}/{name}.git{reference}")
+    })
 }
 
 fn declarations(manifest: &PackageManifest) -> impl Iterator<Item = (&String, &String)> {
@@ -490,6 +524,50 @@ pub(crate) fn copied_root_names(manifest: &PackageManifest) -> Result<BTreeSet<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_short_forms_name_the_same_repository_as_their_full_url() {
+        for (short, repository, reference) in [
+            (
+                "github:owner/tool#v1.0",
+                "https://github.com/owner/tool.git",
+                "v1.0",
+            ),
+            ("owner/tool", "https://github.com/owner/tool.git", "HEAD"),
+            (
+                "owner/tool.git#fix/npm-7+",
+                "https://github.com/owner/tool.git",
+                "fix/npm-7+",
+            ),
+            (
+                "gitlab:owner/tool",
+                "https://gitlab.com/owner/tool.git",
+                "HEAD",
+            ),
+        ] {
+            let Some(CopiedDeclaration::Git(spec)) = declaration(short).unwrap() else {
+                panic!("{short} is a Git dependency");
+            };
+            assert_eq!(spec.repository().to_string(), repository);
+            assert_eq!(spec.reference(), reference);
+        }
+        for other in [
+            "^1.0.0",
+            "1.x || 2.x",
+            "latest",
+            "npm:@scope/tool@^1",
+            "@scope/tool",
+        ] {
+            assert!(declaration(other).unwrap().is_none(), "{other}");
+        }
+        for refused in [
+            "github:owner/tool#semver:^1",
+            "github:../tool",
+            "http://x.test/a",
+        ] {
+            assert!(declaration(refused).is_err(), "{refused}");
+        }
+    }
 
     #[test]
     fn copied_and_registry_declarations_cannot_share_a_local_name() {

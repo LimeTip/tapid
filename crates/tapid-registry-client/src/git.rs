@@ -32,7 +32,7 @@ impl GitDependency {
         )?;
         if reference.is_empty()
             || reference.len() > 256
-            || reference.starts_with('-')
+            || reference.starts_with(['-', '+'])
             || reference.ends_with('.')
             || reference.ends_with('/')
             || reference.ends_with(".lock")
@@ -40,7 +40,7 @@ impl GitDependency {
             || reference.contains("//")
             || !reference
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./".contains(&byte))
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_./+".contains(&byte))
         {
             return Err("Git reference must be a commit, branch, or tag that can be pinned safely; semver selectors and revision expressions are unsupported".into());
         }

@@ -227,7 +227,9 @@ requirements remain unsupported.
 
 Project-root dependency, development dependency, and optional dependency maps
 accept `file:vendor/tool.tgz`, `.tar.gz`, or `.tar` archives and
-`git+https://example.test/tool.git#main` repositories. `tapid add` accepts
+`git+https://example.test/tool.git#main` repositories. The short forms `owner/name`,
+`github:owner/name`, `gitlab:owner/name` and `bitbucket:owner/name`, with an optional
+`#reference`, stand for the HTTPS repository. `tapid add` accepts
 `local@file:vendor/tool.tgz` and `local@git+https://example.test/tool.git#main`.
 The local install name may differ from the archive's actual package name.
 Package names, versions, registry dependencies, peers, platform constraints,
