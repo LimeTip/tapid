@@ -80,6 +80,7 @@ static NEXT_TEMP_TREE_ID: AtomicU64 = AtomicU64::new(0);
 type ResolveAndFetchOutput = Result<PreparedInstall, OperationalError>;
 
 pub(crate) struct PreparedInstall {
+    pub peer_conflicts: Vec<tapid_resolver::PeerConflict>,
     pub candidate_exclusions: crate::application::outcome::CandidateExclusions,
     pub lock: Lockfile,
     pub layout: PreparedLayout,
@@ -1857,6 +1858,7 @@ pub(crate) fn resolve_and_fetch_with_lock(
         &workspace_member_dirs,
     )?;
     Ok(PreparedInstall {
+        peer_conflicts: resolution.peer_conflicts,
         candidate_exclusions,
         lock,
         layout: PreparedLayout {

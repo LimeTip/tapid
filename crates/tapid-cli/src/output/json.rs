@@ -128,6 +128,13 @@ fn envelope(operation: &str, outcome: &str, changes: Option<&OperationOutcome>) 
                     "code": "DEPENDENCY_LIFECYCLE_DISCOVERY_FAILED",
                     "package": lifecycle_identity(package),
                 }),
+                Warning::PeerDependencyMismatch(conflict) => json!({
+                    "code": warning.code(),
+                    "package": conflict.package.to_string(),
+                    "peer": conflict.peer.as_str(),
+                    "requirement": conflict.requirement,
+                    "provider": conflict.provider.to_string(),
+                }),
                 Warning::UpdateGraphChange { package, reason } => {
                     json!({"code": warning.code(), "package": package, "reason": reason})
                 }

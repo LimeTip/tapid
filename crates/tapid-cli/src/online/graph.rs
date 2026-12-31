@@ -373,6 +373,13 @@ pub(super) fn resolve_package_graph(
             &mut fetch_records,
         )?;
     }
+    for root in optional_roots_for_other_platforms(manifest, &roots, &seed, &mut fetch_records)? {
+        root_registry_identities.remove(&(
+            root.registry.clone(),
+            root.requirement.package_name(&root.name).clone(),
+        ));
+        roots.retain(|other| other.scope != root.scope || other.name != root.name);
+    }
     let mut tagged_providers = BTreeSet::new();
     for peer in &workspace_peer_dependencies {
         if peer.requirement.dist_tag().is_some()
@@ -490,6 +497,53 @@ pub(super) fn resolve_package_graph(
     })
 }
 
+/// Optional dependencies of the project whose every matching version excludes this
+/// platform, such as `fsevents` on Linux. npm leaves these out too.
+fn optional_roots_for_other_platforms(
+    manifest: &PackageManifest,
+    roots: &[tapid_resolver::Dependency],
+    locked: &[PackageRecord],
+    mut fetch: impl FnMut(&PackageSource, &PackageName) -> Result<Vec<PackageRecord>, OperationalError>,
+) -> Result<Vec<tapid_resolver::Dependency>, OperationalError> {
+    let mut excluded = Vec::new();
+    for name in manifest.optional_dependencies().keys() {
+        if manifest.dependencies().contains_key(name)
+            || manifest.dev_dependencies().contains_key(name)
+        {
+            continue;
+        }
+        let (registry, local) = dep_parts(name)?;
+        let registry = PackageSource::from(registry);
+        for root in roots
+            .iter()
+            .filter(|root| root.scope.is_none() && root.name == local && root.registry == registry)
+        {
+            let actual = root.requirement.package_name(&root.name);
+            let matching = |records: &[PackageRecord]| {
+                records
+                    .iter()
+                    .filter(|record| {
+                        record.registry == root.registry
+                            && &record.name == actual
+                            && root
+                                .requirement
+                                .matches_tagged_version(&record.version, &record.dist_tags)
+                    })
+                    .map(|record| current_platform_matches(&record.platform))
+                    .collect::<Vec<_>>()
+            };
+            if matching(locked).contains(&true) {
+                continue;
+            }
+            let usable = matching(&fetch(&root.registry, actual)?);
+            if !usable.is_empty() && !usable.contains(&true) {
+                excluded.push(root.clone());
+            }
+        }
+    }
+    Ok(excluded)
+}
+
 pub(super) fn workspace_registry_target<'a>(
     dependency: &WorkspaceRegistryDependency,
     resolution: &'a Resolution,
@@ -580,6 +634,36 @@ pub(super) fn predicted_dependencies(
 mod tests {
     use super::*;
     use crate::application::lifecycle::{SavePolicy, plan_update};
+
+    #[test]
+    fn optional_roots_are_left_out_only_when_no_matching_version_fits_the_platform() {
+        let manifest = PackageManifest::parse(
+            r#"{"name":"app","version":"1.0.0","devDependencies":{"required":"^1"},"optionalDependencies":{"foreign":"^1","mixed":"^1","absent":"^2","required":"^1"}}"#,
+        )
+        .unwrap();
+        let roots = manifest_roots(&manifest).unwrap();
+        let record = |name: &PackageName, version: &str, foreign: bool| {
+            let mut record = crate::online::tests::named_record(name.as_str(), version, &[]);
+            if foreign {
+                record.platform.os = vec!["plan9".into()];
+            }
+            record
+        };
+        let excluded = optional_roots_for_other_platforms(&manifest, &roots, &[], |_, name| {
+            Ok(vec![
+                record(name, "1.0.0", name.as_str() != "mixed"),
+                record(name, "1.1.0", true),
+            ])
+        })
+        .unwrap();
+        assert_eq!(
+            excluded
+                .iter()
+                .map(|root| root.name.as_str())
+                .collect::<Vec<_>>(),
+            ["foreign"]
+        );
+    }
 
     #[test]
     fn peer_only_save_reuses_metadata_retrieved_for_a_transitive_dependency() {

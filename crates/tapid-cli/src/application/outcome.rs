@@ -400,6 +400,8 @@ pub(crate) enum Warning {
         reason: String,
     },
     UnverifiedRegistryArtifactsAllowed,
+    /// An indirect dependency runs with a peer version outside its declared range.
+    PeerDependencyMismatch(Box<tapid_resolver::PeerConflict>),
     PreviousTransactionRecovered,
     DependencyLifecycleHookSkipped {
         package: Box<LifecycleIdentity>,
@@ -419,6 +421,7 @@ impl Warning {
             Self::DependencyScriptsWithoutContainment => "DEPENDENCY_SCRIPTS_WITHOUT_CONTAINMENT",
             Self::UpdateGraphChange { .. } => "UPDATE_GRAPH_CHANGE",
             Self::UnverifiedRegistryArtifactsAllowed => "UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED",
+            Self::PeerDependencyMismatch(_) => "PEER_DEPENDENCY_MISMATCH",
             Self::PreviousTransactionRecovered => "PREVIOUS_TRANSACTION_RECOVERED",
             Self::DependencyLifecycleHookSkipped { .. } => "DEPENDENCY_LIFECYCLE_HOOK_SKIPPED",
             Self::DependencyLifecycleDiscoveryFailed { .. } => {
@@ -433,6 +436,17 @@ impl fmt::Display for Warning {
             return write!(
                 f,
                 "{versions} package version(s) were not checked for known malware because OSV (https://api.osv.dev) gave no usable answer; to stop instead, set when-unavailable = \"stop\" in [policy.malware] in tapid.toml"
+            );
+        }
+        if let Self::PeerDependencyMismatch(conflict) = self {
+            return write!(
+                f,
+                "{}@{} expects {} {}, but gets {}; it may not work as intended",
+                conflict.package.name,
+                conflict.package.version,
+                conflict.peer,
+                conflict.requirement,
+                conflict.provider.version
             );
         }
         if let Self::UpdateGraphChange { package, reason } = self {
@@ -457,7 +471,7 @@ impl fmt::Display for Warning {
             Self::DependencyScriptsWithoutContainment => "dependency hooks execute without containment; they can access the host and leave surviving descendants; generated outputs will not enter the verified build cache",
             Self::UnverifiedRegistryArtifactsAllowed => "npm artifacts without registry integrity are not authenticated against a registry-declared digest",
             Self::PreviousTransactionRecovered => "recovered an interrupted project transaction before this operation",
-            Self::MalwareNotChecked { .. } | Self::UpdateGraphChange { .. } | Self::DependencyLifecycleHookSkipped { .. } | Self::DependencyLifecycleDiscoveryFailed { .. } => unreachable!(),
+            Self::MalwareNotChecked { .. } | Self::PeerDependencyMismatch(_) | Self::UpdateGraphChange { .. } | Self::DependencyLifecycleHookSkipped { .. } | Self::DependencyLifecycleDiscoveryFailed { .. } => unreachable!(),
         })
     }
 }
