@@ -64,7 +64,12 @@ impl Selector {
 }
 
 /// The overrides that apply to the dependencies of each selected package.
-pub(super) type Active = BTreeMap<PackageRecordKey, BTreeMap<PackageName, Requirement>>;
+#[derive(Default, PartialEq)]
+pub(super) struct Active {
+    packages: BTreeMap<PackageRecordKey, BTreeMap<PackageName, Requirement>>,
+    /// Applies to every package without an entry; used only to find a first graph.
+    others: BTreeMap<PackageName, Requirement>,
+}
 
 /// Resolutions after which a changing set of affected packages may only grow, so that
 /// two graphs which select each other cannot alternate forever.
@@ -75,13 +80,30 @@ pub(super) fn settle<T>(
     rules: &[NestedOverride],
     mut resolve: impl FnMut(&Active) -> Result<(Resolution, T), OperationalError>,
 ) -> Result<(Resolution, T), OperationalError> {
-    let mut active = Active::new();
+    let mut active = Active::default();
+    let mut unresolved = None;
     for round in 0.. {
-        let (resolution, rest) = resolve(&active)?;
+        let (resolution, rest) = match resolve(&active) {
+            Ok(resolved) => resolved,
+            Err(error) if rules.is_empty() => return Err(error),
+            Err(error) if unresolved.is_none() => {
+                // An override may replace a range that has no usable version. Without a
+                // graph its place is unknown, so find one with the overrides everywhere.
+                unresolved = Some(error);
+                active = Active {
+                    packages: BTreeMap::new(),
+                    others: by_path_length(rules)
+                        .map(|rule| (rule.name.clone(), rule.requirement.clone()))
+                        .collect(),
+                };
+                continue;
+            }
+            Err(_) => return Err(unresolved.expect("the first failure was kept")),
+        };
         let mut next = active_overrides(rules, &resolution);
         if round >= SETTLING_ROUNDS {
-            for (key, overrides) in &active {
-                let entry = next.entry(key.clone()).or_default();
+            for (key, overrides) in &active.packages {
+                let entry = next.packages.entry(key.clone()).or_default();
                 for (name, requirement) in overrides {
                     entry
                         .entry(name.clone())
@@ -95,6 +117,13 @@ pub(super) fn settle<T>(
         active = next;
     }
     unreachable!("the set of affected packages is finite")
+}
+
+/// A longer path is more specific, so its override comes last and replaces the others.
+fn by_path_length(rules: &[NestedOverride]) -> impl Iterator<Item = &NestedOverride> {
+    let mut rules = rules.iter().collect::<Vec<_>>();
+    rules.sort_by_key(|rule| rule.path.len());
+    rules.into_iter()
 }
 
 fn active_overrides(rules: &[NestedOverride], resolution: &Resolution) -> Active {
@@ -116,11 +145,8 @@ fn active_overrides(rules: &[NestedOverride], resolution: &Resolution) -> Active
                 .map(|((_, _, name), id)| (name, id)),
         )
         .collect::<Vec<_>>();
-    let mut active = Active::new();
-    // A longer path is more specific, so it is applied last.
-    let mut rules = rules.iter().collect::<Vec<_>>();
-    rules.sort_by_key(|rule| rule.path.len());
-    for rule in rules {
+    let mut active = Active::default();
+    for rule in by_path_length(rules) {
         let mut visited = BTreeSet::new();
         let mut pending = roots
             .iter()
@@ -138,6 +164,7 @@ fn active_overrides(rules: &[NestedOverride], resolution: &Resolution) -> Active
             }
             if matched == rule.path.len() {
                 active
+                    .packages
                     .entry((
                         id.registry.to_string(),
                         id.name.to_string(),
@@ -182,13 +209,16 @@ pub(super) fn apply(
     if record.registry.as_str() != NPM {
         return;
     }
-    let nested = active.get(&(
-        record.registry.to_string(),
-        record.name.to_string(),
-        record.version.to_string(),
-    ));
+    let nested = active
+        .packages
+        .get(&(
+            record.registry.to_string(),
+            record.name.to_string(),
+            record.version.to_string(),
+        ))
+        .unwrap_or(&active.others);
     let mut overrides = everywhere.iter().collect::<BTreeMap<_, _>>();
-    overrides.extend(nested.into_iter().flatten());
+    overrides.extend(nested);
     for (name, requirement) in overrides {
         for dependencies in [
             &mut record.dependencies,
@@ -357,6 +387,21 @@ mod tests {
     }
 
     #[test]
+    fn an_override_replaces_a_range_without_a_usable_version() {
+        let packages: [Package; 5] = [
+            ("mocha", "11.0.0", &[("glob", "^8")]),
+            ("other", "1.0.0", &[("glob", "^7")]),
+            ("glob", "7.0.0", &[]),
+            ("glob", "9.0.0", &[]),
+            ("minimatch", "9.0.0", &[]),
+        ];
+        assert_eq!(
+            edges(&project(r#"{"mocha":{"glob":"^9"}}"#), &packages),
+            ["mocha@11.0.0>glob@9.0.0", "other@1.0.0>glob@7.0.0"]
+        );
+    }
+
+    #[test]
     fn invalid_nested_overrides_name_the_entry() {
         for (overrides, reason) in [
             (r#"{"mocha":{"glob@7":"^8"}}"#, "'glob@7'"),
@@ -368,6 +413,7 @@ mod tests {
             ),
             (r#"{"jsr:@std/path":{"glob":"^8"}}"#, "'jsr:@std/path'"),
             (r#"{"mocha":{".":"^10"}}"#, "'mocha'"),
+            (r#"{"glob@^7":{".":"^8"}}"#, "'glob@^7'"),
         ] {
             let manifest = PackageManifest::parse(&project(overrides)).unwrap();
             let error = manifest_roots(&manifest).unwrap_err();

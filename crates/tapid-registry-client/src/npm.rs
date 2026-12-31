@@ -449,7 +449,10 @@ pub(super) fn parse_npm_object(
             parse_dependencies(version_entry.get("optionalDependencies"))?;
         dependencies.retain(|name, _| !optional_dependencies.contains_key(name));
         // The archive carries its own copies of these, so nothing is selected for them.
-        let bundled = BundledDependencies::parse(version_entry);
+        let bundled = bundled_dependencies(
+            version_entry,
+            dependencies.keys().chain(optional_dependencies.keys()),
+        );
         dependencies.retain(|name, _| !bundled.contains(name));
         optional_dependencies.retain(|name, _| !bundled.contains(name));
         // A package that also depends on its peer uses its own dependency, as in npm.
@@ -516,32 +519,23 @@ pub(super) fn parse_npm_object(
     Ok(artifacts)
 }
 
-/// Dependencies that a package ships inside its own archive.
-enum BundledDependencies<'a> {
-    All,
-    Named(BTreeSet<&'a str>),
-}
-
-impl<'a> BundledDependencies<'a> {
-    /// npm accepts both spellings, and `true` for every dependency.
-    fn parse(version: &'a serde_json::Map<String, serde_json::Value>) -> Self {
-        let value = version
-            .get("bundleDependencies")
-            .or_else(|| version.get("bundledDependencies"));
-        match value {
-            Some(serde_json::Value::Bool(true)) => Self::All,
-            Some(serde_json::Value::Array(names)) => {
-                Self::Named(names.iter().filter_map(serde_json::Value::as_str).collect())
-            }
-            _ => Self::Named(BTreeSet::new()),
-        }
-    }
-
-    fn contains(&self, name: &str) -> bool {
-        match self {
-            Self::All => true,
-            Self::Named(names) => names.contains(name),
-        }
+/// Names of the dependencies inside the archive. npm accepts both spellings, and `true`
+/// for every dependency, which does not include peers.
+fn bundled_dependencies<'a>(
+    version: &serde_json::Map<String, serde_json::Value>,
+    dependencies: impl Iterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    let value = version
+        .get("bundleDependencies")
+        .or_else(|| version.get("bundledDependencies"));
+    match value {
+        Some(serde_json::Value::Bool(true)) => dependencies.cloned().collect(),
+        Some(serde_json::Value::Array(names)) => names
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => BTreeSet::new(),
     }
 }
 
@@ -1085,13 +1079,13 @@ mod tests {
         assert_eq!(
             selected,
             [
-                vec![],
+                vec!["inside-peer"],
                 vec!["outside"],
                 vec!["outside"],
                 vec!["inside", "outside", "inside-optional", "inside-peer"],
             ]
         );
-        assert!(artifacts[0].optional_peer_dependencies.is_empty());
+        assert!(artifacts[1].optional_peer_dependencies.is_empty());
     }
 
     #[test]

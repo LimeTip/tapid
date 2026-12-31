@@ -3241,6 +3241,7 @@ fn local_packages_satisfy_registry_packages() {
     // Neither package is in the registry.
     package["dependencies"] = serde_json::json!({"stub": "^3"});
     package["peerDependencies"] = serde_json::json!({"host": "^2"});
+    package["optionalPeerDependencies"] = serde_json::json!(["host"]);
     let fixture = dir.join("registry.json");
     fs::write(
         &fixture,

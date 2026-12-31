@@ -440,8 +440,10 @@ pub(super) fn resolve_package_graph(
         });
         if ignore_peers {
             record.peer_dependencies.clear();
-            record.optional_peer_dependencies.clear();
         }
+        record
+            .optional_peer_dependencies
+            .retain(|name| record.peer_dependencies.contains_key(name));
     };
     let (resolution, (records, candidate_exclusions)) =
         nested_overrides::settle(&nested, |active| {

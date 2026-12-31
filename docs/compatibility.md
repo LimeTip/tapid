@@ -227,14 +227,14 @@ An override can be limited to the dependencies of one package, at every depth be
 ```json
 {
   "overrides": {
-    "mocha@^11": { ".": "11.7.0", "glob": { "minimatch": "^11.0.0" } }
+    "mocha@^11": { "glob": { ".": "^13.0.0", "minimatch": "^10.0.0" } }
   }
 }
 ```
 
 `.` sets the version of the package itself, and the most specific entry wins. A range
 after the name selects the versions whose dependencies are changed. It is not supported
-for the package that is replaced, such as `"glob@7": "^8"`.
+for the package that is replaced, such as `"glob@7": "^8"` or `"glob@7": { ".": "^8" }`.
 
 An override can also point to a [local folder](#local-folder-dependencies), when the
 project has the same folder dependency. Every package then uses that folder.
