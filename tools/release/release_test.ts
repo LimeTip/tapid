@@ -864,12 +864,28 @@ test("cross-build tooling is pinned by hash and the workflows inspect the archiv
   assert(smoke.includes(`cross_built_since=${CROSS_BUILT_SINCE}`));
 });
 
-test("the advisory Apple Silicon run is manual and cannot gate or publish anything", async () => {
+test("the advisory Apple Silicon run follows a release and cannot gate or publish anything", async () => {
   const advisory = await text(".github/workflows/release-macos-advisory.yml");
   const triggers = advisory.slice(advisory.indexOf("\non:"), advisory.indexOf("\npermissions:"));
   assert(triggers.includes("workflow_dispatch:"));
-  for (const trigger of ["release:", "schedule:", "workflow_call:", "workflow_run:", "pull_request", "push:"]) assert(!triggers.includes(trigger), trigger);
-  assert(advisory.includes("permissions:\n  contents: read"));
+  assert(triggers.includes("workflow_run:\n    workflows: [Release Tapid]\n    types: [completed]\n    branches: [main]"));
+  assert(triggers.includes("schedule:"));
+  // It must never run inside a release or on contributed code.
+  for (const trigger of ["release:", "workflow_call:", "pull_request", "push:"]) assert(!triggers.includes(trigger), trigger);
+  assert((await text(".github/workflows/crates-publication.yml")).includes("\nname: Release Tapid\n"));
+  assert(advisory.includes("permissions:\n  actions: read\n  contents: read"));
+  assert(!advisory.includes(": write"));
   assert(!advisory.includes("secrets."));
   for (const workflow of ["release-publication", "release-draft-verify", "crates-publication"]) assert(!(await text(`.github/workflows/${workflow}.yml`)).includes("release-macos-advisory"));
+});
+
+test("the advisory Apple Silicon run retries until a trusted run passed", async () => {
+  const advisory = await text(".github/workflows/release-macos-advisory.yml");
+  assert(advisory.includes('.workflow_run.head_branch == "main" and .workflow_run.head_repository_id == $repository'));
+  assert(advisory.includes("artifacts?name=apple-silicon-install-$tag&"));
+  assert(advisory.includes("name: apple-silicon-install-${{ needs.select.outputs.tag }}"));
+  assert(advisory.includes("< 7 * 24 * 60 * 60"));
+  assert(advisory.includes("if: ${{ needs.select.outputs.pending == 'true' }}"));
+  // The pass marker is the last step, so a failed check can never record success.
+  assert(advisory.lastIndexOf("- name:") === advisory.indexOf("- name: Record that this release passed"));
 });

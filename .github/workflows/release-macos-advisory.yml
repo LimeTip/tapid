@@ -3,38 +3,104 @@ name: Release Apple Silicon advisory run
 run-name: Apple Silicon advisory run ${{ inputs.release_tag }}
 
 # The Apple Silicon archive is cross-compiled on Linux (tools/release/release.ts, CROSS_BUILT_SINCE), so no required
-# release job executes it. This workflow does that on a hosted Apple Silicon runner. It is deliberately outside the
-# release gates: it is started by hand after a release, and a queue or failure here blocks nothing. A failure means the
-# published archive needs attention (see docs/release-distribution.md), not that the release is invalid.
+# release job executes it. This workflow installs and uses the published release on a hosted Apple Silicon runner. It
+# starts after a release run has finished, so it is outside the release gates and nothing waits for it. A test failure
+# means the published archive needs attention (see docs/release-distribution.md), not that the release is invalid.
+#
+# GitHub cancels a job that gets no macOS runner. The schedule tries the latest release again until one run on main
+# has passed, for at most seven days after publication, and requests no macOS runner once it has.
 on:
+  workflow_run:
+    workflows: [Release Tapid]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '41 */6 * * *'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Published stable release tag, for example v0.0.17'
+        description: 'Published stable release tag, for example v0.0.17; empty selects the latest release'
         type: string
-        required: true
+        required: false
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
-  group: release-macos-advisory-${{ inputs.release_tag }}
+  group: release-macos-advisory-${{ inputs.release_tag || 'latest' }}
   cancel-in-progress: false
 
 jobs:
-  execute:
-    name: Execute published archive (macos-15)
-    runs-on: macos-15
-    timeout-minutes: 15
+  select:
+    name: Select the release to test
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      pending: ${{ steps.select.outputs.pending }}
+      tag: ${{ steps.select.outputs.tag }}
+      sha: ${{ steps.select.outputs.sha }}
+      previous_tag: ${{ steps.select.outputs.previous_tag }}
     steps:
-      - name: Download and execute the published archive
+      - name: Select a release that has not passed yet
+        id: select
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+          REPOSITORY_ID: ${{ github.repository_id }}
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_tag must be a stable tag such as v0.0.17" >&2; exit 1; }
+          skip() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; echo 'pending=false' >> "$GITHUB_OUTPUT"; exit 0; }
+          tag="$REQUESTED_TAG"
+          if [ -z "$tag" ]; then tag="$(gh api repos/LimeTip/tapid/releases/latest --jq .tag_name)"; fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release_tag must be a stable tag such as v0.0.17" >&2; exit 1; }
+          release="$(gh api "repos/LimeTip/tapid/releases/tags/$tag")"
+          jq -e '.draft == false and .prerelease == false' <<<"$release" >/dev/null
+          has_archive() { jq -e --arg tag "$1" 'any(.assets[]; .name == "tapid-\($tag[1:])-aarch64-apple-darwin.tar.gz")' >/dev/null; }
+          has_archive "$tag" <<<"$release" || skip "$tag has no Apple Silicon archive."
+          if [ -z "$REQUESTED_TAG" ]; then
+            # Only a run on this repository's main branch counts: a pull request can upload any artifact name.
+            passed="$(gh api "repos/LimeTip/tapid/actions/artifacts?name=apple-silicon-install-$tag&per_page=100" \
+              | jq --argjson repository "$REPOSITORY_ID" '[.artifacts[] | select(.workflow_run.head_branch == "main" and .workflow_run.head_repository_id == $repository)] | length')"
+            [ "$passed" -eq 0 ] || skip "$tag already passed on Apple Silicon."
+            jq -e '(now - (.published_at | fromdate)) < 7 * 24 * 60 * 60' <<<"$release" >/dev/null || skip "$tag is older than seven days; start this workflow by hand to test it."
+          fi
+          sha="$(gh api "repos/LimeTip/tapid/commits/$tag" --jq .sha)"
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          # The newest earlier stable release, tested only when a Mac could have installed its archive.
+          releases="$(gh api 'repos/LimeTip/tapid/releases?per_page=100')"
+          previous_tag="$(jq -r --arg tag "$tag" '
+            def version: .[1:] | split(".") | map(tonumber);
+            [.[] | select((.draft or .prerelease) == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name | select(version < ($tag | version))]
+            | sort_by(version) | last // ""' <<<"$releases")"
+          if [ -n "$previous_tag" ] && ! jq --arg tag "$previous_tag" '.[] | select(.tag_name == $tag)' <<<"$releases" | has_archive "$previous_tag"; then previous_tag=""; fi
+          printf 'pending=true\ntag=%s\nsha=%s\nprevious_tag=%s\n' "$tag" "$sha" "$previous_tag" >> "$GITHUB_OUTPUT"
+
+  execute:
+    name: Install and use the published release (macos-15)
+    needs: [select]
+    if: ${{ needs.select.outputs.pending == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.select.outputs.tag }}
+      RELEASE_SHA: ${{ needs.select.outputs.sha }}
+      PREVIOUS_TAG: ${{ needs.select.outputs.previous_tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+      - name: Download and execute the published archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
           version="${RELEASE_TAG#v}"
           assets="$RUNNER_TEMP/assets"
           mkdir "$assets"
@@ -43,7 +109,7 @@ jobs:
             --pattern tapid-release-v1.tsv --pattern tapid-release-v1.tsv.sig
           archive="tapid-$version-aarch64-apple-darwin.tar.gz"
           (cd "$assets" && grep -F " $archive" SHA256SUMS | shasum -a 256 -c -)
-          install_dir="$RUNNER_TEMP/install"
+          install_dir="$RUNNER_TEMP/archive"
           mkdir "$install_dir"
           tar -xzf "$assets/$archive" -C "$install_dir"
           test "$(uname -m)" = arm64
@@ -52,10 +118,72 @@ jobs:
           test "$("$install_dir/tapid" --version)" = "tapid $version"
           "$install_dir/tapid" --help >/dev/null
           "$install_dir/tapid" __verify-release-record "$assets/tapid-release-v1.tsv" "$assets/tapid-release-v1.tsv.sig"
+      - name: Install with the documented command
+        env:
+          SELECTED_BY_HAND: ${{ inputs.release_tag != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/home"
+          installer() { curl -fsSL --max-time 60 "$1"; }
+          clean() { env -i HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/zsh "$@"; }
+          # The website serves the latest release's installer; a release selected by hand is tested with its own.
+          if [ "$SELECTED_BY_HAND" = true ]; then
+            installer "https://github.com/LimeTip/tapid/releases/download/$RELEASE_TAG/install.sh" | clean bash -s -- --version "$RELEASE_TAG"
+          else
+            installer https://tapid.dev/install.sh | clean bash
+          fi
+          # Identical bytes prove the prebuilt archive was installed rather than a local source build.
+          cmp "$RUNNER_TEMP/home/.local/bin/tapid" "$RUNNER_TEMP/archive/tapid"
+          # A new terminal must find the command.
+          test "$(env -i HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin TERM=dumb /bin/zsh -lic 'tapid --version')" = "tapid ${RELEASE_TAG#v}"
+      - name: Run the published quickstart
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/home/.local/bin/tapid"
+          digest="$(shasum -a 256 "$binary" | cut -d ' ' -f 1)"
+          HOME="$RUNNER_TEMP/home" node --experimental-strip-types scripts/check-doc-examples.ts --lane published --example quickstart \
+            --allow-network --binary "$binary" --expected-sha256 "$digest" \
+            --expected-version "tapid ${RELEASE_TAG#v}" --release-tag "$RELEASE_TAG" --release-source-sha "$RELEASE_SHA" \
+            --report "$RUNNER_TEMP/quickstart.json"
+      - name: Create the root-script fixture
+        run: node tests/fixtures/create_consumer_project.js
+      - name: Check install, script blocking and the macOS sandbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          env -i HOME="$RUNNER_TEMP/home" PATH="$PATH" TAPID_FIXTURE_PROJECT="$TAPID_FIXTURE_PROJECT" \
+            node tests/fixtures/validate_consumer_project.js --binary "$RUNNER_TEMP/home/.local/bin/tapid" --release-tag "$RELEASE_TAG"
+      - name: Upgrade from the previous release
+        # `tapid upgrade` always installs the latest release.
+        if: ${{ needs.select.outputs.previous_tag != '' && inputs.release_tag == '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/previous-home"
+          previous="$RUNNER_TEMP/previous-home/.local/bin/tapid"
+          curl -fsSL --max-time 60 "https://github.com/LimeTip/tapid/releases/download/$PREVIOUS_TAG/install.sh" \
+            | env -i HOME="$RUNNER_TEMP/previous-home" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/zsh bash
+          test "$("$previous" --version)" = "tapid ${PREVIOUS_TAG#v}"
+          HOME="$RUNNER_TEMP/previous-home" "$previous" upgrade
+          cmp "$previous" "$RUNNER_TEMP/archive/tapid"
+      - name: Summarize
+        shell: bash
+        run: |
+          set -euo pipefail
           {
             echo "### Apple Silicon advisory run"
-            echo "- Release: $RELEASE_TAG"
-            echo "- Archive: $archive, checksum matched SHA256SUMS"
-            echo "- Executed on $(sw_vers -productVersion) arm64: version, help and signed release record verified"
-            echo "- Not covered here: the Seatbelt sandbox acceptance lanes, which run from source in ci-macos.yml"
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "- Release: $RELEASE_TAG on macOS $(sw_vers -productVersion) arm64"
+            echo "- Archive checksum, code signature and signed release record verified"
+            echo "- Documented install command, quickstart, script blocking and sandbox contract passed"
+            echo "- Upgraded from: ${PREVIOUS_TAG:-not tested, no earlier Apple Silicon archive}"
+          } | tee "$RUNNER_TEMP/apple-silicon-install.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Record that this release passed
+        # The scheduled run looks for this artifact and stops once it exists.
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: apple-silicon-install-${{ needs.select.outputs.tag }}
+          path: ${{ runner.temp }}/apple-silicon-install.md
+          retention-days: 30
+          if-no-files-found: error
