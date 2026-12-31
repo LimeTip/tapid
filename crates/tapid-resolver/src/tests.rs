@@ -1787,6 +1787,32 @@ fn requirements_of_a_replaced_peer_do_not_block_the_install() {
 }
 
 #[test]
+fn dependencies_of_a_replaced_peer_do_not_block_the_install() {
+    // The first choice, react 19, depends on something without a matching version, or
+    // on something whose metadata is unknown. `dom` rules react 19 out in both cases.
+    for broken in ["scheduler", "unpublished"] {
+        let mut graph = vec![
+            with_peers(
+                package("plugin", "1.0.0", &[]),
+                &[("react", "*"), ("dom", "*")],
+            ),
+            with_peers(package("dom", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+            package("react", "19.0.0", &[(broken, "^9.0.0")]),
+            package("scheduler", "1.0.0", &[]),
+        ];
+        let result = resolve_npm(&[("plugin", "1.0.0")], graph.clone()).unwrap();
+        assert_eq!(result.selected.len(), 3);
+        assert!(result.selected.contains(&npm_id("react", "18.2.0")));
+
+        // The version that stays needs its dependencies.
+        graph.retain(|package| package.name.as_str() != "dom");
+        graph[0] = with_peers(package("plugin", "1.0.0", &[]), &[("react", "*")]);
+        assert!(resolve_npm(&[("plugin", "1.0.0")], graph).is_err());
+    }
+}
+
+#[test]
 fn packages_that_require_each_other_as_peers_resolve_together() {
     let result = resolve_npm(
         &[("native", "1.0.0")],

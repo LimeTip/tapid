@@ -917,6 +917,47 @@ enum Attempt {
     MissingPeers(AutomaticPeers),
 }
 
+/// Requirements that these added packages have for other automatic peers and that are
+/// not recorded yet.
+fn unrecorded_requirements<F>(
+    added: &[RegistryPackageId],
+    packages: &BTreeMap<RegistryPackageId, PackageVersionMetadata>,
+    automatic: &AutomaticPeers,
+    target_for_dependency: &mut F,
+) -> Result<AutomaticPeers, ResolveError>
+where
+    F: FnMut(&PackageSource, &PackageName) -> Result<(PackageSource, PackageName), String>,
+{
+    let mut unrecorded = AutomaticPeers::new();
+    for id in added {
+        let package = &packages[id];
+        for (peer, requirement) in &package.peer_dependencies {
+            if package.optional_peer_dependencies.contains(peer)
+                || package.dependencies.contains_key(peer)
+            {
+                continue;
+            }
+            let target = target_for_dependency(&id.registry, requirement.package_name(peer))
+                .map_err(ResolveError::RegistryRouting)?;
+            let Some(known) = automatic.get(&target) else {
+                continue;
+            };
+            if !known
+                .get(requirement)
+                .is_some_and(|requirers| requirers.contains_key(id))
+            {
+                unrecorded
+                    .entry(target)
+                    .or_default()
+                    .entry(requirement.clone())
+                    .or_default()
+                    .insert(id.clone(), peer.clone());
+            }
+        }
+    }
+    Ok(unrecorded)
+}
+
 /// Resolves the graph with the given automatic peers, or reports peers to add.
 fn resolve_attempt<F>(
     root_constraints: &RootConstraints,
@@ -997,6 +1038,8 @@ where
     let mut remaining_peers = automatic.iter().collect::<Vec<_>>();
     let mut automatic_providers = BTreeMap::new();
     let mut automatic_peers = BTreeSet::new();
+    // Added packages whose dependencies are not resolved yet.
+    let mut added = Vec::new();
     loop {
         let Some(parent) = queue.pop() else {
             // The declared graph is complete, so its versions can serve these peers. A
@@ -1009,7 +1052,22 @@ where
                 .iter()
                 .position(|(_, requirements)| requirements.values().any(in_graph))
             else {
-                break;
+                if added.is_empty() {
+                    break;
+                }
+                // One added package can narrow the range of another. Learn that before
+                // the dependencies of a version that will be replaced can fail.
+                let narrowed = unrecorded_requirements(
+                    &added,
+                    &selected_packages,
+                    automatic,
+                    target_for_dependency,
+                )?;
+                if !narrowed.is_empty() {
+                    return Ok(Attempt::MissingPeers(narrowed));
+                }
+                queue.append(&mut added);
+                continue;
             };
             let ((registry, name), requirements) = remaining_peers.remove(next);
             let all = requirements.keys().cloned().collect::<BTreeSet<_>>();
@@ -1084,7 +1142,7 @@ where
                     selected_packages.insert(id.clone(), package);
                     automatic_providers.insert((registry.clone(), name.clone()), id.clone());
                     automatic_peers.insert(id.clone());
-                    queue.push(id);
+                    added.push(id);
                 }
                 Err(ResolveError::MissingCandidate { .. } | ResolveError::Conflict { .. })
                     if !candidate_index.contains_key(&(registry.clone(), name.clone())) =>
