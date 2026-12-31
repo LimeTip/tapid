@@ -1822,6 +1822,7 @@ dependencies = [
 name = "tapid-linker"
 version = "0.0.11"
 dependencies = [
+ "proptest",
  "sha2 0.10.9",
  "tapid-core",
  "tapid-manifest",
