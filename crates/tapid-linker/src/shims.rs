@@ -230,14 +230,14 @@ fn installed_under(directory: &std::path::Path, name: &str) -> bool {
 /// Picks the single highest-priority provider of one command.
 fn select_shim(mut providers: Vec<(ShimPriority, ShimEntry)>) -> Result<ShimEntry, PlanError> {
     providers.sort_by(|(left, _), (right, _)| left.cmp(right));
+    // Equal priorities include the path, so one package provides the command twice.
+    let repeated = providers.windows(2).any(|pair| pair[0].0 == pair[1].0);
     let (priority, selected) = providers.pop().expect("a command has a provider");
     let ambiguous = providers.iter().any(|(next, entry)| {
-        *next == priority
-            || (next.direct, next.named_like_command)
-                == (priority.direct, priority.named_like_command)
-                && entry.command != selected.command
+        (next.direct, next.named_like_command) == (priority.direct, priority.named_like_command)
+            && entry.command != selected.command
     });
-    if ambiguous {
+    if repeated || ambiguous {
         return Err(PlanError::ShimCollision(selected.target));
     }
     Ok(selected)
@@ -516,13 +516,22 @@ mod tests {
         for (packages, winner) in [
             (vec![older.clone(), own.clone(), newer.clone()], &own),
             (vec![own.clone(), scoped], &own),
-            (vec![newer.clone(), older], &newer),
+            (vec![newer.clone(), older.clone()], &newer),
         ] {
             let plan =
                 plan_shims(ManagedRoot::new(&root).unwrap(), packages, Platform::Unix).unwrap();
             assert_eq!(plan.entries.len(), 1);
             assert_eq!(plan.entries[0].source, winner.tree_root.join("cli.js"));
         }
+        // A package given twice is an error, also when another one wins.
+        assert!(matches!(
+            plan_shims(
+                ManagedRoot::new(&root).unwrap(),
+                vec![older.clone(), older, newer],
+                Platform::Unix
+            ),
+            Err(PlanError::ShimCollision(_))
+        ));
         std::fs::remove_dir_all(root).unwrap();
     }
 

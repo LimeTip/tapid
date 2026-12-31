@@ -818,11 +818,11 @@ fn perform_install(
             )?
         };
         session.candidate_exclusions = candidate_exclusions;
-        session.outcome.warnings.extend(
-            peer_conflicts
-                .into_iter()
-                .map(|conflict| Warning::PeerDependencyMismatch(Box::new(conflict))),
-        );
+        for conflict in peer_conflicts {
+            session
+                .outcome
+                .bounded_warning(Warning::PeerDependencyMismatch(Box::new(conflict)));
+        }
 
         session
             .outcome

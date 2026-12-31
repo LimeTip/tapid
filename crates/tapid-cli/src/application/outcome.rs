@@ -582,7 +582,7 @@ pub(crate) struct OperationOutcome {
     pub(crate) omitted_warning_codes: std::collections::BTreeSet<&'static str>,
 }
 impl OperationOutcome {
-    pub(crate) fn lifecycle_warning(&mut self, warning: Warning) {
+    pub(crate) fn bounded_warning(&mut self, warning: Warning) {
         if self.warnings.len() < 1024 {
             self.warnings.push(warning);
         } else {

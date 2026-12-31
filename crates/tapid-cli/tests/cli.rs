@@ -3302,14 +3302,16 @@ fn a_local_peer_provider_behind_a_registry_package_is_an_error() {
         // The archives of this fixture are not valid, so no case gets past them.
         assert!(!output.status.success());
         assert!(!dir.join("tapid.lock").exists());
-        String::from_utf8_lossy(&output.stderr)
-            .contains("'plugin@1.0.0' requires the peer 'host' from the local workspace package")
+        String::from_utf8_lossy(&output.stderr).into_owned()
     };
-    assert!(refused());
+    let shadowed = "'plugin@1.0.0' requires the peer 'host' from the local workspace package";
+    let stderr = refused();
+    assert!(stderr.contains(shadowed), "{stderr}");
 
     // Ignored peers need no provider.
     fs::write(dir.join(".npmrc"), "legacy-peer-deps=true").unwrap();
-    assert!(!refused());
+    let stderr = refused();
+    assert!(stderr.contains("cannot read artifact unused"), "{stderr}");
     fs::remove_file(dir.join(".npmrc")).unwrap();
 
     // An alias asks for a particular package, which the local one is not.
@@ -3319,7 +3321,8 @@ fn a_local_peer_provider_behind_a_registry_package_is_an_error() {
         registry.replace(r#""host":"^2""#, r#""host":"npm:app@^2""#),
     )
     .unwrap();
-    assert!(!refused());
+    let stderr = refused();
+    assert!(stderr.contains("no version of app matches ^2"), "{stderr}");
     cleanup(dir);
 }
 
