@@ -1,12 +1,16 @@
 <#
 .SYNOPSIS
-Install Tapid with optional user PATH persistence.
+Install Tapid and make it available in new terminals.
 .DESCRIPTION
-Without -ConfigurePath, stored and process PATH remain unchanged. The installer
-prints a literal command for activation. -ConfigurePath opts into receipt-backed
-user-scope persistence; future sessions must load the updated environment.
+An install into the default directory adds it to the user PATH and to this
+PowerShell session. If that is not possible, the installation still succeeds and
+the installer explains what to do. A custom directory leaves PATH unchanged
+unless -ConfigurePath is given.
 .PARAMETER ConfigurePath
-Persist the install directory in user PATH, preserving existing tokens and kind.
+Also persist a custom install directory in user PATH, preserving existing tokens
+and kind, and report an error if that is not possible.
+.PARAMETER NoModifyPath
+Leave the user PATH and this session's PATH unchanged.
 #>
 [CmdletBinding()]
 param(
@@ -14,7 +18,8 @@ param(
     [string]$SourceRef,
     [string]$InstallDir = (Join-Path $HOME ".local\bin"),
     [string]$Repo = "LimeTip/tapid",
-    [switch]$ConfigurePath
+    [switch]$ConfigurePath,
+    [switch]$NoModifyPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -161,6 +166,7 @@ function Test-AbsolutePath([string]$Path) {
 }
 
 $PathUpdated = $false
+$PathFailed = $false
 # Comparison never rewrites stored tokens or resolves relative paths against cwd.
 function Get-PathComparisonKey([string]$Token, [bool]$Expand = $true) {
     if ([string]::IsNullOrEmpty($Token) -or $Token -match '[\r\n;]' -or $Token -cne $Token.Trim()) { return $null }
@@ -253,10 +259,19 @@ function Set-PathReceiptComplete([string]$Receipt) {
         if ([IO.File]::ReadAllText($state) -cne 'complete') { Fail 'PATH receipt read-back failed' }
     } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force } }
 }
+# Running programs, such as Explorer, start new terminals with their own copy of the
+# environment. Changing any user variable through .NET tells them to reload it.
+function Send-EnvironmentChange {
+    try {
+        $name = 'tapid-installer-' + [guid]::NewGuid().ToString('N')
+        [Environment]::SetEnvironmentVariable($name, '1', 'User')
+        [Environment]::SetEnvironmentVariable($name, [System.Management.Automation.Language.NullString]::Value, 'User')
+    } catch { Write-Warning 'Open programs were not told about the new PATH; sign out and in if new terminals do not find tapid.' }
+}
 function Configure-UserPath([string]$Directory) {
-    if (-not $ConfigurePath) { return }
     $key = Get-PathComparisonKey $Directory $false
     if ($null -eq $key) { Fail "install directory must be a fully qualified literal Windows PATH entry" }
+    if ($Directory.Contains('%')) { Fail 'install directory containing percent characters requires manual PATH activation' }
     $receipt = Join-Path $InstallDir '.tapid-path-v1'
     Assert-PathReceiptLocation $receipt $true
     $current = Read-UserPath
@@ -285,18 +300,41 @@ function Configure-UserPath([string]$Directory) {
     if ($values.inserted -ceq '0') { $after.Present = $before.Present }
     $current = Read-UserPath
     if (Test-PathSnapshot $current $after) { }
-    elseif ($values.state -ceq 'pending' -and (Test-PathSnapshot $current $before)) { Write-UserPath $after }
+    elseif ($values.state -ceq 'pending' -and (Test-PathSnapshot $current $before)) { Write-UserPath $after; Send-EnvironmentChange }
+    elseif ($values.state -ceq 'complete' -and $current.Value.Split([char]59) -ccontains $Directory) {
+        # Other programs edit the user PATH too. The directory is still there, so nothing needs to change.
+        $script:PathUpdated = $true
+        return
+    }
     else { Fail 'user PATH changed since the ownership receipt; preserving edits' }
     if (-not (Test-PathSnapshot (Read-UserPath) $after)) { Fail 'user PATH read-back verification failed' }
     Set-PathReceiptComplete $receipt
     $script:PathUpdated = $true
 }
+# A default installation is still useful when the user PATH cannot be changed safely.
+function Update-Path {
+    if (-not $ConfigurePath -and -not $DefaultPathUpdate) { return }
+    try {
+        Configure-UserPath $InstallDir
+    } catch {
+        Write-Warning "Tapid was installed, but the user PATH could not be updated: $($_.Exception.Message)"
+        if ($ConfigurePath) { throw }
+        $script:PathFailed = $true
+        return
+    }
+    if (-not $ConfigurePath -and @($env:Path -split ';') -inotcontains $InstallDir) { $env:Path = $InstallDir + ';' + $env:Path }
+}
 function Print-PathGuidance {
-    if ($PathUpdated) { Write-Output "User PATH persistence verified. Future sessions must load the updated user environment." }
-    Write-Output "To activate Tapid in this PowerShell session, run:"
-    $literal = $InstallDir.Replace("'", "''")
-    $quoted = "'" + $literal + "'"
-    Write-Output ('$env:Path = $(if (@($env:Path -split '';'' ) -icontains ' + $quoted + ') { $env:Path } elseif ($null -eq $env:Path) { ' + $quoted + ' } else { ' + $quoted + ' + '';'' + $env:Path })')
+    if ($PathUpdated) { Write-Output 'New terminals will find tapid through your user PATH.' }
+    elseif ($PathFailed) { Write-Output "To let new terminals find tapid, add this folder to Path in 'Edit environment variables for your account':`n`n  $InstallDir`n" }
+    else { Write-Output 'PATH was not changed, so new terminals may not find tapid.' }
+    if (@($env:Path -split ';') -icontains $InstallDir) {
+        Write-Output 'Run tapid --version to check the installation.'
+    } else {
+        Write-Output "To use tapid in this PowerShell session, run:`n"
+        Write-Output ('  $env:Path = ''' + $InstallDir.Replace("'", "''") + ';'' + $env:Path')
+        Write-Output ''
+    }
 }
 function Test-RegularDestination([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Any)) { return }
@@ -307,6 +345,8 @@ function Test-RegularDestination([string]$Path) {
 }
 
 if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z') { Fail "repository must be OWNER/REPO" }
+if ($ConfigurePath -and $NoModifyPath) { Fail 'use either -ConfigurePath or -NoModifyPath, not both' }
+$DefaultPathUpdate = -not $NoModifyPath -and $InstallDir -ieq (Join-Path $HOME '.local\bin')
 if ($ConfigurePath -and $InstallDir.Contains('%')) { Fail 'install directory containing percent characters requires manual PATH activation' }
 if ($InstallDir -match ';') { Fail "install directory must not contain the PATH delimiter" }
 if (-not (Test-AbsolutePath $InstallDir)) { Fail "install directory must be an absolute path" }
@@ -342,12 +382,7 @@ if (-not [string]::IsNullOrEmpty($SourceRef)) {
         [IO.File]::WriteAllBytes($stagedMarker, [Text.Encoding]::ASCII.GetBytes("tapid-managed-v1`n"))
         Move-Item -LiteralPath $stagedMarker -Destination (Join-Path $InstallDir ".tapid-managed") -Force
         Move-Item -LiteralPath $staged -Destination $destination -Force
-        try {
-            Configure-UserPath $InstallDir
-        } catch {
-            Write-Warning "Tapid was installed, but the user PATH could not be updated: $($_.Exception.Message)"
-            throw
-        }
+        Update-Path
         Write-Output "Installed Tapid from $SourceRef into $destination"
         Print-PathGuidance
         exit 0
@@ -479,12 +514,7 @@ try {
     [IO.File]::WriteAllBytes($stagedMarker, [Text.Encoding]::ASCII.GetBytes("tapid-managed-v1`n"))
     Move-Item -LiteralPath $stagedMarker -Destination (Join-Path $InstallDir ".tapid-managed") -Force
     Move-Item -LiteralPath $staged -Destination $destination -Force
-    try {
-        Configure-UserPath $InstallDir
-    } catch {
-        Write-Warning "Tapid was installed, but the user PATH could not be updated: $($_.Exception.Message)"
-        throw
-    }
+    Update-Path
     Write-Output "Installed Tapid v$Version into $destination"
     Print-PathGuidance
 } finally {

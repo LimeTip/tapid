@@ -56,8 +56,11 @@ used as ownership evidence. Other target-set changes remain refused.
 Unreceipted two-profile blocks are also refused. Legacy cleanup searches bounded
 default locations with exact payload checks.
 
-Windows changes the user PATH only through `-ConfigurePath`, with direct literal
-PowerShell activation guidance and no implicit process activation. Comparison
+A default Windows install updates the user PATH and the current session, and
+tells running programs that the environment changed. `-NoModifyPath` turns this
+off, and a failed update does not fail the installation. A custom directory
+requires `-ConfigurePath`, which reports a failure as an error and does not
+activate the current session. Comparison
 keys normalize case, slash direction and trailing separators for fully qualified
 paths; stored tokens, empty segments, ordering and registry String/ExpandString
 kinds remain intact. Environment-variable tokens are compared only after a
@@ -71,8 +74,9 @@ present, kind, inserted, state. It is staged before the registry write; pending
 before/after snapshots reconcile on retry and completion follows read-back.
 Readers reject unknown fields, unsupported versions, inconsistent snapshots,
 reparse points and foreign ownership. Uninstall restores an exact unchanged
-owned snapshot and preserves pre-existing equivalents. Conflicting edits retain
-the receipt and return an error; remove the conflict before retrying. Missing
+owned snapshot and preserves pre-existing equivalents. After other edits it
+removes only the single recorded entry; several matching entries retain the
+receipt and return an error, so remove the duplicates before retrying. Missing
 executables do not skip cleanup. Receipt parsers are deliberately repeated in
 the standalone scripts so generated installers need no sibling files.
 
@@ -734,7 +738,7 @@ pwsh -NoProfile -NonInteractive -File 'C:\Reviewed installers\detect-version.ps1
 
 | Operation | Scope, effects, and result |
 | --- | --- |
-| Install selected version | Executing user's context. Explicit absolute destination avoids reliance on PATH discovery. On Unix, the default destination is added to PATH in startup files unless `--no-modify-path` is given; a custom destination requires `--configure-path`. Windows requires `-ConfigurePath` for any destination. When PATH is left unchanged, installers print activation guidance. Windows can report persistence failure after installing bytes. No input prompt or dedicated silent switch. |
+| Install selected version | Executing user's context. Explicit absolute destination avoids reliance on PATH discovery. On Unix, the default destination is added to PATH in startup files unless `--no-modify-path` is given; a custom destination requires `--configure-path`. Windows adds the default destination to the user PATH and the current session unless `-NoModifyPath` is given; a custom destination requires `-ConfigurePath`. When PATH is left unchanged, installers print activation guidance. Windows can report persistence failure after installing bytes. No input prompt or dedicated silent switch. |
 | Repeat install | Selected-version fixtures preserve managed executable and marker bytes. Native policy rejects changed bytes at the same version. This is not a universal package-manager idempotency guarantee. |
 | Upgrade / inspect | Invoke the installed executable by absolute path. Application success/failure is 0/1; argument parsing errors use the CLI parser's separate nonzero behavior. Dry-run does not replace the executable or persist recovery state. An unchanged verified upgrade reports already current. |
 | Uninstall | Existing [shell](../scripts/uninstall.sh) and [PowerShell](../scripts/uninstall.ps1) scripts require an owned marker for an installed binary. On Unix, a valid PATH receipt also permits cleanup after interrupted activation when both binary and marker are absent. Successful removal deletes the executable and marker, preserving durable release state and project files. Unix profile cleanup runs before binary removal; unsafe profile state preserves the installation and receipt; restore the exact receipted profile snapshot and retry cleanup. Conflicting edits retain the receipt and fail closed. After successful cleanup, another uninstall rejects the missing marker. Uninstall is not transactional. |

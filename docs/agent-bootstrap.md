@@ -49,7 +49,7 @@ independent binaries; a shared verified store is a separate, deliberate choice.
 
 ## Windows PowerShell
 
-Use a new task-owned directory and keep PATH changes in the current process. The hosted installer changes persistent User PATH only when `-ConfigurePath` is supplied; this recipe omits that switch, so its `$env:Path` assignment is process-local. Without `-ConfigurePath`, the installer leaves stored and process PATH unchanged.
+Use a new task-owned directory and keep PATH changes in the current process. For a custom install directory, the hosted installer leaves stored and process PATH unchanged unless `-ConfigurePath` is supplied; this recipe omits that switch, so its `$env:Path` assignment is process-local.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
