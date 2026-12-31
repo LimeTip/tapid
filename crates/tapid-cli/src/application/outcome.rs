@@ -526,13 +526,19 @@ impl fmt::Display for Warning {
             );
         }
         if let Self::PeerDependencyMismatch(conflict) = self {
+            // The package wrote this range, and it may hold text that no parser accepted.
+            let requirement = conflict
+                .requirement
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect::<String>();
             return write!(
                 f,
                 "{}@{} expects {} {}, but gets {}; it may not work as intended",
                 conflict.package.name,
                 conflict.package.version,
                 conflict.peer,
-                conflict.requirement,
+                requirement,
                 conflict.provider.version
             );
         }
@@ -669,6 +675,28 @@ impl Error for OperationFailure {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_peer_warning_does_not_print_control_characters_of_a_package() {
+        let id = |name: &str, version: &str| {
+            tapid_registry_client::RegistryPackageId::from_source(
+                "https://registry.npmjs.org".parse().unwrap(),
+                name.parse().unwrap(),
+                version.parse().unwrap(),
+            )
+        };
+        let warning =
+            super::Warning::PeerDependencyMismatch(Box::new(tapid_resolver::PeerConflict {
+                package: id("plugin", "1.0.0"),
+                peer: "react".parse().unwrap(),
+                requirement: "^19 || \u{1b}[2J".into(),
+                provider: id("react", "18.0.0"),
+            }));
+        assert_eq!(
+            warning.to_string(),
+            "plugin@1.0.0 expects react ^19 || [2J, but gets 18.0.0; it may not work as intended"
+        );
+    }
+
     use super::*;
 
     #[test]

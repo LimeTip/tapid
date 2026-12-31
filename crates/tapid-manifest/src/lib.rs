@@ -514,6 +514,19 @@ mod tests {
             .unwrap();
         let error = Workspace::discover(project.path()).unwrap_err();
         assert!(error.contains("'name' must be a string"), "{error}");
+
+        // The unnamed root takes no name from a member.
+        let unnamed = PackageManifest::parse("{}").unwrap().name().to_string();
+        project
+            .write(
+                "packages/a/package.json",
+                format!(r#"{{"name":"{unnamed}"}}"#).as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(
+            Workspace::discover(project.path()).unwrap().members().len(),
+            1
+        );
     }
 
     #[test]

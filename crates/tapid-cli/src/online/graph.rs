@@ -457,6 +457,7 @@ pub(super) fn resolve_package_graph(
     let (resolution, (records, candidate_exclusions)) =
         nested_overrides::settle(&nested, |active| {
             fixes.start_round();
+            local_peers.borrow_mut().clear();
             resolution::resolve_with_preferences(
                 &roots,
                 |parent, dependency| registry_config.registry_for_dependency(parent, dependency),

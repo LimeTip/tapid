@@ -1082,6 +1082,56 @@ fn optional_dependency_for_another_platform_is_not_replaced_by_an_older_version(
 }
 
 #[test]
+fn a_locked_optional_dependency_stays_when_a_newer_version_is_for_another_platform() {
+    let id = |name: &str| (NPM.parse().unwrap(), name.parse().unwrap());
+    let (registry, app) = id("app");
+    let roots = [Dependency::new(registry, app, "*".parse().unwrap())];
+    let native = |version: &str, os: &[&str]| {
+        let mut package = named_record("native", version, &[]);
+        package.platform.os = os.iter().map(ToString::to_string).collect();
+        package
+    };
+    for (locked, installed) in [(true, Some("1.0.0")), (false, None)] {
+        let (registry, name) = id("native");
+        let mut preferred = tapid_resolver::ResolutionPreferences::default();
+        if locked {
+            preferred
+                .versions
+                .insert((registry, name, "1.0.0".parse().unwrap()));
+        }
+        let (resolution, _, _) = super::resolution::resolve_with_preferences(
+            &roots,
+            |parent, _| Ok(parent.clone()),
+            &BTreeMap::new(),
+            |_, name| {
+                if name.as_str() == "native" {
+                    return Ok(vec![native("1.0.0", &[]), native("1.1.0", &["plan9"])]);
+                }
+                let mut package = named_record("app", "1.0.0", &[]);
+                package
+                    .optional_dependencies
+                    .insert("native".into(), "^1".into());
+                Ok(vec![package])
+            },
+            &preferred,
+            Vec::new(),
+            Default::default(),
+            |_| Vec::new(),
+            |_, _| Default::default(),
+            |_| {},
+            |_| Ok(BTreeSet::new()),
+        )
+        .unwrap();
+        let selected = resolution
+            .selected
+            .iter()
+            .find(|id| id.name.as_str() == "native")
+            .map(|id| id.version.to_string());
+        assert_eq!(selected.as_deref(), installed);
+    }
+}
+
+#[test]
 fn incremental_resolution_fetches_and_selects_compatible_optional_dependencies() {
     let roots = vec![Dependency::new(
         NPM.parse().unwrap(),

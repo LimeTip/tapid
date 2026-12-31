@@ -157,7 +157,10 @@ impl Workspace {
         paths.sort();
         paths.dedup();
         let mut members = Vec::new();
-        let mut names = BTreeSet::from([root.name().to_string()]);
+        let mut names = BTreeSet::new();
+        if root.name_declared {
+            names.insert(root.name().to_string());
+        }
         let mut declared_folders = Vec::new();
         let mut seen = paths.iter().cloned().collect::<BTreeSet<_>>();
         let mut folders = folder_dependencies(&project_dir, &root)?;

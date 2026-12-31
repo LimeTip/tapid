@@ -1666,6 +1666,57 @@ fn one_package_reached_through_parents_with_different_peer_providers_is_rejected
 }
 
 #[test]
+fn different_peer_providers_outside_the_range_are_rejected_too() {
+    let graph = |right: &str| {
+        vec![
+            package("left", "1.0.0", &[("react", "17.0.0"), ("plugin", "1.0.0")]),
+            package("right", "1.0.0", &[("react", right), ("plugin", "1.0.0")]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "17.0.0", &[]),
+            package("react", "19.0.0", &[]),
+        ]
+    };
+    let roots = [("left", "1.0.0"), ("right", "1.0.0")];
+    let error = resolve_npm(&roots, graph("19.0.0")).unwrap_err();
+    assert!(
+        error.to_string().contains("ambiguous peer provider"),
+        "{error}"
+    );
+    // One provider for both is shared, with a warning.
+    let shared = resolve_npm(&roots, graph("17.0.0")).unwrap();
+    assert_eq!(shared.peer_conflicts.len(), 1);
+}
+
+#[test]
+fn a_peer_mapped_to_another_package_name_does_not_retry_forever() {
+    let source = "https://registry.npmjs.org";
+    let result = resolve_graph_with_targets(
+        &[dep(source, "plugin", "1.0.0"), dep(source, "host", "1.0.0")],
+        &[registry(
+            source,
+            vec![
+                with_peers(package("plugin", "1.0.0", &[]), &[("host", "*")]),
+                package("host", "1.0.0", &[]),
+                package("other-host", "1.0.0", &[]),
+            ],
+        )],
+        Default::default(),
+        |registry, name| {
+            let name = match name.as_str() {
+                "host" => "other-host".parse().unwrap(),
+                _ => name.clone(),
+            };
+            Ok((registry.clone(), name))
+        },
+        &ResolutionPreferences::default(),
+    );
+    assert!(
+        matches!(result, Err(ResolveError::PeerDependency { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn an_optional_peer_with_different_providers_uses_the_newest_that_suits_it() {
     // Two versions of jest share jest-pnp-resolver, whose peer jest-resolve is optional.
     let mut resolver = with_peers(package("pnp", "1.0.0", &[]), &[("resolve", "<31")]);

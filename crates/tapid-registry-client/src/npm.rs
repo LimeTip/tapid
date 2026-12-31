@@ -521,7 +521,7 @@ pub(super) fn parse_npm_object(
 }
 
 /// Names of the dependencies inside the archive. npm accepts both spellings, and `true`
-/// for every dependency, which does not include peers.
+/// for every dependency. It never packs a package that is only a peer, even when listed.
 fn bundled_dependencies<'a>(
     version: &serde_json::Map<String, serde_json::Value>,
     dependencies: impl Iterator<Item = &'a String>,
@@ -531,10 +531,9 @@ fn bundled_dependencies<'a>(
         .or_else(|| version.get("bundledDependencies"));
     match value {
         Some(serde_json::Value::Bool(true)) => dependencies.cloned().collect(),
-        Some(serde_json::Value::Array(names)) => names
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(str::to_owned)
+        Some(serde_json::Value::Array(names)) => dependencies
+            .filter(|name| names.iter().any(|bundled| bundled == name.as_str()))
+            .cloned()
             .collect(),
         _ => BTreeSet::new(),
     }
@@ -1081,12 +1080,11 @@ mod tests {
             selected,
             [
                 vec!["inside-peer"],
-                vec!["outside"],
-                vec!["outside"],
+                vec!["outside", "inside-peer"],
+                vec!["outside", "inside-peer"],
                 vec!["inside", "outside", "inside-optional", "inside-peer"],
             ]
         );
-        assert!(artifacts[1].optional_peer_dependencies.is_empty());
     }
 
     #[test]

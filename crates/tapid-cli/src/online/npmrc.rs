@@ -21,10 +21,18 @@ fn setting(text: &str) -> bool {
         }
         let (key, value) = line.split_once('=').unwrap_or((line, "true"));
         if key.trim() == "legacy-peer-deps" {
-            enabled = value.trim().trim_matches(['"', '\'']) == "true";
+            enabled = unquoted(value.trim()) == "true";
         }
     }
     enabled
+}
+
+/// The value inside quotes, or the text before a comment.
+fn unquoted(value: &str) -> &str {
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or_else(|| value.split([';', '#']).next().unwrap_or_default().trim())
 }
 
 #[cfg(test)]
@@ -38,6 +46,8 @@ mod tests {
             "// text\n; note\n legacy-peer-deps = \"true\" \r\n",
             "legacy-peer-deps",
             "legacy-peer-deps=false\nlegacy-peer-deps=true",
+            "legacy-peer-deps=true # note",
+            "legacy-peer-deps=true;note",
         ] {
             assert!(setting(enabled), "{enabled}");
         }
@@ -47,6 +57,8 @@ mod tests {
             "legacy-peer-deps=false",
             "legacy-peer-deps=true\nlegacy-peer-deps=false",
             "[other]\nlegacy-peer-deps=true",
+            "legacy-peer-deps=false # true",
+            "legacy-peer-deps=\"true # note\"",
         ] {
             assert!(!setting(disabled), "{disabled}");
         }

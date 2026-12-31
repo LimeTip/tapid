@@ -266,12 +266,15 @@ pub(super) fn optional_preference(record: &PackageRecord) -> (bool, &PackageVers
     )
 }
 
+/// `locked` versions keep an optional dependency that a newer version would drop.
+#[allow(clippy::too_many_arguments)]
 fn insert_records<F>(
     records: &mut BTreeMap<PackageRecordKey, PackageRecord>,
     normalized: &mut NormalizedRecords,
     metadata: &mut Vec<RegistryMetadata>,
     overrides: &BTreeMap<PackageName, Requirement>,
     malware: &BTreeSet<PackageRecordKey>,
+    locked: &BTreeSet<(PackageSource, PackageName, PackageVersion)>,
     packages: Vec<PackageRecord>,
     registry_for_dependency: &mut F,
 ) -> Result<(), String>
@@ -320,7 +323,7 @@ where
 
     // Platform packages have thousands of versions, and each version of their parent names
     // one of them, so the usable versions of a package are collected once.
-    let mut usable = BTreeMap::<(String, String), BTreeMap<&str, &PackageRecord>>::new();
+    let mut usable = BTreeMap::<(String, String), BTreeMap<&str, (bool, &PackageRecord)>>::new();
     let mut candidate_matches =
         |registry: &PackageSource, name: &PackageName, requirement: &Requirement| {
             let usable = usable
@@ -330,10 +333,17 @@ where
                         .range((registry.clone(), name.clone(), String::new())..)
                         .take_while(|(key, _)| key.0 == *registry && key.1 == *name)
                         .filter(|(key, _)| normalized.get(*key).is_some_and(usable_somewhere))
-                        .map(|(key, record)| (key.2.as_str(), record))
+                        .map(|(key, record)| {
+                            let identity = (
+                                record.registry.clone(),
+                                record.name.clone(),
+                                record.version.clone(),
+                            );
+                            (key.2.as_str(), (locked.contains(&identity), record))
+                        })
                         .collect()
                 });
-            let matches = |candidate: &&PackageRecord| {
+            let matches = |(_, candidate): &&(bool, &PackageRecord)| {
                 requirement.matches_tagged_version(&candidate.version, &candidate.dist_tags)
             };
             // An exact requirement usually names its version directly.
@@ -344,9 +354,9 @@ where
                     usable
                         .values()
                         .filter(|candidate| matches(candidate))
-                        .max_by_key(|candidate| optional_preference(candidate))
+                        .max_by_key(|(locked, candidate)| (*locked, optional_preference(candidate)))
                 })
-                .is_some_and(|candidate| current_platform_matches(&candidate.platform))
+                .is_some_and(|(_, candidate)| current_platform_matches(&candidate.platform))
         };
 
     let mut additions = BTreeMap::<PackageSource, Vec<PackageVersionMetadata>>::new();
@@ -777,6 +787,7 @@ where
         &mut metadata,
         overrides,
         &malware,
+        &preferred.versions,
         seed,
         &mut registry_for_dependency,
     )?;
@@ -806,6 +817,7 @@ where
                     &mut metadata,
                     overrides,
                     &malware,
+                    &preferred.versions,
                     released,
                     &mut registry_for_dependency,
                 )?;
@@ -858,6 +870,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         wave,
                         &mut registry_for_dependency,
                     )?;
@@ -871,6 +884,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         released,
                         &mut registry_for_dependency,
                     )?;
@@ -920,6 +934,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         known_records,
                         &mut registry_for_dependency,
                     )?;
@@ -942,6 +957,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         held,
                         &mut registry_for_dependency,
                     )?;
@@ -993,6 +1009,7 @@ where
                     &mut metadata,
                     overrides,
                     &malware,
+                    &preferred.versions,
                     wave,
                     &mut registry_for_dependency,
                 )?;
@@ -1031,6 +1048,7 @@ where
                     &mut metadata,
                     overrides,
                     &malware,
+                    &preferred.versions,
                     fetch(&registry, &name)?,
                     &mut registry_for_dependency,
                 )?;
@@ -1061,6 +1079,7 @@ where
                             &mut metadata,
                             overrides,
                             &malware,
+                            &preferred.versions,
                             fetch(&provider.registry, actual_name)?,
                             &mut registry_for_dependency,
                         )?;
@@ -1096,6 +1115,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         fetch(&registry, &name)?,
                         &mut registry_for_dependency,
                     )?;

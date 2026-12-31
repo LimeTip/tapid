@@ -177,7 +177,7 @@ pub fn plan_shims(
             let priority = ShimPriority {
                 direct: package.direct,
                 named_like_command: manifest.name().as_str() == target.command,
-                own_name: package.tree_root.ends_with(manifest.name().as_str()),
+                own_name: installed_under(&package.tree_root, manifest.name().as_str()),
                 version: manifest.version(),
                 first_path: std::cmp::Reverse(package.tree_root.clone()),
             };
@@ -216,6 +216,15 @@ struct ShimPriority {
     own_name: bool,
     version: tapid_core::PackageVersion,
     first_path: std::cmp::Reverse<PathBuf>,
+}
+
+/// Whether a package directory carries exactly `name`, including any scope.
+fn installed_under(directory: &std::path::Path, name: &str) -> bool {
+    let in_scope = directory
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .is_some_and(|parent| parent.to_string_lossy().starts_with('@'));
+    directory.ends_with(name) && in_scope == name.starts_with('@')
 }
 
 /// Picks the single highest-priority provider of one command.
@@ -503,8 +512,10 @@ mod tests {
         let own = version("typescript", "3.9.0");
         let older = version("typescript-old", "1.8.0");
         let newer = version("typescript-new", "5.9.0");
+        let scoped = version("@alias/typescript", "5.9.0");
         for (packages, winner) in [
             (vec![older.clone(), own.clone(), newer.clone()], &own),
+            (vec![own.clone(), scoped], &own),
             (vec![newer.clone(), older], &newer),
         ] {
             let plan =

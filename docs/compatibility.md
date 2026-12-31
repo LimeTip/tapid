@@ -22,7 +22,7 @@ manifest does not change; the package appears in `tapid.lock` and in install pre
 - When only some of a package's parents supply the peer, that provider is used for all
   of them. When parents supply different providers, an optional peer uses the newest one
   in its range. A required peer uses the one provider in its range, and fails when
-  several are.
+  several are, or when the providers differ and none is.
 
 ### Providers outside the declared range
 

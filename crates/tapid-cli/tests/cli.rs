@@ -3218,6 +3218,56 @@ fn legacy_peer_deps_in_npmrc_ignores_peers_of_installed_packages() {
 }
 
 #[test]
+fn an_override_of_a_direct_alias_is_refused_before_installing() {
+    let project = tapid_test_support::TempProject::new("direct-alias-override").unwrap();
+    project
+        .write(
+            "package.json",
+            br#"{"name":"demo","version":"1.0.0","dependencies":{"tool":"npm:real@1"},"overrides":{"tool":"npm:other@2"}}"#,
+        )
+        .unwrap();
+    let output = run(project.path(), &["install", "--offline"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unsupported direct dependency override for 'tool'"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_local_package_that_a_nested_override_replaces_as_a_peer_is_not_missed() {
+    let project = tapid_test_support::TempProject::new("nested-override-local-peer").unwrap();
+    let write = |path: &str, text: &str| project.write(path, text.as_bytes()).unwrap();
+    write(
+        "package.json",
+        r#"{"name":"demo","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"app":"1.0.0"},"overrides":{"plugin":{"host":"^1"}}}"#,
+    );
+    write(
+        "packages/host/package.json",
+        r#"{"name":"host","version":"2.0.0"}"#,
+    );
+    // Only the override makes `app` the provider of the peer.
+    write(
+        "registry.json",
+        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"app","version":"1.0.0","artifact":"unused","dependencies":{"host":"^1","plugin":"1.0.0"}},{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"^2"}},{"registry":"https://registry.npmjs.org","name":"host","version":"1.0.0","artifact":"unused"}]}"#,
+    );
+    let output = run(
+        project.path(),
+        &[
+            "install",
+            "--allow-unverified-registry-artifacts",
+            "--store-dir",
+            project.path().join("store").to_str().unwrap(),
+            "--registry-fixture",
+            project.path().join("registry.json").to_str().unwrap(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The archives of this fixture are not valid, so resolution is as far as it gets.
+    assert!(stderr.contains("cannot read artifact unused"), "{stderr}");
+}
+
+#[test]
 fn a_local_peer_provider_behind_a_registry_package_is_an_error() {
     let dir = temp_dir("shadowed-local-peer");
     fs::create_dir_all(dir.join("packages/host")).unwrap();
@@ -3384,11 +3434,10 @@ fn a_nested_override_is_installed_and_replayed() {
                 .find(|(key, _)| key.contains(&format!("|{parent}@")))
                 .unwrap();
             let shared = package["dependencies"].to_string();
-            if shared.contains("shared@2.0.0") {
-                2
-            } else {
-                1
-            }
+            [1, 2]
+                .into_iter()
+                .find(|major| shared.contains(&format!("shared@{major}.0.0")))
+                .unwrap_or_else(|| panic!("{parent} has no shared dependency: {shared}"))
         })
     };
 

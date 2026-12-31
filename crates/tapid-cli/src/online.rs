@@ -1369,12 +1369,14 @@ fn workspace_root_resolution(
                 local_package.clone(),
                 format!("registry:{registry}|{package}"),
             )?;
-            if overrides
-                .get(&package)
-                .is_some_and(|override_requirement| override_requirement.raw != requirement.raw)
-            {
+            // An alias can be overridden by either name.
+            if let Some(name) = [&local_package, &package].into_iter().find(|name| {
+                overrides
+                    .get(name)
+                    .is_some_and(|override_requirement| override_requirement.raw != requirement.raw)
+            }) {
                 return Err(format!(
-                    "unsupported direct dependency override for '{package}': npm requires the override range to match the declared dependency range"
+                    "unsupported direct dependency override for '{name}': npm requires the override range to match the declared dependency range"
                 ));
             }
             direct_root_identities.insert((registry.clone(), package.clone()));

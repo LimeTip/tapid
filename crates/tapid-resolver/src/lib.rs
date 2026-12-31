@@ -1381,7 +1381,8 @@ where
                     found.into_iter().partition(|found| satisfies(found));
                 // An optional peer only extends the package, so any version in its range
                 // will do. A required one can hold state that must not be shared wrongly.
-                if usable.len() > 1 && !optional {
+                // The same holds when none is in range: they would still be split.
+                if !optional && (usable.len() > 1 || usable.is_empty() && unusable.len() > 1) {
                     return Err(ResolveError::RegistryRouting(format!(
                         "ambiguous peer provider for {peer} required by {id}: its parents select different providers"
                     )));
@@ -1402,7 +1403,12 @@ where
                     })
                     .peekable();
                 let key = (root.registry.clone(), peer.clone(), root.name.clone());
-                let compatible = keys.peek().is_some()
+                // Asking again for a range that this attempt already has changes nothing.
+                let asked = narrowed
+                    .get(&key)
+                    .is_some_and(|requirements| requirements.contains(requirement));
+                let compatible = !asked
+                    && keys.peek().is_some()
                     && (!requirement.is_alias() || requirement.package_name(peer) == &root.name)
                     && keys.all(|(_, declared)| {
                         let requirements = declared
