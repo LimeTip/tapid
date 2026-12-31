@@ -273,6 +273,56 @@ mod tests {
     }
 
     #[test]
+    fn a_released_fix_stays_available_when_its_metadata_arrives_again() {
+        let fix = advisory("critical", "1.0.1", NOW - HOUR);
+        let lookup = SecurityFixLookup::answering(move |queries| {
+            let answer = |query: &FixQuery| {
+                let named = query.version == fix.version;
+                named.then(|| fix.clone()).into_iter().collect()
+            };
+            Ok(queries.iter().map(answer).collect())
+        });
+        let config = RegistryConfig::from_toml("")
+            .unwrap()
+            .with_security_fixes(&lookup);
+        let history = judged(releases(), &config)
+            .into_values()
+            .collect::<Vec<_>>();
+        let mut host = timed("host", "1.0.0", 0);
+        host.optional_dependencies.insert("pkg".into(), "^1".into());
+        let roots = [("pkg", "1.0.1"), ("host", "1.0.0")].map(|(name, range)| {
+            let registry = host.registry.clone();
+            Dependency::new(registry, name.parse().unwrap(), range.parse().unwrap())
+        });
+        let mut review = SecurityFixReview::new(&config, NOW);
+        // An update starts from the history of the package it names.
+        let seed = history.iter().cloned().chain([host.clone()]).collect();
+        let (_, records, _) = resolve_with_preferences(
+            &roots,
+            |parent, _| Ok(parent.clone()),
+            &BTreeMap::new(),
+            |_, name| {
+                assert_eq!(name.as_str(), "pkg");
+                Ok(history.clone())
+            },
+            &Default::default(),
+            seed,
+            Default::default(),
+            |records| review.release(records),
+            |_, _| Default::default(),
+            |_| {},
+            |_| Ok(BTreeSet::new()),
+        )
+        .unwrap();
+        let hold = |version: &str| {
+            let key = (NPM.to_owned(), "pkg".to_owned(), version.to_owned());
+            records[&key].release_age_hold
+        };
+        assert_eq!(hold("1.0.1"), ReleaseAgeHold::None);
+        assert_eq!(hold("1.0.2"), ReleaseAgeHold::Cooldown);
+    }
+
+    #[test]
     fn a_fix_that_lost_its_provenance_stays_held_back() {
         let mut records = releases();
         records[1].provenance_hold = ProvenanceHold::Downgrade;

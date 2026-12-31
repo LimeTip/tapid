@@ -307,7 +307,6 @@ impl RegistryConfig {
         self.release_age.as_ref().filter(|policy| policy.runs())
     }
 
-    #[cfg(test)]
     pub(crate) fn release_age_report(&self) -> Option<tapid_policy::release_age::ReleaseAgeReport> {
         self.release_age_sink.report()
     }

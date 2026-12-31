@@ -62,6 +62,8 @@ pub(crate) enum NotChecked {
     OtherSource,
     VersionNotFound,
     PublicationTimeUnknown,
+    /// Blocked by the cooldown, which a security fix may skip.
+    SecurityFixUnknown,
     AdvisoryUnsupported,
 }
 
@@ -71,6 +73,7 @@ impl NotChecked {
             Self::OtherSource => "OTHER_SOURCE",
             Self::VersionNotFound => "VERSION_NOT_FOUND",
             Self::PublicationTimeUnknown => "PUBLICATION_TIME_UNKNOWN",
+            Self::SecurityFixUnknown => "SECURITY_FIX_UNKNOWN",
             Self::AdvisoryUnsupported => "ADVISORY_UNSUPPORTED",
         }
     }
@@ -328,6 +331,9 @@ fn evaluate(inventory: NpmLockInventory, answers: Option<&Answers>) -> LockfileF
                             if rules.time_unknown {
                                 not_checked(NotChecked::PublicationTimeUnknown);
                             }
+                            if rules.fix_unknown {
+                                not_checked(NotChecked::SecurityFixUnknown);
+                            }
                         }
                         None => not_checked(NotChecked::VersionNotFound),
                     }
@@ -443,6 +449,7 @@ mod tests {
                 let rules = PublicNpmRules {
                     blocked,
                     time_unknown: false,
+                    fix_unknown: false,
                 };
                 (identity.clone(), rules)
             })

@@ -26,10 +26,13 @@ pub(crate) struct PublicNpmRules {
     pub(crate) blocked: Vec<&'static str>,
     /// The registry gave no publication time, so a rule could not decide.
     pub(crate) time_unknown: bool,
+    /// The cooldown holds the version back, and OSV could not say whether it is a
+    /// security fix that need not wait.
+    pub(crate) fix_unknown: bool,
 }
 
 /// Evaluate exact public npm `(name, version)` pairs. A version npm does not list is
-/// absent from the result. Any failed lookup fails the whole evaluation.
+/// absent from the result. Any failed registry lookup fails the whole evaluation.
 pub(crate) fn check_public_npm(
     packages: &[(String, String)],
 ) -> Result<BTreeMap<(String, String), PublicNpmRules>, OperationalError> {
@@ -78,20 +81,44 @@ pub(crate) fn check_public_npm(
             .iter()
             .any(|(_, rules)| rules.blocked.contains(&REASON_COOLDOWN))
         {
-            waiting.extend(records.into_iter().map(|record| {
-                let (source, name) = (record.registry.to_string(), record.name.to_string());
-                ((source, name, record.version.to_string()), record)
-            }));
+            waiting.extend(keyed(records));
         }
         results.extend(rules);
     }
-    for record in SecurityFixReview::new(&config, now).release(&waiting) {
+    apply_security_fixes(&mut results, &waiting, &config, now);
+    Ok(results)
+}
+
+type Results = BTreeMap<(String, String), PublicNpmRules>;
+
+/// Lifts the cooldown of versions that fix a serious vulnerability.
+fn apply_security_fixes(
+    results: &mut Results,
+    waiting: &Records,
+    config: &RegistryConfig,
+    now: i64,
+) {
+    for record in SecurityFixReview::new(config, now).release(waiting) {
         if let Some(rules) = results.get_mut(&(record.name.to_string(), record.version.to_string()))
         {
             rules.blocked.retain(|code| *code != REASON_COOLDOWN);
         }
     }
-    Ok(results)
+    let unanswered = config
+        .release_age_report()
+        .is_some_and(|report| report.fast_path_unavailable.is_some());
+    for rules in results.values_mut() {
+        rules.fix_unknown = unanswered && rules.blocked.contains(&REASON_COOLDOWN);
+    }
+}
+
+fn keyed(
+    records: Vec<PackageRecord>,
+) -> impl Iterator<Item = (super::PackageRecordKey, PackageRecord)> {
+    records.into_iter().map(|record| {
+        let (source, name) = (record.registry.to_string(), record.name.to_string());
+        ((source, name, record.version.to_string()), record)
+    })
 }
 
 fn judge(
@@ -132,6 +159,7 @@ fn rules_for(
                 let rules = PublicNpmRules {
                     blocked,
                     time_unknown: record.published_at.is_none(),
+                    fix_unknown: false,
                 };
                 ((record.name.to_string(), version), rules)
             })
@@ -142,6 +170,8 @@ fn rules_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::security_fixes::SecurityFixLookup;
+    use tapid_advisories::OnlineError;
     use tapid_registry_client::{PackagePlatform, RegistryKind, RegistryPackageId};
 
     const DAY: i64 = 86_400;
@@ -199,6 +229,25 @@ mod tests {
         );
         // A version npm no longer lists has no answer, so it cannot read as passing.
         assert_eq!(rules(history(), "1.0.3"), None);
+    }
+
+    #[test]
+    fn a_failed_question_about_fixes_is_reported_for_the_versions_that_wait() {
+        let lookup = SecurityFixLookup::answering(|_| Err(OnlineError::Unavailable));
+        let config = RegistryConfig::parse_toml_bytes(b"")
+            .unwrap()
+            .with_security_fixes(&lookup);
+        let history = vec![
+            artifact("1.0.0", Some(NOW - 90 * DAY), true),
+            artifact("1.0.1", Some(NOW - DAY / 2), true),
+        ];
+        let records = judge(history, &config, NOW);
+        let mut results = rules_for(&records, &BTreeSet::from(["1.0.0", "1.0.1"]))
+            .into_iter()
+            .collect();
+        apply_security_fixes(&mut results, &keyed(records).collect(), &config, NOW);
+        let unknown = results.into_values().map(|rules| rules.fix_unknown);
+        assert_eq!(unknown.collect::<Vec<_>>(), [false, true]);
     }
 
     #[test]

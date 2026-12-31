@@ -645,6 +645,22 @@ where
             )
         })
         .collect::<BTreeMap<_, _>>();
+    let pinned_records = std::cell::RefCell::new(pinned_records);
+    let mut release_fixes = |records: &source_review::Records| {
+        let released = release_fixes(records);
+        for record in &released {
+            let key = (
+                record.registry.to_string(),
+                record.name.to_string(),
+                record.version.to_string(),
+            );
+            // Its metadata may arrive again, and then takes the hold from here.
+            if let Some(pinned) = pinned_records.borrow_mut().get_mut(&key) {
+                pinned.release_age_hold = record.release_age_hold;
+            }
+        }
+        released
+    };
     let mut fetch = |registry: &PackageSource, name: &PackageName| {
         fetch(registry, name).map(|packages| {
             packages
@@ -655,7 +671,7 @@ where
                         package.name.to_string(),
                         package.version.to_string(),
                     );
-                    if let Some(pinned) = pinned_records.get(&key) {
+                    if let Some(pinned) = pinned_records.borrow().get(&key) {
                         preserve_pinned_record(package, pinned)
                     } else {
                         package
