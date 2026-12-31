@@ -1032,6 +1032,54 @@ fn unusable_optional_candidate_does_not_become_a_required_edge() {
 }
 
 #[test]
+fn optional_dependency_for_another_platform_is_not_replaced_by_an_older_version() {
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "app".parse().unwrap(),
+        "*".parse().unwrap(),
+    )];
+    for (foreign, latest, installed) in [
+        ("1.1.0", None, None),
+        ("1.0.0", None, Some("1.1.0")),
+        // The chosen version is the one tagged `latest`, not the highest.
+        ("1.1.0", Some("1.0.0"), Some("1.0.0")),
+    ] {
+        let (resolution, _, _) = resolve_with_fetch(&roots, |_, name| {
+            Ok(match name.as_str() {
+                "app" => {
+                    let mut package = named_record("app", "1.0.0", &[]);
+                    package
+                        .optional_dependencies
+                        .insert("native".into(), "*".into());
+                    vec![package]
+                }
+                "native" => ["1.0.0", "1.1.0"]
+                    .into_iter()
+                    .map(|version| {
+                        let mut package = named_record("native", version, &[]);
+                        if version == foreign {
+                            package.platform.os = vec!["plan9".into()];
+                        }
+                        if latest == Some(version) {
+                            package.dist_tags.insert("latest".into());
+                        }
+                        package
+                    })
+                    .collect(),
+                other => panic!("unexpected metadata fetch for {other}"),
+            })
+        })
+        .unwrap();
+        let selected = resolution
+            .selected
+            .iter()
+            .find(|id| id.name.as_str() == "native")
+            .map(|id| id.version.to_string());
+        assert_eq!(selected.as_deref(), installed, "{foreign} {latest:?}");
+    }
+}
+
+#[test]
 fn incremental_resolution_fetches_and_selects_compatible_optional_dependencies() {
     let roots = vec![Dependency::new(
         NPM.parse().unwrap(),

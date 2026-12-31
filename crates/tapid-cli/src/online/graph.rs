@@ -1,3 +1,4 @@
+use super::resolution::{normalize_record, optional_preference, usable_somewhere};
 use super::*;
 use crate::application::lifecycle::UpdateRequest;
 use crate::application::malware::{Candidate, Evidence};
@@ -497,8 +498,8 @@ pub(super) fn resolve_package_graph(
     })
 }
 
-/// Optional dependencies of the project whose every matching version excludes this
-/// platform, such as `fsevents` on Linux. npm leaves these out too.
+/// Optional dependencies of the project whose preferred version excludes this platform,
+/// such as `fsevents` on Linux. npm leaves these out too.
 fn optional_roots_for_other_platforms(
     manifest: &PackageManifest,
     roots: &[tapid_resolver::Dependency],
@@ -528,15 +529,15 @@ fn optional_roots_for_other_platforms(
                             && root
                                 .requirement
                                 .matches_tagged_version(&record.version, &record.dist_tags)
+                            && usable_somewhere(&normalize_record(record))
                     })
+                    .max_by_key(|record| optional_preference(record))
                     .map(|record| current_platform_matches(&record.platform))
-                    .collect::<Vec<_>>()
             };
-            if matching(locked).contains(&true) {
+            if matching(locked) == Some(true) {
                 continue;
             }
-            let usable = matching(&fetch(&root.registry, actual)?);
-            if !usable.is_empty() && !usable.contains(&true) {
+            if matching(&fetch(&root.registry, actual)?) == Some(false) {
                 excluded.push(root.clone());
             }
         }
@@ -636,9 +637,9 @@ mod tests {
     use crate::application::lifecycle::{SavePolicy, plan_update};
 
     #[test]
-    fn optional_roots_are_left_out_only_when_no_matching_version_fits_the_platform() {
+    fn optional_roots_are_left_out_when_the_preferred_version_is_for_another_platform() {
         let manifest = PackageManifest::parse(
-            r#"{"name":"app","version":"1.0.0","devDependencies":{"required":"^1"},"optionalDependencies":{"foreign":"^1","mixed":"^1","absent":"^2","required":"^1"}}"#,
+            r#"{"name":"app","version":"1.0.0","devDependencies":{"required":"^1"},"optionalDependencies":{"foreign":"^1","older":"^1","newest":"^1","absent":"^2","required":"^1"}}"#,
         )
         .unwrap();
         let roots = manifest_roots(&manifest).unwrap();
@@ -651,8 +652,8 @@ mod tests {
         };
         let excluded = optional_roots_for_other_platforms(&manifest, &roots, &[], |_, name| {
             Ok(vec![
-                record(name, "1.0.0", name.as_str() != "mixed"),
-                record(name, "1.1.0", true),
+                record(name, "1.0.0", name.as_str() != "older"),
+                record(name, "1.1.0", name.as_str() != "newest"),
             ])
         })
         .unwrap();
@@ -661,7 +662,7 @@ mod tests {
                 .iter()
                 .map(|root| root.name.as_str())
                 .collect::<Vec<_>>(),
-            ["foreign"]
+            ["foreign", "older"]
         );
     }
 

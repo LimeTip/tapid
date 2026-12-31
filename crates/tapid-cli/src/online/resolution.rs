@@ -237,6 +237,24 @@ thread_local! {
     pub(super) static RESOLVER_METADATA_PARENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether a version can be installed on this platform or on another one.
+pub(super) fn usable_somewhere(record: &Result<NormalizedRecord, CandidateRejection>) -> bool {
+    match record {
+        Ok(_) => true,
+        Err(rejection) => rejection.reason == ExclusionReason::PlatformMismatch,
+    }
+}
+
+/// Order in which versions of an optional dependency are chosen. As in npm, the platform
+/// is checked for the chosen version only: an old `fsevents` that does not say it is for
+/// macOS must not be installed on Linux because every newer one does.
+pub(super) fn optional_preference(record: &PackageRecord) -> (bool, &PackageVersion) {
+    (
+        record.dist_tags.contains(tapid_resolver::LATEST_TAG),
+        &record.version,
+    )
+}
+
 fn insert_records<F>(
     records: &mut BTreeMap<PackageRecordKey, PackageRecord>,
     normalized: &mut NormalizedRecords,
@@ -293,25 +311,22 @@ where
             .or_default()
             .push(key);
     }
-    let candidate_matches = |registry: &PackageSource,
-                             name: &PackageName,
-                             requirement: &Requirement| {
-        candidates
-            .get(&(registry.to_string(), name.to_string()))
-            .into_iter()
-            .flatten()
-            .any(|key| {
-                normalized
-                    .get(*key)
-                    .and_then(|record| record.as_ref().ok())
-                    .is_some()
-                    && records.get(*key).is_some_and(|candidate| {
-                        current_platform_matches(&candidate.platform)
-                            && requirement
-                                .matches_tagged_version(&candidate.version, &candidate.dist_tags)
-                    })
-            })
-    };
+    let candidate_matches =
+        |registry: &PackageSource, name: &PackageName, requirement: &Requirement| {
+            candidates
+                .get(&(registry.to_string(), name.to_string()))
+                .into_iter()
+                .flatten()
+                .filter_map(|key| {
+                    let usable = usable_somewhere(normalized.get(*key)?);
+                    records.get(*key).filter(|_| usable)
+                })
+                .filter(|candidate| {
+                    requirement.matches_tagged_version(&candidate.version, &candidate.dist_tags)
+                })
+                .max_by_key(|candidate| optional_preference(candidate))
+                .is_some_and(|candidate| current_platform_matches(&candidate.platform))
+        };
 
     let mut additions = BTreeMap::<PackageSource, Vec<PackageVersionMetadata>>::new();
     for key in &inserted_keys {
