@@ -36,7 +36,7 @@ Windows PowerShell:
 iwr -useb https://tapid.dev/install.ps1 | iex
 ```
 
-These install the latest published development release. On Unix, run the activation command printed by the installer before using `tapid`; persistent PATH changes require `--configure-path`. On Windows, persistent user PATH changes require `-ConfigurePath`; run the printed activation command for the current PowerShell session.
+These install the latest published development release. On macOS and Linux, the installer adds `~/.local/bin` to PATH in your shell's startup files, so new terminals find `tapid`; it prints one line to run for the terminal you already have open. To leave startup files unchanged, use `curl -fsSL https://tapid.dev/install.sh | bash -s -- --no-modify-path`. On Windows, persistent user PATH changes require `-ConfigurePath`; run the printed activation command for the current PowerShell session.
 
 For specific versions, source builds, verification, upgrades, and uninstall instructions, see the [installation details](#installation-details). For release readiness, see [Development status](#development-status).
 
@@ -182,7 +182,7 @@ Invoke-WebRequest https://tapid.dev/install.ps1 -OutFile $installer
 Remove-Item $installer
 ```
 
-The Unix installer accepts `--shell auto|bash|zsh|fish|posix`; explicit selection overrides the `$SHELL` preference used by `auto`. Persistent startup-file changes require `--configure-path`. Without it, startup files remain unchanged and the installer prints a literal activation command. Unknown or unset auto preferences also leave startup files unchanged.
+The Unix installer accepts `--shell auto|bash|zsh|fish|posix`; explicit selection overrides the `$SHELL` preference used by `auto`. An install into the default directory updates startup files unless `--no-modify-path` is given. If one cannot be changed safely, for example because it is a symlink into a dotfiles repository, the installation still succeeds and the installer prints the line to add by hand. A custom install directory leaves startup files unchanged unless `--configure-path` is given. With `--configure-path`, an unsafe startup file stops the installation. Unknown or unset auto preferences always leave startup files unchanged.
 
 Use `--shell-mode login|interactive|both` to select startup behavior. Bash, Zsh, and fish default to `both`; POSIX supports only `login`. Bash login selection uses the first existing `.bash_profile`, `.bash_login`, or `.profile`, creating `.profile` if none exists; an unsafe higher-precedence file is rejected. Interactive Bash uses `.bashrc`. Zsh uses `.zprofile` for login and `.zshrc` for interactive shells, under an absolute exported `ZDOTDIR` when supplied, otherwise HOME. Empty or relative `ZDOTDIR` is rejected; the installer does not execute startup files to discover dynamic overrides.
 
@@ -196,7 +196,7 @@ Legacy one-profile receipts expand automatically to Bash/Zsh `both` mode when th
 
 For Windows persistence, run `& $installer -ConfigurePath` after downloading the installer. New processes inherit their parent’s environment; a terminal launched from a stale parent may still need a fresh sign-in session. Read-back verifies stored configuration, not native resolution.
 
-For example, opt in to Bash login configuration with `sh install.sh --configure-path --shell bash --shell-mode login` after downloading the installer. Local macOS probes cover automatic POSIX login startup and Bash, Zsh, and fish login and interactive startup with a custom directory; persistence read-back alone does not prove resolution on other platforms or with arbitrary user startup overrides.
+For example, configure only Bash login startup with `sh install.sh --configure-path --shell bash --shell-mode login` after downloading the installer. Local macOS probes cover automatic POSIX login startup and Bash, Zsh, and fish login and interactive startup with a custom directory; persistence read-back alone does not prove resolution on other platforms or with arbitrary user startup overrides.
 
 Remove the Tapid CLI binary and its managed PATH block on Unix:
 

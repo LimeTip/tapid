@@ -381,6 +381,9 @@ fn plan_named_layout_inner(
     let mut pending = std::collections::VecDeque::new();
     let mut activation = Vec::new();
     let mut placements = std::collections::BTreeMap::new();
+    // Empty targets that a dependency lookup passed on its way to an outer placement.
+    // Another instance placed there later would silently replace the one it found.
+    let mut passed = std::collections::BTreeMap::<PathBuf, InstanceKey>::new();
     let mut reachable = std::collections::BTreeSet::new();
     for dependency in roots {
         let child = dependency.child;
@@ -418,10 +421,11 @@ fn plan_named_layout_inner(
 
     while let Some((dependency, bases, lineage)) = pending.pop_front() {
         let child = dependency.child;
-        let mut already_resolves = false;
+        let name = package_name_path(dependency.name.as_str());
+        let mut resolved_at = None;
         let mut shadowed_at = None;
         for (index, base) in bases.iter().enumerate().rev() {
-            let target = base.join(package_name_path(dependency.name.as_str()));
+            let target = base.join(&name);
             if !root.contains(&target) {
                 return Err(PlanError::PathOutsideManagedRoot(target));
             }
@@ -430,22 +434,29 @@ fn plan_named_layout_inner(
                 break;
             }
             if let Some(existing) = placements.get(&target) {
-                already_resolves = existing == &child;
-                if !already_resolves {
+                if existing == &child {
+                    resolved_at = Some(index);
+                } else {
                     shadowed_at = Some(index);
                 }
                 break;
             }
         }
-        if already_resolves {
+        if let Some(index) = resolved_at {
+            for base in &bases[index + 1..] {
+                passed.insert(base.join(&name), child.clone());
+            }
             reachable.insert(child);
             continue;
         }
         let first_candidate = shadowed_at.map_or(0, |index| index + 1);
         let mut selected = None;
         for (index, base) in bases.iter().enumerate().skip(first_candidate) {
-            let target = base.join(package_name_path(dependency.name.as_str()));
-            if !placements.contains_key(&target) && !reserved.contains(&target) {
+            let target = base.join(&name);
+            if !placements.contains_key(&target)
+                && !reserved.contains(&target)
+                && passed.get(&target).is_none_or(|found| found == &child)
+            {
                 selected = Some((index, target));
                 break;
             }
@@ -455,10 +466,13 @@ fn plan_named_layout_inner(
                 bases
                     .last()
                     .expect("dependency search always has a direct parent base")
-                    .join(package_name_path(dependency.name.as_str())),
+                    .join(&name),
             ));
         };
         placements.insert(target.clone(), child.clone());
+        for base in &bases[index + 1..] {
+            passed.insert(base.join(&name), child.clone());
+        }
         activation.push(ActivationStep {
             kind: kind.clone(),
             source: storage[&child].clone(),
@@ -1188,6 +1202,120 @@ mod tests {
                 .iter()
                 .any(|step| { step.target == nested_target && step.source == outer_source })
         );
+    }
+
+    /// Asserts that every placed package finds the exact instance of each dependency.
+    fn assert_every_dependency_resolves(plan: &MaterializationPlan, edges: &[DependencyEdge]) {
+        let storage = |id: &PackageInstanceId| {
+            &plan
+                .entries
+                .iter()
+                .find(|entry| &entry.instance == id)
+                .unwrap()
+                .target
+        };
+        let placed = plan
+            .activation
+            .steps
+            .iter()
+            .map(|step| (step.target.clone(), step.source.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for (target, source) in &placed {
+            for edge in edges
+                .iter()
+                .filter(|edge| storage(&edge.parent.id) == source)
+            {
+                let name = edge.child.id.name.as_str();
+                let found = target
+                    .ancestors()
+                    .find_map(|directory| placed.get(&directory.join("node_modules").join(name)));
+                assert_eq!(
+                    found,
+                    Some(storage(&edge.child.id)),
+                    "{} at {} needs {}",
+                    edge.parent.id,
+                    target.display(),
+                    edge.child.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hoisting_does_not_shadow_a_version_that_a_package_already_uses() {
+        // Seen with @fastify/ajv-compiler, which needs fast-uri 4 while its ajv needs 3.
+        let compiler = instance("compiler", "4.0.0", PeerContext::default());
+        let ajv = instance("ajv", "8.0.0", PeerContext::default());
+        let old_ajv = instance("ajv", "6.0.0", PeerContext::default());
+        let uri = instance("fast-uri", "4.0.0", PeerContext::default());
+        let old_uri = instance("fast-uri", "3.0.0", PeerContext::default());
+        let edges = [(&compiler, &ajv), (&compiler, &uri), (&ajv, &old_uri)]
+            .map(|(parent, child)| DependencyEdge {
+                parent: key(parent),
+                child: key(child),
+            })
+            .to_vec();
+        let input = LayoutInput {
+            root_dependencies: vec![key(&compiler), key(&old_ajv), key(&uri)],
+            instances: vec![compiler, ajv, old_ajv, uri, old_uri],
+            dependency_edges: edges.clone(),
+        };
+
+        let plan = plan_layout(test_managed_root(), input, Platform::Unix).unwrap();
+        assert_every_dependency_resolves(&plan, &edges);
+    }
+
+    proptest::proptest! {
+        // Edges only lead to later packages, so every generated graph is acyclic.
+        #[test]
+        fn every_dependency_resolves_to_its_exact_instance(
+            choices in proptest::collection::vec(0usize..4, 36),
+            roots in proptest::collection::vec(0usize..4, 4),
+        ) {
+            let versions = ["1.0.0", "2.0.0", "3.0.0"];
+            let names = ["a", "b", "c", "d"];
+            let instances = (0..12)
+                .map(|index| instance(names[index / 3], versions[index % 3], PeerContext::default()))
+                .collect::<Vec<_>>();
+            // Nine packages have later names; each picks at most one version per later name.
+            let mut edges = Vec::new();
+            for parent in 0..9 {
+                for name in parent / 3 + 1..4 {
+                    let choice = choices[parent * 4 + name];
+                    if choice < 3 {
+                        edges.push(DependencyEdge {
+                            parent: key(&instances[parent]),
+                            child: key(&instances[name * 3 + choice]),
+                        });
+                    }
+                }
+            }
+            let mut root_dependencies = (0..4)
+                .filter(|name| roots[*name] < 3)
+                .map(|name| key(&instances[name * 3 + roots[name]]))
+                .collect::<Vec<_>>();
+            root_dependencies.sort();
+            // Unreachable parents are rejected, so keep only edges below the roots.
+            let mut reached = root_dependencies.clone();
+            let mut index = 0;
+            while index < reached.len() {
+                let parent = reached[index].clone();
+                for edge in edges.iter().filter(|edge| edge.parent == parent) {
+                    if !reached.contains(&edge.child) {
+                        reached.push(edge.child.clone());
+                    }
+                }
+                index += 1;
+            }
+            edges.retain(|edge| reached.contains(&edge.parent));
+            let plan = plan_layout(
+                test_managed_root(),
+                LayoutInput { instances, root_dependencies, dependency_edges: edges.clone() },
+                Platform::Unix,
+            )
+            .unwrap();
+            assert_every_dependency_resolves(&plan, &edges);
+        }
     }
 
     #[test]

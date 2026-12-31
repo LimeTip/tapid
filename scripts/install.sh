@@ -14,10 +14,14 @@ STAGED_MARKER=""
 local_build=""
 PATH_UPDATED=0
 PATH_RC=""
-PATH_COMMAND=""
 PATH_SHELL="auto"
-CONFIGURE_PATH=0
+# auto updates startup files for the default directory only and never fails the
+# installation; 1 is an explicit request that must succeed; 0 leaves files alone.
+CONFIGURE_PATH=auto
+PATH_BEST_EFFORT=0
+PATH_FAILED=0
 PATH_MODE=""
+login_profile="$HOME/.profile"
 PATH_MARKER_BEGIN="# tapid-path-managed-v1"
 PATH_MARKER_END="# end tapid-path-managed-v1"
 MAX_RECORD_BYTES=262144
@@ -138,7 +142,9 @@ Options:
   --shell SHELL         PATH shell preference: auto|bash|zsh|fish|posix
   --shell-mode MODE     Startup mode: login|interactive|both
                         Default: both for Bash/Zsh/fish; login for POSIX
-  --configure-path      Opt in to persistent shell startup-file changes
+  --no-modify-path      Leave shell startup files unchanged
+  --configure-path      Also update them for a custom install directory, and
+                        stop the installation if that is not possible
   --repo OWNER/REPO     Use the legacy GitHub release layout for this repository
   -h, --help            Show this help
 
@@ -147,6 +153,8 @@ Environment:
   TAPID_RELEASE_RECORD_URL overrides the release record endpoint
   TAPID_RELEASE_BASE_URL, TAPID_RELEASE_DISCOVERY_URL select the legacy layout
 
+An install into the default directory adds it to PATH in the startup files of
+your shell, so new terminals find tapid.
 Default installs use the release record at tapid.dev.
 On an Apple Silicon Mac, a release without a prebuilt binary is built from
 crates.io. A temporary Rust toolchain is downloaded if needed and then removed.
@@ -450,7 +458,6 @@ preflight_profile() {
 configure_path() {
   [ "$CONFIGURE_PATH" -eq 1 ] || return 0
   recover_path_migration || return 1
-  login_profile="$HOME/.profile"
   case "$selected_shell" in
     bash)
       for candidate in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
@@ -463,12 +470,10 @@ configure_path() {
       mkdir -p "$fish_directory/fish" || return 1
       SELECTED_PROFILE="$fish_directory/fish/config.fish"
       preflight_profile "$SELECTED_PROFILE" || return 1
-      printf 'PATH preference: fish; startup mode: %s\n' "$PATH_MODE"
       configure_profile_path; return $? ;;
     posix) ;;
     *) return 0 ;;
   esac
-  printf 'PATH preference: %s; startup mode: %s\n' "$selected_shell" "$PATH_MODE"
   SELECTED_PROFILE="$login_profile"
   [ "$PATH_MODE" != interactive ] || SELECTED_PROFILE="$interactive_profile"
   preflight_profile "$SELECTED_PROFILE" || return 1
@@ -541,21 +546,65 @@ configure_path() {
   done
   (SELECTED_PROFILE="$login_profile"; RECORD_RECEIPT="$multi_root/1"; configure_profile_path) || return 1
   (SELECTED_PROFILE="$interactive_profile"; RECORD_RECEIPT="$multi_root/2"; configure_profile_path) || return 1
-  PATH_RC="$login_profile and $interactive_profile"; PATH_UPDATED=1
+  PATH_RC="$(display_path "$login_profile") and $(display_path "$interactive_profile")"; PATH_UPDATED=1
+}
+
+# A default installation is still useful when a startup file cannot be changed
+# safely, for example a symlink into a dotfiles repository.
+update_path() {
+  [ "$CONFIGURE_PATH" -eq 1 ] || return 0
+  if [ "$PATH_BEST_EFFORT" -eq 1 ]; then
+    configure_path || { PATH_UPDATED=0; PATH_FAILED=1; return 0; }
+  else
+    configure_path || fail 'could not safely update the selected shell startup file'
+  fi
+  # A startup file that already had the export counts as configured.
+  case "$selected_shell" in bash|zsh|fish|posix) PATH_UPDATED=1 ;; esac
+}
+
+display_path() {
+  case "$1" in "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac
+}
+
+# One short command that makes tapid available in the current shell.
+activation_command() {
+  if [ "$selected_shell" = fish ]; then
+    fish_path_payload "$PATH_MODE" >/dev/null
+    printf "fish_add_path --path --prepend -- '%s'" "$fish_quoted"
+  elif [ "$INSTALL_DIR" = "$HOME/.local/bin" ]; then
+    printf '%s' 'export PATH="$HOME/.local/bin:$PATH"'
+  else
+    quoted_install="$(printf '%s' "$INSTALL_DIR" | sed "s/'/'\\\\''/g")"
+    printf "export PATH='%s'%s" "$quoted_install" '${PATH+:$PATH}'
+  fi
+}
+
+# The startup file to name when an automatic update was refused.
+manual_profile() {
+  case "$selected_shell:$(uname -s)" in
+    zsh:*) printf '%s/.zshrc' "$zsh_directory" ;;
+    bash:Darwin) printf '%s' "$login_profile" ;;
+    bash:*) printf '%s/.bashrc' "$HOME" ;;
+    fish:*) printf '%s/fish/config.fish' "$fish_directory" ;;
+    *) printf '%s/.profile' "$HOME" ;;
+  esac
 }
 
 print_path_guidance() {
-  PATH_COMMAND="$(path_payload)"
-  if [ "$selected_shell" = fish ]; then
-    fish_path_payload "$PATH_MODE" >/dev/null
-    PATH_COMMAND="fish_add_path --path --prepend -- '$fish_quoted'"
-  fi
   if [ "$PATH_UPDATED" -eq 1 ]; then
-    printf 'Tapid was installed and PATH persistence was verified in %s.\n' "$PATH_RC"
-    printf 'To enable it in the current shell, run: %s\n' "$PATH_COMMAND"
+    printf 'New terminals will find tapid through %s.\n' "$(display_path "$PATH_RC")"
+  elif [ "$PATH_FAILED" -eq 1 ]; then
+    printf 'Your shell startup files could not be updated safely, so new terminals may not find tapid.\n'
+    printf 'Add this line to %s yourself:\n\n  %s\n\n' "$(display_path "$(manual_profile)")" "$(activation_command)"
   else
-    printf 'Persistent PATH was not changed.\n'
-    printf 'To enable Tapid in the selected shell (POSIX if unknown), run: %s\n' "$PATH_COMMAND"
+    printf 'PATH was not changed, so new terminals may not find tapid.\n'
+  fi
+  if [ "$ALREADY_ON_PATH" -eq 1 ]; then
+    printf 'Run tapid --version to check the installation.\n'
+  elif [ "$PATH_FAILED" -eq 1 ]; then
+    printf 'Run the same line to use tapid in this terminal.\n'
+  else
+    printf 'To use tapid in this terminal, run:\n\n  %s\n\n' "$(activation_command)"
   fi
 }
 
@@ -567,11 +616,19 @@ while [ "$#" -gt 0 ]; do
     --shell) [ "$#" -ge 2 ] || fail "--shell requires a value"; PATH_SHELL="$2"; shift 2 ;;
     --shell-mode) [ "$#" -ge 2 ] || fail "--shell-mode requires a value"; [ -n "$2" ] || fail "--shell-mode requires a non-empty value"; PATH_MODE="$2"; shift 2 ;;
     --configure-path) CONFIGURE_PATH=1; shift ;;
+    --no-modify-path) CONFIGURE_PATH=0; shift ;;
     --repo) [ "$#" -ge 2 ] || fail "--repo requires a value"; REPO="$2"; LEGACY_RELEASE=1; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown option: $1" ;;
   esac
 done
+
+if [ "$CONFIGURE_PATH" = auto ]; then
+  CONFIGURE_PATH=0
+  if [ "$INSTALL_DIR" = "$HOME/.local/bin" ]; then CONFIGURE_PATH=1; PATH_BEST_EFFORT=1; fi
+fi
+ALREADY_ON_PATH=0
+case ":${PATH-}:" in *":$INSTALL_DIR:"*) ALREADY_ON_PATH=1 ;; esac
 
 case "$PATH_SHELL" in
   auto|bash|zsh|fish|posix) ;;
@@ -600,9 +657,11 @@ if [ "$selected_shell" = fish ]; then
   case "$fish_directory" in *'
 '*|*"$(printf '\r')"*) fail "XDG_CONFIG_HOME cannot contain line breaks" ;; esac
   if [ "$CONFIGURE_PATH" -eq 1 ]; then
-    command -v fish >/dev/null 2>&1 &&
-      fish --no-config -c 'functions -q fish_add_path; and fish_add_path --path --prepend -- /; and contains -- / $PATH' >/dev/null 2>&1 ||
-      fail "fish requires fish_add_path with --path and --prepend support"
+    if ! command -v fish >/dev/null 2>&1 ||
+      ! fish --no-config -c 'functions -q fish_add_path; and fish_add_path --path --prepend -- /; and contains -- / $PATH' >/dev/null 2>&1 </dev/null; then
+      [ "$PATH_BEST_EFFORT" -eq 1 ] || fail "fish requires fish_add_path with --path and --prepend support"
+      CONFIGURE_PATH=0; PATH_FAILED=1
+    fi
   fi
 fi
 
@@ -636,7 +695,7 @@ if [ "$SOURCE_REF_SET" -eq 1 ]; then
   STAGED_BINARY="$(mktemp "$INSTALL_DIR/.tapid.tmp.XXXXXX")"
   STAGED_MARKER="$(mktemp "$INSTALL_DIR/.tapid-marker.tmp.XXXXXX")"
   install -m 0755 "$tmp_dir/root/bin/tapid" "$STAGED_BINARY"
-  configure_path || fail 'could not safely update the selected shell startup file'
+  update_path
   printf 'tapid-managed-v1\n' > "$STAGED_MARKER"
   mv -f "$STAGED_MARKER" "$INSTALL_DIR/.tapid-managed"; STAGED_MARKER=""
   mv -f "$STAGED_BINARY" "$INSTALL_DIR/tapid"; STAGED_BINARY=""
@@ -700,7 +759,7 @@ elif needs_source_build; then
   VERSION="$BOOTSTRAP_VERSION"
   # A rebuild has different bytes, which the release policy rejects for an installed version.
   if [ -f "$INSTALL_DIR/tapid" ] && [ "$("$INSTALL_DIR/tapid" --version 2>/dev/null </dev/null || true)" = "tapid $VERSION" ]; then
-    configure_path || fail 'could not safely update the selected shell startup file'
+    update_path
     printf 'Tapid v%s is already installed in %s/tapid\n' "$VERSION" "$INSTALL_DIR"
     print_path_guidance
     exit 0
@@ -804,7 +863,7 @@ fi
 STAGED_BINARY="$(mktemp "$INSTALL_DIR/.tapid.tmp.XXXXXX")"
 STAGED_MARKER="$(mktemp "$INSTALL_DIR/.tapid-marker.tmp.XXXXXX")"
 install -m 0755 "$tmp_dir/extracted/tapid" "$STAGED_BINARY"
-configure_path || fail 'could not safely update the selected shell startup file'
+update_path
 printf 'tapid-managed-v1\n' > "$STAGED_MARKER"
 mv -f "$STAGED_MARKER" "$INSTALL_DIR/.tapid-managed"; STAGED_MARKER=""
 mv -f "$STAGED_BINARY" "$INSTALL_DIR/tapid"; STAGED_BINARY=""
