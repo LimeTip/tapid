@@ -108,6 +108,8 @@ fn client_builder(timeout: Duration) -> reqwest::blocking::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(timeout)
         .timeout(timeout)
+        // Another crate enables gzip for every client that does not turn it off.
+        .no_gzip()
         // Do not route bearer credentials through environment proxy settings.
         .no_proxy()
 }

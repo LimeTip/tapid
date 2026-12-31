@@ -53,22 +53,21 @@ pub(crate) fn hydrate_locked(
     project: &Path,
     frozen: bool,
 ) -> Result<Option<StoreTransaction>, OperationalError> {
-    let mut transports = BTreeMap::new();
+    let transports = std::sync::Mutex::new(BTreeMap::new());
     let allowed_origins = config.configured_origins();
     // Load fixtures only if an archive is actually missing.
-    let mut fixture_packages = None;
+    let fixtures = std::sync::OnceLock::new();
     hydrate_with_fetch(lock, store, frozen, |key, url| {
         if let Some(source) = key.source.copied() {
             return copied::fetch_pinned(project, source, fixture_path);
         }
         let registry = key.source.registry().ok_or("expected registry identity")?;
         if let Some(path) = fixture_path {
-            if fixture_packages.is_none() {
-                fixture_packages = Some(fixture(path)?.packages);
-            }
-            let record = fixture_packages
+            let record = fixtures
+                .get_or_init(|| fixture(path))
                 .as_ref()
-                .unwrap()
+                .map_err(Clone::clone)?
+                .packages
                 .iter()
                 .find(|p| {
                     p.registry == registry.as_str()
@@ -92,14 +91,14 @@ pub(crate) fn hydrate_locked(
             }
         } else {
             let transport = artifact_transport_for_package(
-                &mut transports,
+                &mut transports.lock().unwrap_or_else(|e| e.into_inner()),
                 config,
                 registry,
                 &key.name,
                 &allowed_origins,
             )?;
             let response =
-                tapid_registry_client::download_artifact(transport, url).map_err(|error| {
+                tapid_registry_client::download_artifact(&*transport, url).map_err(|error| {
                     OperationalError::from_source(ErrorKind::RegistryTransport, error)
                 })?;
             Ok(response.body)
@@ -111,19 +110,20 @@ fn hydrate_with_fetch(
     lock: &Lockfile,
     store: &Store,
     frozen: bool,
-    mut fetch: impl FnMut(&LockfilePackageKey, &str) -> Result<Vec<u8>, OperationalError>,
+    fetch: impl Fn(&LockfilePackageKey, &str) -> Result<Vec<u8>, OperationalError> + Sync,
 ) -> Result<Option<StoreTransaction>, OperationalError> {
     if frozen && preflight_jsr_replay(lock, store)? {
         return Ok(None);
     }
-    let mut transaction = store.transaction();
-    let mut staged = BTreeSet::new();
+    // One download serves every locked context that uses the same tree.
+    let mut wanted = BTreeSet::new();
+    let mut missing = Vec::new();
     for (key, package) in lock.packages_typed()? {
         let digest: ArtifactDigest = package
             .tree_digest()
             .parse()
             .map_err(|error: tapid_core::DomainError| error.to_string())?;
-        if staged.contains(digest.as_str()) {
+        if wanted.contains(digest.as_str()) {
             continue;
         }
         match store.verified_tree_path(&digest) {
@@ -133,6 +133,14 @@ fn hydrate_with_fetch(
                 return Err(OperationalError::from(error).context("locked store tree is invalid"));
             }
         }
+        wanted.insert(digest.to_string());
+        missing.push((key, package, digest));
+    }
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let obtain = |(key, package, digest): &(LockfilePackageKey, &LockedPackage, ArtifactDigest)|
+     -> Result<artifact::ObtainedTree, OperationalError> {
         if key.source.registry().is_some() && package.registry_integrity_declared() != Some(true) {
             return Err(OperationalError::new(
                 ErrorKind::Integrity,
@@ -148,7 +156,7 @@ fn hydrate_with_fetch(
                     "missing"
                 },
             ))
-            .for_package((&key).into()));
+            .for_package(key.into()));
         }
         let url = package.artifact_url().or_else(|| key.source.copied().map(PackageSource::as_str)).ok_or_else(|| {
             OperationalError::new(
@@ -156,7 +164,7 @@ fn hydrate_with_fetch(
                 "locked artifact has no pinned archive URL; regenerate tapid.lock with tapid update and review the resulting changes",
             )
         })?;
-        let bytes = fetch(&key, url)?;
+        let bytes = fetch(key, url)?;
         let expected: PackageIntegrity = package
             .artifact_integrity()
             .parse()
@@ -172,7 +180,7 @@ fn hydrate_with_fetch(
                 &expected,
                 integrity(&bytes),
             ))
-            .for_package((&key).into()));
+            .for_package(key.into()));
         }
         fs::create_dir_all(store.root())
             .map_err(|error| OperationalError::from_source(ErrorKind::Store, error))?;
@@ -181,7 +189,7 @@ fn hydrate_with_fetch(
             ".online-tree-{}-{temp_id}-locked",
             std::process::id()
         ));
-        let _guard = TemporaryTree(temp.clone());
+        let tree = TemporaryTree(temp.clone());
         extract_to(
             &bytes,
             copied::archive_format(
@@ -204,18 +212,19 @@ fn hydrate_with_fetch(
             .with_diagnostic(DiagnosticContext::comparison(
                 "tree_digest",
                 Some("sha256"),
-                &digest,
+                digest,
                 &actual,
             ))
-            .for_package((&key).into()));
+            .for_package(key.into()));
         }
-        if staged.insert(digest.to_string()) {
-            transaction
-                .stage_verified_tree(&digest, &temp)
-                .map_err(OperationalError::from)?;
-        }
-    }
-    Ok((!staged.is_empty()).then_some(transaction))
+        Ok(artifact::ObtainedTree::Unpacked(tree))
+    };
+    let mut transaction = store.transaction();
+    crate::parallel::in_order(&missing, obtain, |index, tree| {
+        tree.stage(&missing[index].2, &mut transaction)?;
+        Ok::<_, OperationalError>(())
+    })?;
+    Ok(Some(transaction))
 }
 
 // A mixed JSR graph replays as one local unit. Check all trees before a caller
@@ -368,9 +377,9 @@ mod tests {
         lock.set_roots(lock.packages().keys().cloned().collect::<Vec<_>>())
             .unwrap();
         let before = lock.to_json().unwrap();
-        let mut fetches = 0;
+        let fetches = AtomicU64::new(0);
         let result = hydrate_with_fetch(&lock, &store, true, |_, _| {
-            fetches += 1;
+            fetches.fetch_add(1, Ordering::Relaxed);
             Err(OperationalError::new(
                 ErrorKind::RegistryTransport,
                 "network forbidden",
@@ -378,7 +387,8 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(
-            fetches, 0,
+            fetches.load(Ordering::Relaxed),
+            0,
             "mixed JSR replay must preflight before fetching npm"
         );
         assert_eq!(lock.to_json().unwrap(), before);
@@ -386,7 +396,7 @@ mod tests {
         // the frozen-only local-content restriction.
         assert!(
             hydrate_with_fetch(&lock, &store, false, |_, _| {
-                fetches += 1;
+                fetches.fetch_add(1, Ordering::Relaxed);
                 Err(OperationalError::new(
                     ErrorKind::RegistryTransport,
                     "unavailable artifact",
@@ -394,7 +404,7 @@ mod tests {
             })
             .is_err()
         );
-        assert_eq!(fetches, 1);
+        assert!(fetches.load(Ordering::Relaxed) > 0);
     }
 
     #[test]
@@ -434,22 +444,22 @@ mod tests {
             }
         }
         let before = lock.to_json().unwrap();
-        let mut fetches = 0;
-        let mut fetch = |_: &LockfilePackageKey, _: &str| {
-            fetches += 1;
+        let fetches = AtomicU64::new(0);
+        let fetch = |_: &LockfilePackageKey, _: &str| {
+            fetches.fetch_add(1, Ordering::Relaxed);
             Err(OperationalError::new(
                 ErrorKind::RegistryTransport,
                 "network forbidden",
             ))
         };
         assert!(
-            hydrate_with_fetch(&lock, &store, true, &mut fetch)
+            hydrate_with_fetch(&lock, &store, true, fetch)
                 .unwrap()
                 .is_none()
         );
         fs::write(npm_tree.unwrap().join("index.js"), b"tampered").unwrap();
-        assert!(hydrate_with_fetch(&lock, &store, true, &mut fetch).is_err());
-        assert_eq!(fetches, 0);
+        assert!(hydrate_with_fetch(&lock, &store, true, fetch).is_err());
+        assert_eq!(fetches.into_inner(), 0);
         assert_eq!(lock.to_json().unwrap(), before);
     }
 
@@ -498,10 +508,9 @@ mod tests {
                 .unwrap();
             lock.insert_package(package).unwrap();
         }
-        let mut fetches = 0;
+        let fetches = AtomicU64::new(0);
         let transaction = hydrate_with_fetch(&lock, &store, true, |_, _| {
-            fetches += 1;
-            if fetches > 1 {
+            if fetches.fetch_add(1, Ordering::Relaxed) > 0 {
                 return Err(OperationalError::new(
                     ErrorKind::RegistryTransport,
                     "redundant request rate limited",
@@ -511,7 +520,7 @@ mod tests {
         })
         .unwrap()
         .expect("the missing tree must be staged");
-        assert_eq!(fetches, 1);
+        assert_eq!(fetches.into_inner(), 1);
         assert!(store.verified_tree_path(&digest).is_err());
         transaction.publish().unwrap().commit().unwrap();
         assert!(store.verified_tree_path(&digest).is_ok());
@@ -621,8 +630,8 @@ pub(crate) fn prepare_locked_install(
     })?;
     let mut transaction = store.transaction();
     let mut snapshots = Vec::new();
-    let mut fixtures = None;
-    let mut transports = BTreeMap::new();
+    let fixtures = std::sync::OnceLock::new();
+    let transports = std::sync::Mutex::new(BTreeMap::new());
     let allowed_origins = registry_config.configured_origins();
     let (input, trees, member_dependencies) =
         crate::application::replay::replay_input_with_tree_source(
@@ -640,9 +649,7 @@ pub(crate) fn prepare_locked_install(
                         })?;
                 match store.verified_tree_snapshot(&tree_digest) {
                     Ok(snapshot) => {
-                        let path = snapshot.path().to_owned();
-                        snapshots.push(snapshot);
-                        return Ok(path);
+                        return Ok((tree_digest, artifact::ObtainedTree::Stored(snapshot)));
                     }
                     Err(error @ tapid_store::IngestError::TreeMissing(_)) if local_only => {
                         return Err(OperationalError::from(error).context(
@@ -682,14 +689,12 @@ pub(crate) fn prepare_locked_install(
                         ));
                     }
                     if let Some(path) = registry_fixture {
-                        if fixtures.is_none() {
-                            fixtures = Some(fixture(path).map_err(|error| {
-                                OperationalError::new(ErrorKind::RegistryMetadata, error)
-                            })?);
-                        }
                         let record = fixtures
+                            .get_or_init(|| fixture(path))
                             .as_ref()
-                            .expect("fixture loaded")
+                            .map_err(|error| {
+                                OperationalError::new(ErrorKind::RegistryMetadata, error.clone())
+                            })?
                             .packages
                             .iter()
                             .find(|record| matches_locked_identity(record, key))
@@ -711,13 +716,13 @@ pub(crate) fn prepare_locked_install(
                     } else {
                         let url = package.artifact_url().ok_or_else(|| OperationalError::new(ErrorKind::Lockfile, "locked artifact URL is missing; regenerate tapid.lock with tapid update before using an empty store"))?;
                         let transport = artifact_transport_for_package(
-                            &mut transports,
+                            &mut transports.lock().unwrap_or_else(|e| e.into_inner()),
                             registry_config,
                             registry,
                             &key.name,
                             &allowed_origins,
                         )?;
-                        let response = NpmRegistry::new(transport, registry.clone())
+                        let response = NpmRegistry::new(&*transport, registry.clone())
                             .download_artifact(url)
                             .map_err(|error| {
                                 OperationalError::from_source(ErrorKind::RegistryTransport, error)
@@ -761,9 +766,17 @@ pub(crate) fn prepare_locked_install(
                     ArchiveLimits::default(),
                 )
                 .map_err(|error| OperationalError::from_source(ErrorKind::Archive, error))?;
-                transaction
-                    .stage_verified_tree(&tree_digest, &temporary.0)
-                    .map_err(OperationalError::from)
+                Ok((tree_digest, artifact::ObtainedTree::Unpacked(temporary)))
+            },
+            |_, (digest, tree)| match tree {
+                artifact::ObtainedTree::Stored(snapshot) => {
+                    let path = snapshot.path().to_owned();
+                    snapshots.push(snapshot);
+                    Ok(path)
+                }
+                unpacked => unpacked
+                    .stage(&digest, &mut transaction)
+                    .map_err(OperationalError::from),
             },
         )?;
     Ok(PreparedLockedInstall {

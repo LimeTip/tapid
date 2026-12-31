@@ -9,14 +9,9 @@ use super::{
     PackageSource, PackageVersion, Resolution, routing,
 };
 use crate::registry::RegistryConfig;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::Mutex;
 use tapid_policy::provenance::{Candidate, Prior, SETTLED_SECONDS, SourceCheck, Verdict};
 use tapid_provenance::SignerIdentity;
-
-const WORKERS: usize = 8;
 
 pub(super) type Records = BTreeMap<PackageRecordKey, PackageRecord>;
 /// Versions to leave out of resolution, with what to tell the person about each.
@@ -73,7 +68,7 @@ where
                 pairs.push((key, record, earlier));
             }
         }
-        let signers = in_parallel(&pairs, |(_, record, earlier)| {
+        let signers = crate::parallel::map(&pairs, |(_, record, earlier)| {
             (self.signer)(record).and_then(|new| Ok((new, (self.signer)(earlier)?)))
         });
         for ((key, record, earlier), signers) in pairs.into_iter().zip(signers) {
@@ -150,37 +145,6 @@ fn settled_attested<'r>(record: &PackageRecord, records: &'r Records) -> Option<
         .max_by_key(|(time, _)| *time)
         .or_else(|| earlier().min_by_key(|(time, _)| *time))
         .map(|(_, other)| other)
-}
-
-/// Results come back in input order.
-fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let next = AtomicUsize::new(0);
-    let mut results = std::thread::scope(|scope| {
-        let workers = (0..WORKERS.min(items.len()))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(index) else {
-                            return done;
-                        };
-                        done.push((index, work(item)));
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        workers
-            .into_iter()
-            .flat_map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect::<Vec<_>>()
-    });
-    results.sort_by_key(|(index, _)| *index);
-    results.into_iter().map(|(_, result)| result).collect()
 }
 
 /// Fetches and verifies one version's attestation from the registry it resolves to.

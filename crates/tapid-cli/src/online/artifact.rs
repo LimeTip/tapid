@@ -1,21 +1,79 @@
 use super::*;
 use crate::application::archive_identity::verify_archive_identity;
 
+/// Obtains selected packages. It is shared by worker threads: each package is verified
+/// and unpacked into its own private directory, and only the caller stages results.
 pub(super) struct ArtifactFetcher<'a> {
     pub(super) store: &'a Store,
     pub(super) config: &'a crate::registry::RegistryConfig,
-    pub(super) transports: super::routing::TransportCache,
+    pub(super) transports: std::sync::Mutex<super::routing::TransportCache>,
     pub(super) allowed_origins: Vec<String>,
 }
 
-impl ArtifactFetcher<'_> {
-    pub(super) fn prepare(
-        &mut self,
-        id: &tapid_registry_client::RegistryPackageId,
-        record: &PackageRecord,
-        pinned: Option<&LockedPackage>,
-        store_transaction: &mut StoreTransaction,
+pub(super) struct Wanted<'a> {
+    pub(super) id: &'a tapid_registry_client::RegistryPackageId,
+    pub(super) record: PackageRecord,
+    pub(super) pinned: Option<&'a LockedPackage>,
+}
+
+/// A package whose archive or stored tree passed every check, not yet staged.
+pub(super) struct Obtained {
+    integrity: PackageIntegrity,
+    digest: ArtifactDigest,
+    tree: ObtainedTree,
+}
+
+/// A verified tree that a worker thread prepared for the caller to stage.
+pub(super) enum ObtainedTree {
+    Stored(tapid_store::VerifiedTreeSnapshot),
+    Unpacked(TemporaryTree),
+}
+
+impl ObtainedTree {
+    pub(super) fn path(&self) -> &Path {
+        match self {
+            Self::Stored(snapshot) => snapshot.path(),
+            Self::Unpacked(tree) => &tree.0,
+        }
+    }
+
+    pub(super) fn stage(
+        &self,
+        digest: &ArtifactDigest,
+        transaction: &mut StoreTransaction,
+    ) -> Result<PathBuf, tapid_store::IngestError> {
+        match self {
+            Self::Stored(snapshot) => transaction.stage_verified_tree(digest, snapshot.path()),
+            Self::Unpacked(tree) => transaction.stage_unpacked_tree(digest, &tree.0),
+        }
+    }
+}
+
+impl Obtained {
+    pub(super) fn stage(
+        self,
+        transaction: &mut StoreTransaction,
     ) -> Result<(PackageIntegrity, ArtifactDigest, PathBuf), OperationalError> {
+        #[cfg(test)]
+        if matches!(self.tree, ObtainedTree::Unpacked(_)) {
+            crate::application::dependency_edit_evaluation::observe(|counts| {
+                counts.artifact_requests += 1
+            });
+        }
+        let tree = self.tree.stage(&self.digest, transaction)?;
+        Ok((self.integrity, self.digest, tree))
+    }
+}
+
+impl ArtifactFetcher<'_> {
+    pub(super) fn obtain(&self, wanted: &Wanted<'_>) -> Result<Obtained, OperationalError> {
+        self.obtain_unattributed(wanted)
+            .map_err(|error| error.for_package(wanted.id.into()))
+    }
+
+    fn obtain_unattributed(&self, wanted: &Wanted<'_>) -> Result<Obtained, OperationalError> {
+        let Wanted { id, record, pinned } = wanted;
+        let id: &tapid_registry_client::RegistryPackageId = id;
         let store = self.store;
         if let Some(package) = pinned {
             let digest: ArtifactDigest = package
@@ -25,15 +83,14 @@ impl ArtifactFetcher<'_> {
             match store.verified_tree_snapshot(&digest) {
                 Ok(snapshot) => {
                     verify_selected(snapshot.path(), id)?;
-                    let tree = store_transaction.stage_verified_tree(&digest, &snapshot)?;
-                    return Ok((
-                        package
+                    return Ok(Obtained {
+                        integrity: package
                             .artifact_integrity()
                             .parse()
                             .map_err(|error: tapid_core::DomainError| error.to_string())?,
                         digest,
-                        tree,
-                    ));
+                        tree: ObtainedTree::Stored(snapshot),
+                    });
                 }
                 Err(tapid_store::IngestError::TreeMissing(_)) => {}
                 Err(error) => {
@@ -53,10 +110,6 @@ impl ArtifactFetcher<'_> {
                 "locked artifact has no pinned archive URL; regenerate tapid.lock with tapid update and review the resulting changes",
             ));
         }
-        #[cfg(test)]
-        crate::application::dependency_edit_evaluation::observe(|counts| {
-            counts.artifact_requests += 1
-        });
         let bytes = if let Some(bytes) = &record.copied_archive {
             std::borrow::Cow::Borrowed(bytes.as_slice())
         } else {
@@ -74,7 +127,7 @@ impl ArtifactFetcher<'_> {
                 }
             } else {
                 let transport = artifact_transport_for_package(
-                    &mut self.transports,
+                    &mut self.transports.lock().unwrap_or_else(|e| e.into_inner()),
                     self.config,
                     id.registry
                         .registry()
@@ -83,12 +136,11 @@ impl ArtifactFetcher<'_> {
                     &self.allowed_origins,
                 )?;
                 let response =
-                    tapid_registry_client::download_artifact(transport, &record.artifact).map_err(
-                        |e| {
+                    tapid_registry_client::download_artifact(&*transport, &record.artifact)
+                        .map_err(|e| {
                             OperationalError::from_source(ErrorKind::RegistryTransport, e)
                                 .context(format!("cannot download {id}"))
-                        },
-                    )?;
+                        })?;
                 response.body
             })
         };
@@ -142,7 +194,7 @@ impl ArtifactFetcher<'_> {
             std::process::id(),
             id.version
         ));
-        let _temporary_tree = TemporaryTree(temp.clone());
+        let temporary_tree = TemporaryTree(temp.clone());
         extract_to(
             &bytes,
             copied::archive_format(&record.registry, &bytes),
@@ -201,10 +253,11 @@ impl ArtifactFetcher<'_> {
             ))
             .for_package(id.into()));
         }
-        let tree = store_transaction
-            .stage_verified_tree(&tree_digest, &temp)
-            .map_err(OperationalError::from)?;
-        Ok((actual, tree_digest, tree))
+        Ok(Obtained {
+            integrity: actual,
+            digest: tree_digest,
+            tree: ObtainedTree::Unpacked(temporary_tree),
+        })
     }
 }
 

@@ -4,20 +4,8 @@ use crate::application::{
     archive_identity::verify_archive_identity,
     outcome::{DiagnosticContext, DiagnosticPackage},
 };
+use artifact::ObtainedTree;
 use tapid_lockfile::ImportedNpmLockfile;
-
-enum ImportedTree {
-    Snapshot(tapid_store::VerifiedTreeSnapshot),
-    Extracted(TemporaryTree),
-}
-impl ImportedTree {
-    fn path(&self) -> &Path {
-        match self {
-            Self::Snapshot(snapshot) => snapshot.path(),
-            Self::Extracted(tree) => &tree.0,
-        }
-    }
-}
 
 pub(crate) fn fetch_imported(
     imported: &mut ImportedNpmLockfile,
@@ -100,28 +88,24 @@ pub(crate) fn fetch_imported(
         .recover_transactions()
         .map_err(OperationalError::from)?;
     let mut transaction = store.transaction();
-    let mut transports = BTreeMap::new();
+    let transports = std::sync::Mutex::new(BTreeMap::new());
     let origins = registry_config.configured_origins();
     let mut locked_by_path = BTreeMap::new();
     let mut keys = BTreeMap::new();
     let mut instances = BTreeMap::new();
     let mut trees = BTreeMap::new();
     let mut receipts = BTreeMap::new();
-    for path in &selected {
+    let previous: &ImportedNpmLockfile = imported;
+    let paths = selected.iter().collect::<Vec<_>>();
+    let obtain = |path: &&String| -> Result<(ArtifactDigest, ObtainedTree), OperationalError> {
+        let path = *path;
         let package = &graph.packages[path];
-        let peer = graph.peer_context(path);
         let identity = DiagnosticPackage {
             source: package.registry.to_string(),
             name: package.name.to_string(),
             version: Some(package.version.to_string()),
         };
-        let platform = PackagePlatform {
-            os: package.os.clone(),
-            cpu: package.cpu.clone(),
-            libc: package.libc.clone(),
-        }
-        .selected_context(std::env::consts::OS, std::env::consts::ARCH, current_libc())?;
-        let cached = imported
+        let cached = previous
             .verified_artifact(path)
             .filter(|receipt| {
                 receipt.resolved == package.resolved
@@ -134,11 +118,11 @@ pub(crate) fn fetch_imported(
                     .map_err(|e| e.to_string())?;
                 store
                     .verified_tree_snapshot(&digest)
-                    .map(|tree| (digest, ImportedTree::Snapshot(tree)))
+                    .map(|tree| (digest, ObtainedTree::Stored(tree)))
                     .map_err(|e| e.to_string())
             })
             .transpose();
-        let (digest, temp) = match cached {
+        let (digest, tree) = match cached {
             Ok(Some(cached)) => cached,
             _ if offline => {
                 return Err(OperationalError::new(
@@ -196,13 +180,13 @@ pub(crate) fn fetch_imported(
                     }
                 } else {
                     let transport = artifact_transport_for_package(
-                        &mut transports,
+                        &mut transports.lock().unwrap_or_else(|e| e.into_inner()),
                         registry_config,
                         &package.registry,
                         &package.name,
                         &origins,
                     )?;
-                    tapid_registry_client::download_artifact(transport, &package.resolved)
+                    tapid_registry_client::download_artifact(&*transport, &package.resolved)
                         .map_err(|e| {
                             OperationalError::from_source(ErrorKind::RegistryTransport, e)
                         })?
@@ -240,11 +224,11 @@ pub(crate) fn fetch_imported(
                     .map_err(|e| e.to_string())?
                     .parse()
                     .map_err(|e: tapid_core::DomainError| e.to_string())?;
-                (digest, ImportedTree::Extracted(temp))
+                (digest, ObtainedTree::Unpacked(temp))
             }
         };
         verify_archive_identity(
-            temp.path(),
+            tree.path(),
             &package.registry,
             &package.name,
             &package.version,
@@ -254,8 +238,20 @@ pub(crate) fn fetch_imported(
                 .context(format!("invalid imported selection at {path}"))
                 .for_package(identity)
         })?;
-        let tree = transaction
-            .stage_verified_tree(&digest, temp.path())
+        Ok((digest, tree))
+    };
+    crate::parallel::in_order(&paths, obtain, |index, (digest, obtained)| {
+        let path = paths[index];
+        let package = &graph.packages[path];
+        let peer = graph.peer_context(path);
+        let platform = PackagePlatform {
+            os: package.os.clone(),
+            cpu: package.cpu.clone(),
+            libc: package.libc.clone(),
+        }
+        .selected_context(std::env::consts::OS, std::env::consts::ARCH, current_libc())?;
+        let tree = obtained
+            .stage(&digest, &mut transaction)
             .map_err(OperationalError::from)?;
         receipts.insert(path.clone(), digest.to_string());
         let mut locked = LockedPackage::new_with_context_and_provenance(
@@ -288,7 +284,8 @@ pub(crate) fn fetch_imported(
         instances.entry(key.clone()).or_insert(instance);
         trees.insert(key, tree);
         locked_by_path.insert(path.clone(), locked);
-    }
+        Ok::<_, OperationalError>(())
+    })?;
     let mut edges = Vec::new();
     let mut packages = BTreeMap::new();
     for (path, mut locked) in locked_by_path {

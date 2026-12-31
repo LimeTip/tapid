@@ -161,6 +161,28 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+/// Whether responses may be compressed in transit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ContentCoding {
+    /// Response bytes are returned exactly as sent, as archive integrity requires.
+    Identity,
+    /// Ask for gzip and decode it. The response limit applies to the decoded bytes, so
+    /// a small compressed body cannot expand past it.
+    Gzip,
+}
+
+fn client_builder(
+    allowed_origins: Vec<Origin>,
+    timeout: Duration,
+    coding: ContentCoding,
+) -> reqwest::blocking::ClientBuilder {
+    reqwest::blocking::Client::builder()
+        .user_agent("tapid/0.0.2")
+        .timeout(timeout)
+        .gzip(coding == ContentCoding::Gzip)
+        .redirect(exact_origin_redirect_policy(allowed_origins))
+}
+
 /// HTTPS transport with an allow-list and bounded response body. It sends no credentials.
 pub struct HttpsTransport {
     client: reqwest::blocking::Client,
@@ -265,6 +287,28 @@ impl HttpsTransport {
         C: IntoIterator<Item = (O, String)>,
         O: AsRef<str>,
     {
+        Self::build(
+            allowed_origins,
+            credentials,
+            timeout,
+            max_response_bytes,
+            ContentCoding::Identity,
+        )
+    }
+
+    fn build<I, S, C, O>(
+        allowed_origins: I,
+        credentials: C,
+        timeout: Duration,
+        max_response_bytes: usize,
+        coding: ContentCoding,
+    ) -> Result<Self, TransportError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+        C: IntoIterator<Item = (O, String)>,
+        O: AsRef<str>,
+    {
         let allowed_origins = allowed_origins
             .into_iter()
             .map(|s| Origin::parse(s.as_ref()))
@@ -288,15 +332,10 @@ impl HttpsTransport {
                 Ok((origin, value))
             })
             .collect::<Result<Vec<_>, TransportError>>()?;
-        let policy = exact_origin_redirect_policy(allowed_origins.clone());
-        let client = crate::tls::with_extra_roots(
-            reqwest::blocking::Client::builder()
-                .user_agent("tapid/0.0.2")
-                .timeout(timeout)
-                .redirect(policy),
-        )?
-        .build()
-        .map_err(|error| TransportError::Http(error.to_string()))?;
+        let client =
+            crate::tls::with_extra_roots(client_builder(allowed_origins.clone(), timeout, coding))?
+                .build()
+                .map_err(|error| TransportError::Http(error.to_string()))?;
         Ok(Self {
             client,
             allowed_origins,
@@ -314,11 +353,12 @@ impl HttpsTransport {
             .map(str::to_owned)
             .chain(extra_origins)
             .collect::<Vec<_>>();
-        Self::new_authenticated(
+        Self::build(
             origins,
             credentials,
             Duration::from_secs(20),
             STANDARD_METADATA_MAX_RESPONSE_BYTES,
+            ContentCoding::Gzip,
         )
     }
 
@@ -342,10 +382,12 @@ impl HttpsTransport {
 
     /// Creates the bounded transport used for registry metadata.
     pub fn standard() -> Result<Self, TransportError> {
-        Self::new(
+        Self::build(
             STANDARD_ALLOWED_ORIGINS,
+            std::iter::empty::<(String, String)>(),
             Duration::from_secs(20),
             STANDARD_METADATA_MAX_RESPONSE_BYTES,
+            ContentCoding::Gzip,
         )
     }
 
@@ -477,6 +519,7 @@ mod tests {
     struct CapturedHeaders {
         authorization: Option<String>,
         accept: Option<String>,
+        accept_encoding: Option<String>,
     }
 
     fn serve_one_tls_response(
@@ -533,6 +576,7 @@ mod tests {
             let captured = CapturedHeaders {
                 authorization: header("authorization"),
                 accept: header("accept"),
+                accept_encoding: header("accept-encoding"),
             };
             write!(
                 stream,
@@ -549,23 +593,82 @@ mod tests {
         origins: &[String],
         credentials: Vec<(String, String)>,
     ) -> HttpsTransport {
+        local_transport(origins, credentials, ContentCoding::Identity)
+    }
+
+    fn local_transport(
+        origins: &[String],
+        credentials: Vec<(String, String)>,
+        coding: ContentCoding,
+    ) -> HttpsTransport {
         let timeout = Duration::from_secs(2);
         let mut transport =
             HttpsTransport::new_authenticated(origins, credentials, timeout, 4096).unwrap();
-        let allowed_origins = transport.allowed_origins.clone();
-        let policy = exact_origin_redirect_policy(allowed_origins);
         // Trust this test CA explicitly; normal certificate validation stays enabled.
         let certificate =
             reqwest::Certificate::from_der(include_bytes!("../tests/fixtures/local-test-ca.der"))
                 .unwrap();
-        transport.client = reqwest::blocking::Client::builder()
-            .user_agent("tapid/0.0.2")
-            .timeout(timeout)
-            .redirect(policy)
+        transport.client = client_builder(transport.allowed_origins.clone(), timeout, coding)
             .add_root_certificate(certificate)
             .build()
             .unwrap();
         transport
+    }
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// Answers one request with a gzip-coded body.
+    fn get_coded(
+        coding: ContentCoding,
+        body: Vec<u8>,
+    ) -> (Result<HttpResponse, TransportError>, CapturedHeaders) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let server = serve_one_tls_response(
+            listener,
+            local_tls_server_config(),
+            "200 OK",
+            "Content-Encoding: gzip\r\n".into(),
+            body,
+        );
+        let transport = local_transport(std::slice::from_ref(&origin), Vec::new(), coding);
+        let response = transport.get(&format!("{origin}/package"));
+        (response, server.join().unwrap())
+    }
+
+    #[test]
+    fn metadata_is_requested_compressed_and_decoded() {
+        let (response, headers) = get_coded(ContentCoding::Gzip, gzip(b"{\"name\":\"a\"}"));
+
+        assert_eq!(headers.accept_encoding.as_deref(), Some("gzip"));
+        assert_eq!(response.unwrap().body, b"{\"name\":\"a\"}");
+    }
+
+    #[test]
+    fn response_limit_applies_to_decoded_bytes() {
+        let body = gzip(&vec![b' '; 4097]);
+        assert!(body.len() < 100);
+
+        let (response, _) = get_coded(ContentCoding::Gzip, body);
+
+        assert!(matches!(
+            response,
+            Err(TransportError::TooLarge { limit: 4096 })
+        ));
+    }
+
+    #[test]
+    fn archive_bytes_are_never_decoded() {
+        let archive = gzip(b"archive");
+
+        let (response, headers) = get_coded(ContentCoding::Identity, archive.clone());
+
+        assert_eq!(headers.accept_encoding, None);
+        assert_eq!(response.unwrap().body, archive);
     }
 
     #[test]
