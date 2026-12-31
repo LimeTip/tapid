@@ -155,11 +155,12 @@ pub struct RegistryArtifact {
     pub identity: RegistryPackageId,
     pub artifact_url: String,
     pub integrity: Option<PackageIntegrity>,
-    pub dependencies: BTreeMap<PackageName, String>,
-    pub peer_dependencies: BTreeMap<PackageName, String>,
+    /// Dependency names and ranges as published; consumers validate both before use.
+    pub dependencies: BTreeMap<String, String>,
+    pub peer_dependencies: BTreeMap<String, String>,
     /// Peer declarations marked optional by npm's `peerDependenciesMeta`.
-    pub optional_peer_dependencies: BTreeSet<PackageName>,
-    pub optional_dependencies: BTreeMap<PackageName, String>,
+    pub optional_peer_dependencies: BTreeSet<String>,
+    pub optional_dependencies: BTreeMap<String, String>,
     pub platform: PackagePlatform,
     pub registry_kind: RegistryKind,
 }

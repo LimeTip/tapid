@@ -567,6 +567,7 @@ fn root_override_replaces_a_transitive_dependency_requirement() {
 #[test]
 fn wide_required_frontier_rebuilds_metadata_only_once_per_wave() {
     RESOLVER_METADATA_BUILD_COUNT.set(0);
+    RESOLVER_METADATA_PARENT_VISITS.set(0);
     let registry: PackageSource = NPM.parse().unwrap();
     let roots = (0..64)
         .map(|index| {
@@ -588,6 +589,37 @@ fn wide_required_frontier_rebuilds_metadata_only_once_per_wave() {
     assert_eq!(resolution.selected.len(), 64);
     assert_eq!(fetched.len(), 64);
     assert_eq!(RESOLVER_METADATA_BUILD_COUNT.get(), 2);
+    assert_eq!(RESOLVER_METADATA_PARENT_VISITS.get(), 64);
+}
+
+#[test]
+fn a_version_with_an_unusable_dependency_name_does_not_block_the_package() {
+    let registry: PackageSource = NPM.parse().unwrap();
+    let root = |range: &str| {
+        Dependency::new(
+            registry.clone(),
+            "@types/cors".parse().unwrap(),
+            range.parse().unwrap(),
+        )
+    };
+    let fetch = |_: &PackageSource, _: &PackageName| {
+        Ok(vec![
+            named_record("@types/cors", "0.0.17-alpha", &[("equire('express'", "*")]),
+            named_record("@types/cors", "2.8.19", &[]),
+        ])
+    };
+
+    let (resolution, _, _) = resolve_with_fetch(&[root("*")], fetch).unwrap();
+    assert_eq!(resolution.selected[0].version.to_string(), "2.8.19");
+
+    let error = match resolve_with_fetch(&[root("0.0.17-alpha")], fetch) {
+        Ok(_) => panic!("the malformed version was selected"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("0.0.17-alpha (unsupported_dependency_name)"),
+        "{error}"
+    );
 }
 
 #[test]

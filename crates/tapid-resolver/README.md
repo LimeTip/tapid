@@ -11,9 +11,9 @@ Pure deterministic resolution for normalized npm- and JSR-compatible registry me
 
 Registry adapters own network access and normalize metadata. The resolver accepts only those values and performs no HTTP, archive, or filesystem work. Package identities retain source identity, so equal names and versions from registries, copied file tarballs, and pinned Git archives remain distinct.
 
-Normalization and resolution reject metadata above 100,000 version records,
-1,000,000 combined dependency, peer, optional-peer, and tag declarations, or
-64 MiB of metadata text and retained parsed requirement storage, including tags,
+Normalization and resolution reject metadata above 500,000 version records,
+5,000,000 combined dependency, peer, optional-peer, and tag declarations, or
+512 MiB of metadata text and retained parsed requirement storage, including tags,
 alias targets, range clauses, comparators, and prerelease identifiers even when
 callers edit the public diagnostic text. Resolution applies these bounds across
 all supplied registries before building its candidate index, including

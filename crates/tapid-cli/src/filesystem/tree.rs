@@ -452,6 +452,7 @@ fn materialize_package_shims(
             tree_root: package_root,
             package_json,
             bin_dir: bin_dir.to_path_buf(),
+            direct: step.direct,
         });
     }
     let mut workspace_packages = Vec::new();

@@ -170,6 +170,8 @@ pub struct ActivationStep {
     pub kind: LinkKind,
     pub source: PathBuf,
     pub target: PathBuf,
+    /// A root dependency of this layout, not one hoisted for another package.
+    pub direct: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Default)]
@@ -247,6 +249,7 @@ pub fn plan_materialization(
             kind: LinkKind::Symlink,
             source: target.clone(),
             target: activation_target,
+            direct: false,
         });
     }
     Ok(MaterializationPlan {
@@ -398,6 +401,7 @@ fn plan_named_layout_inner(
             kind: kind.clone(),
             source: storage[&child].clone(),
             target: target.clone(),
+            direct: true,
         });
         reachable.insert(child.clone());
         let lineage = std::collections::BTreeSet::new();
@@ -459,6 +463,7 @@ fn plan_named_layout_inner(
             kind: kind.clone(),
             source: storage[&child].clone(),
             target: target.clone(),
+            direct: false,
         });
         reachable.insert(child.clone());
         let mut descendant_bases = bases[..=index].to_vec();

@@ -1140,26 +1140,10 @@ fn registry_record(a: RegistryArtifact) -> PackageRecord {
         version: a.identity.version,
         integrity: a.integrity,
         artifact: a.artifact_url,
-        dependencies: a
-            .dependencies
-            .into_iter()
-            .map(|(n, r)| (n.to_string(), r))
-            .collect(),
-        peer_dependencies: a
-            .peer_dependencies
-            .into_iter()
-            .map(|(n, r)| (n.to_string(), r))
-            .collect(),
-        optional_peer_dependencies: a
-            .optional_peer_dependencies
-            .into_iter()
-            .map(|name| name.to_string())
-            .collect(),
-        optional_dependencies: a
-            .optional_dependencies
-            .into_iter()
-            .map(|(n, r)| (n.to_string(), r))
-            .collect(),
+        dependencies: a.dependencies,
+        peer_dependencies: a.peer_dependencies,
+        optional_peer_dependencies: a.optional_peer_dependencies,
+        optional_dependencies: a.optional_dependencies,
         platform: a.platform,
         fixture: false,
         published_at: a.published_at,

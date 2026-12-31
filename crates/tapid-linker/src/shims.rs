@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Component, PathBuf},
 };
 
@@ -13,6 +13,8 @@ pub struct ShimPackage {
     pub tree_root: PathBuf,
     pub package_json: String,
     pub bin_dir: PathBuf,
+    /// The project or one of its workspace members declares this package.
+    pub direct: bool,
 }
 
 /// A workspace package whose validated bin target is exposed through its staged local link.
@@ -115,6 +117,11 @@ pub struct ShimPlan {
 /// BMP uppercase mapping over UTF-16 units. This is a deterministic collision
 /// guard, not an exact model of every filesystem's case table or alias rules.
 /// Unix targets retain exact `Path` equality, including non-UTF-8 names.
+///
+/// When several packages provide one command in the same directory, a directly
+/// declared package wins, then the package named like the command: a dependency
+/// of a dependency cannot take over a command the project asked for. Any other
+/// tie is a `ShimCollision`.
 pub fn plan_shims(
     managed_root: ManagedRoot,
     packages: Vec<ShimPackage>,
@@ -125,8 +132,7 @@ pub fn plan_shims(
         Platform::Windows => ShimStrategy::WindowsCmdAndPowerShell,
         Platform::Other => return Err(PlanError::UnsupportedPlatform(platform)),
     };
-    let mut entries = Vec::new();
-    let mut outputs = BTreeSet::new();
+    let mut candidates = BTreeMap::<Vec<ShimKey>, Vec<(ShimPriority, ShimEntry)>>::new();
     for package in packages {
         if !package.tree_root.is_absolute()
             || package
@@ -165,21 +171,51 @@ pub fn plan_shims(
             if !managed_root.contains(&target_path) {
                 return Err(PlanError::PathOutsideManagedRoot(target_path));
             }
-            reserve_shim_outputs(&mut outputs, &target_path, strategy)?;
-            entries.push(ShimEntry {
-                interpreter: shim_interpreter(&source, platform)?,
-                command: target.command.clone(),
-                source,
-                target: target_path,
-                strategy,
-            });
+            let priority = ShimPriority {
+                direct: package.direct,
+                named_like_command: manifest.name().as_str() == target.command,
+            };
+            candidates
+                .entry(shim_output_keys(&target_path, strategy))
+                .or_default()
+                .push((
+                    priority,
+                    ShimEntry {
+                        interpreter: shim_interpreter(&source, platform)?,
+                        command: target.command.clone(),
+                        source,
+                        target: target_path,
+                        strategy,
+                    },
+                ));
         }
     }
+    let mut entries = candidates
+        .into_values()
+        .map(select_shim)
+        .collect::<Result<Vec<_>, _>>()?;
     entries.sort_by(|a, b| a.target.cmp(&b.target).then(a.source.cmp(&b.source)));
     Ok(ShimPlan {
         managed_root,
         entries,
     })
+}
+
+/// Ordered by field: a direct declaration outranks a matching package name.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct ShimPriority {
+    direct: bool,
+    named_like_command: bool,
+}
+
+/// Picks the single highest-priority provider of one command.
+fn select_shim(mut providers: Vec<(ShimPriority, ShimEntry)>) -> Result<ShimEntry, PlanError> {
+    providers.sort_by_key(|(priority, _)| *priority);
+    let (priority, selected) = providers.pop().expect("a command has a provider");
+    match providers.last() {
+        Some((next, _)) if *next == priority => Err(PlanError::ShimCollision(selected.target)),
+        _ => Ok(selected),
+    }
 }
 
 /// Plans registry shims and workspace shims together so command collisions are
@@ -390,7 +426,47 @@ mod tests {
             tree_root: tree,
             package_json: format!(r#"{{"name":"{name}","version":"1.0.0","bin":{bin}}}"#),
             bin_dir: root.join("node_modules"),
+            direct: false,
         }
+    }
+
+    #[test]
+    fn a_shared_command_goes_to_the_declared_package_then_to_its_namesake() {
+        let root = test_root("shared-command");
+        let bin = r#"{"gulp":"cli.js"}"#;
+        let cli = shim_package(&root, "gulp-cli", bin, "gulp-cli");
+        let gulp = shim_package(&root, "gulp", bin, "gulp");
+        let other = shim_package(&root, "other", bin, "other");
+        let direct = |package: &ShimPackage| ShimPackage {
+            direct: true,
+            ..package.clone()
+        };
+        for platform in [Platform::Unix, Platform::Windows] {
+            for (packages, winner) in [
+                (vec![cli.clone(), gulp.clone()], Some(&gulp)),
+                (vec![direct(&cli), direct(&gulp)], Some(&gulp)),
+                // A transitive namesake cannot take a command from a declared package.
+                (vec![direct(&cli), gulp.clone()], Some(&cli)),
+                (vec![other.clone(), cli.clone(), gulp.clone()], Some(&gulp)),
+                (vec![cli.clone(), other.clone()], None),
+                (vec![direct(&cli), direct(&other), gulp.clone()], None),
+                (vec![direct(&gulp), direct(&gulp)], None),
+            ] {
+                let reversed = packages.iter().rev().cloned().collect();
+                for packages in [packages, reversed] {
+                    let plan = plan_shims(ManagedRoot::new(&root).unwrap(), packages, platform);
+                    match winner {
+                        Some(winner) => {
+                            let entries = plan.unwrap().entries;
+                            assert_eq!(entries.len(), 1);
+                            assert_eq!(entries[0].source, winner.tree_root.join("cli.js"));
+                        }
+                        None => assert!(matches!(plan, Err(PlanError::ShimCollision(_)))),
+                    }
+                }
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -479,6 +555,7 @@ mod tests {
             tree_root: root.join("bad-package"),
             package_json: r#"{"name":"typescript@*","version":"1.0.0"}"#.to_owned(),
             bin_dir: root.join("node_modules"),
+            direct: false,
         };
 
         let error = plan_shims(
