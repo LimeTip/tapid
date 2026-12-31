@@ -732,7 +732,7 @@ where
             .saturating_add(dependency.registry.as_str().len())
             .saturating_add(dependency.name.as_str().len())
             .saturating_add(dependency.requirement.retained_bytes());
-        if bytes > 64 * 1024 * 1024 {
+        if bytes > limits::BYTES {
             return Err(ResolveError::MetadataLimitExceeded);
         }
     }
@@ -959,15 +959,24 @@ where
             }
             // Without a direct root provider, npm resolves a peer from the
             // requiring package's own parents: the parent itself or a sibling
-            // dependency. Every parent must agree, because one package identity
-            // carries a single peer context.
+            // dependency, then from the parent's own parents and so on up the tree.
+            // Every path must agree, because one package identity carries a single
+            // peer context.
             let mut nearby = false;
             if provider.is_none() {
                 // Each parent supplies its nearest provider: its own dependency of that
                 // name first, then the parent itself. A parent with none contributes
                 // `None`, so parents that disagree, or only some supply one, are rejected.
+                // Before that a required peer looks past such a parent to its ancestors;
+                // an optional one is left unbound instead.
+                let optional = package.optional_peer_dependencies.contains(peer);
                 let mut found = BTreeSet::new();
-                for parent in parents_of.get(id).into_iter().flatten() {
+                let mut visited = BTreeSet::new();
+                let mut pending = parents_of.get(id).into_iter().flatten().collect::<Vec<_>>();
+                while let Some(parent) = pending.pop() {
+                    if !visited.insert(*parent) {
+                        continue;
+                    }
                     let siblings = children_of
                         .get(parent)
                         .into_iter()
@@ -989,7 +998,14 @@ where
                             break;
                         }
                     }
-                    found.insert(nearest);
+                    let ancestors = parents_of
+                        .get(*parent)
+                        .filter(|_| nearest.is_none() && !optional);
+                    // A path ends at a provider or at a root, which has no provider here.
+                    if ancestors.is_none() || roots.binary_search(parent).is_ok() {
+                        found.insert(nearest);
+                    }
+                    pending.extend(ancestors.into_iter().flatten());
                 }
                 if found.len() > 1 {
                     return Err(ResolveError::RegistryRouting(format!(
@@ -1043,6 +1059,25 @@ where
     })
 }
 
+// Accident and abuse bounds for one resolution, across all fetched packages.
+// Every published version counts, not only selected ones, so popular graphs are
+// large: `firebase` alone needs 121,000 versions, 504,000 declarations and 68 MB,
+// and `gatsby` more than 144,000, 1,150,000 and 155 MB (December 2026).
+#[cfg(not(test))]
+mod limits {
+    pub(super) const VERSIONS: usize = 500_000;
+    pub(super) const DECLARATIONS: usize = 5_000_000;
+    pub(super) const BYTES: usize = 512 * 1024 * 1024;
+}
+// Unit tests cross each bound, which would take gigabytes at the shipped values.
+// `tests/metadata_bounds.rs` covers those.
+#[cfg(test)]
+mod limits {
+    pub(super) const VERSIONS: usize = 100_000;
+    pub(super) const DECLARATIONS: usize = 1_000_000;
+    pub(super) const BYTES: usize = 64 * 1024 * 1024;
+}
+
 type CandidateIndex<'a> = BTreeMap<(PackageSource, PackageName), Vec<&'a PackageVersionMetadata>>;
 
 // Check before sorting, indexing, cloning selected records, or expanding edges.
@@ -1056,7 +1091,7 @@ fn validate_metadata<'a>(
     for (registry, records) in metadata {
         packages = packages.saturating_add(records.len());
         bytes = bytes.saturating_add(registry.as_str().len());
-        if packages > 100_000 || bytes > 64 * 1024 * 1024 {
+        if packages > limits::VERSIONS || bytes > limits::BYTES {
             return Err(ResolveError::MetadataLimitExceeded);
         }
         for record in records {
@@ -1065,7 +1100,7 @@ fn validate_metadata<'a>(
                 .saturating_add(record.peer_dependencies.len())
                 .saturating_add(record.optional_peer_dependencies.len())
                 .saturating_add(record.dist_tags.len());
-            if relationships > 1_000_000 {
+            if relationships > limits::DECLARATIONS {
                 return Err(ResolveError::MetadataLimitExceeded);
             }
             bytes = bytes
@@ -1082,7 +1117,7 @@ fn validate_metadata<'a>(
             for tag in &record.dist_tags {
                 bytes = bytes.saturating_add(tag.len());
             }
-            if bytes > 64 * 1024 * 1024 {
+            if bytes > limits::BYTES {
                 return Err(ResolveError::MetadataLimitExceeded);
             }
         }

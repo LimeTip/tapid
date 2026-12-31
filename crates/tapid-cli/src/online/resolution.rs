@@ -716,21 +716,23 @@ where
                     }
                 }
                 if !optional_frontier.is_empty() {
+                    let mut wave = Vec::new();
                     for (registry, name) in optional_frontier {
                         fetched.insert((registry.to_string(), name.to_string()));
                         if metadata_progress_checkpoint(fetched.len()) {
                             progress(fetched.len());
                         }
-                        insert_records(
-                            &mut records,
-                            &mut normalized,
-                            &mut metadata,
-                            overrides,
-                            &malware,
-                            fetch(&registry, &name)?,
-                            &mut registry_for_dependency,
-                        )?;
+                        wave.extend(fetch(&registry, &name)?);
                     }
+                    insert_records(
+                        &mut records,
+                        &mut normalized,
+                        &mut metadata,
+                        overrides,
+                        &malware,
+                        wave,
+                        &mut registry_for_dependency,
+                    )?;
                     continue;
                 }
                 let selected = resolution
@@ -807,6 +809,8 @@ where
                 return Ok((resolution, records, candidate_exclusions(&normalized, None)));
             }
             Err(ResolveError::MissingMetadata { packages }) => {
+                // Inserting revisits every record so far, so insert a wave at once.
+                let mut wave = Vec::new();
                 for (registry, name) in packages {
                     let key = (registry.clone(), name.clone());
                     if !fetched.insert(key) {
@@ -833,16 +837,17 @@ where
                     let name: PackageName = name
                         .parse()
                         .map_err(|error: tapid_core::DomainError| error.to_string())?;
-                    insert_records(
-                        &mut records,
-                        &mut normalized,
-                        &mut metadata,
-                        overrides,
-                        &malware,
-                        fetch(&registry, &name)?,
-                        &mut registry_for_dependency,
-                    )?;
+                    wave.extend(fetch(&registry, &name)?);
                 }
+                insert_records(
+                    &mut records,
+                    &mut normalized,
+                    &mut metadata,
+                    overrides,
+                    &malware,
+                    wave,
+                    &mut registry_for_dependency,
+                )?;
             }
             Err(error @ ResolveError::MissingCandidate { .. })
             | Err(error @ ResolveError::Conflict { .. }) => {

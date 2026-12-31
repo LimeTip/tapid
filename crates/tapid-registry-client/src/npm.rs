@@ -543,9 +543,11 @@ fn parse_platform_list(
     Ok(values.into_iter().map(str::to_owned).collect())
 }
 
+// Names stay as published: one version with an unusable name must not hide the
+// package's other versions. Candidate normalization rejects that version.
 fn parse_dependencies(
     value: Option<&serde_json::Value>,
-) -> Result<BTreeMap<PackageName, String>, RegistryClientError> {
+) -> Result<BTreeMap<String, String>, RegistryClientError> {
     let Some(value) = value else {
         return Ok(BTreeMap::new());
     };
@@ -555,21 +557,18 @@ fn parse_dependencies(
     object
         .iter()
         .map(|(name, requirement)| {
-            let package = name.parse().map_err(|_| {
-                RegistryClientError::Metadata(MetadataError::InvalidDependency(name.clone()))
-            })?;
             let requirement = requirement.as_str().ok_or_else(|| {
                 RegistryClientError::Metadata(MetadataError::InvalidDependency(name.clone()))
             })?;
-            Ok((package, requirement.to_owned()))
+            Ok((name.clone(), requirement.to_owned()))
         })
         .collect()
 }
 
 fn parse_optional_peer_dependencies(
-    peer_dependencies: &BTreeMap<PackageName, String>,
+    peer_dependencies: &BTreeMap<String, String>,
     value: Option<&serde_json::Value>,
-) -> Result<BTreeSet<PackageName>, RegistryClientError> {
+) -> Result<BTreeSet<String>, RegistryClientError> {
     let Some(value) = value else {
         return Ok(BTreeSet::new());
     };
@@ -581,7 +580,7 @@ fn parse_optional_peer_dependencies(
     peer_dependencies
         .keys()
         .filter_map(|name| {
-            let value = metadata.get(name.as_str())?;
+            let value = metadata.get(name)?;
             Some((name, value))
         })
         .map(|(name, value)| {
@@ -975,21 +974,15 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            artifacts[0]
-                .optional_dependencies
-                .get(&"native".parse().unwrap()),
+            artifacts[0].optional_dependencies.get("native"),
             Some(&"1.0.0".to_owned())
         );
         assert_eq!(artifacts[0].platform.os, vec!["darwin"]);
         assert_eq!(artifacts[0].platform.cpu, vec!["arm64"]);
         assert_eq!(artifacts[0].platform.libc, vec!["glibc"]);
-        assert!(
-            !artifacts[0]
-                .dependencies
-                .contains_key(&"native".parse().unwrap())
-        );
+        assert!(!artifacts[0].dependencies.contains_key("native"));
         assert_eq!(
-            artifacts[0].dependencies.get(&"required".parse().unwrap()),
+            artifacts[0].dependencies.get("required"),
             Some(&"3.0.0".to_owned())
         );
     }
@@ -1016,18 +1009,14 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            artifacts[0].dependencies.get(&"runtime".parse().unwrap()),
+            artifacts[0].dependencies.get("runtime"),
             Some(&"^1.0.0".to_owned())
         );
         assert_eq!(
-            artifacts[0].peer_dependencies.get(&"host".parse().unwrap()),
+            artifacts[0].peer_dependencies.get("host"),
             Some(&"^2.0.0".to_owned())
         );
-        assert!(
-            !artifacts[0]
-                .dependencies
-                .contains_key(&"host".parse().unwrap())
-        );
+        assert!(!artifacts[0].dependencies.contains_key("host"));
     }
 
     #[test]
@@ -1041,12 +1030,12 @@ mod tests {
         assert!(
             artifacts[0]
                 .optional_peer_dependencies
-                .contains(&"optional-host".parse().unwrap())
+                .contains("optional-host")
         );
         assert!(
             !artifacts[0]
                 .optional_peer_dependencies
-                .contains(&"required-host".parse().unwrap())
+                .contains("required-host")
         );
     }
 
@@ -1060,7 +1049,7 @@ mod tests {
         assert_eq!(artifacts[0].artifact_url, "https://cdn.example/foo.tgz");
         assert!(artifacts[0].integrity.is_some());
         assert_eq!(
-            artifacts[0].dependencies.get(&"bar".parse().unwrap()),
+            artifacts[0].dependencies.get("bar"),
             Some(&"^2.0.0".to_owned())
         );
     }
@@ -1075,10 +1064,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(artifacts.len(), 1);
-        assert_eq!(
-            artifacts[0].dependencies.get(&"bar".parse().unwrap()),
-            Some(&String::new())
-        );
+        assert_eq!(artifacts[0].dependencies.get("bar"), Some(&String::new()));
     }
 
     #[test]
@@ -1152,10 +1138,7 @@ mod tests {
         assert_eq!(artifacts[0].identity.version.to_string(), "1.0.0");
         assert_eq!(artifacts[1].identity.version.to_string(), "1.0.0-rc.1");
         assert_eq!(
-            artifacts[1]
-                .dependencies
-                .get(&"unenv".parse().unwrap())
-                .map(String::as_str),
+            artifacts[1].dependencies.get("unenv").map(String::as_str),
             Some("2.0.0-rc.24")
         );
     }
@@ -1298,6 +1281,41 @@ mod tests {
 
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].identity.version.to_string(), "1.0.0");
+    }
+
+    #[test]
+    fn one_version_with_an_unusable_dependency_name_does_not_hide_the_others() {
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let integrity = format!("sha512-{}==", "A".repeat(86));
+        // The names published by @types/cors 0.0.16-alpha and 0.0.17-alpha.
+        for field in ["dependencies", "peerDependencies", "optionalDependencies"] {
+            let body = serde_json::json!({"name":"foo","versions":{
+                "0.0.1": {"name":"foo","version":"0.0.1",field:{"equire('express'":"*"},
+                    "dist":{"tarball":"https://cdn.example/bad.tgz","integrity":integrity}},
+                "1.0.0": {"name":"foo","version":"1.0.0",field:{"express":"*"},
+                    "dist":{"tarball":"https://cdn.example/foo.tgz","integrity":integrity}},
+            }})
+            .to_string();
+            let artifacts = NpmRegistry::new(
+                fake(body.as_bytes(), "https://registry.npmjs.org/foo"),
+                origin.clone(),
+            )
+            .fetch("foo")
+            .unwrap();
+
+            assert_eq!(artifacts.len(), 2, "{field}");
+            assert_eq!(artifacts[0].identity.version.to_string(), "1.0.0");
+            // Kept as published, so the consumer can say why it rejects 0.0.1.
+            let names = [
+                &artifacts[1].dependencies,
+                &artifacts[1].peer_dependencies,
+                &artifacts[1].optional_dependencies,
+            ]
+            .into_iter()
+            .flat_map(|values| values.keys())
+            .collect::<Vec<_>>();
+            assert_eq!(names, ["equire('express'"], "{field}");
+        }
     }
 
     #[test]

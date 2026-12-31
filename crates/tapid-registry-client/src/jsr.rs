@@ -267,24 +267,10 @@ mod tests {
             "https://npm.jsr.io/~/11/@jsr/std__path/1.0.0.tgz"
         );
         assert_eq!(artifact.dependencies.len(), 1);
-        assert!(
-            artifact
-                .dependencies
-                .contains_key(&"@jsr/std__assert".parse().unwrap())
-        );
-        assert_eq!(
-            artifact.optional_dependencies[&"foo".parse().unwrap()],
-            "^2.0.0"
-        );
-        assert_eq!(
-            artifact.peer_dependencies[&"bar".parse().unwrap()],
-            "^2.0.0"
-        );
-        assert!(
-            artifact
-                .optional_peer_dependencies
-                .contains(&"bar".parse().unwrap())
-        );
+        assert!(artifact.dependencies.contains_key("@jsr/std__assert"));
+        assert_eq!(artifact.optional_dependencies["foo"], "^2.0.0");
+        assert_eq!(artifact.peer_dependencies["bar"], "^2.0.0");
+        assert!(artifact.optional_peer_dependencies.contains("bar"));
         assert_eq!(artifact.platform.os, ["linux"]);
     }
     #[test]
