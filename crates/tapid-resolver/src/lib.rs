@@ -553,7 +553,8 @@ pub struct ResolutionPreferences {
     /// Previously selected versions, including transitive versions.
     pub versions: BTreeSet<(PackageSource, PackageName, PackageVersion)>,
     /// Roots that use highest-version selection while retaining transitive preferences.
-    pub refresh_roots: BTreeSet<(PackageSource, PackageName, PackageName)>,
+    /// Each is limited to the scope that declares it, as in [`Dependency::scope`].
+    pub refresh_roots: BTreeSet<(Option<String>, PackageSource, PackageName, PackageName)>,
     /// Previously selected direct bindings, ahead of other locked versions.
     pub roots: BTreeMap<(PackageSource, PackageName, PackageName), PackageVersion>,
     /// Versions tagged `latest` that may not be selected, for example because they are
@@ -642,30 +643,133 @@ pub enum ResolveError {
 impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MetadataLimitExceeded => {
+                f.write_str("the dependencies need more registry metadata than tapid accepts")
+            }
+            // Debug quotes and escapes text that failed validation.
+            Self::InvalidRequirement(raw) | Self::UnsupportedRange(raw) => {
+                write!(
+                    f,
+                    "{raw:?} is not a supported version, range or tag, such as 1.2.3, ^1.2.0 or latest"
+                )
+            }
+            Self::UnsupportedMode(reason) => f.write_str(reason),
+            Self::RegistryRouting(reason) => f.write_str(reason),
+            Self::DuplicateMetadata { package } => {
+                write!(f, "the registry metadata lists {package} more than once")
+            }
+            Self::MissingMetadata { packages } => {
+                for (index, (registry, name)) in packages.iter().enumerate() {
+                    let separator = if index == 0 { "" } else { "; " };
+                    write!(f, "{separator}package {name} was not found on {registry}")?;
+                }
+                Ok(())
+            }
+            Self::MissingCandidate {
+                origin,
+                registry,
+                name,
+                requirement,
+                available,
+            } => {
+                let package = display_package(registry, name);
+                let range = display_range(requirement);
+                let tagged = requirement
+                    .parse::<Requirement>()
+                    .is_ok_and(|requirement| requirement.dist_tag().is_some());
+                if tagged {
+                    write!(f, "{package} has no version tagged {range}")?;
+                } else {
+                    write!(f, "no version of {package} matches {range}")?;
+                }
+                write_evidence(f, available, origin)
+            }
+            Self::Conflict {
+                origin,
+                registry,
+                name,
+                requirements,
+                available,
+            } => {
+                let ranges: Vec<_> = requirements.iter().map(|raw| display_range(raw)).collect();
+                write!(
+                    f,
+                    "no single version of {} matches all of: {}",
+                    display_package(registry, name),
+                    ranges.join(", ")
+                )?;
+                write_evidence(f, available, origin)
+            }
             Self::PeerDependency {
                 package,
                 peer,
                 requirement,
-                provider: None,
-            } => write!(
-                f,
-                "peer dependency unresolved: {package} requires {peer}@{requirement}, but no direct root provider was selected"
-            ),
-            Self::PeerDependency {
-                package,
-                peer,
-                requirement,
-                provider: Some(provider),
-            } => write!(
-                f,
-                "peer dependency incompatible: {package} requires {peer}@{requirement}, but the direct root provider is {}",
-                provider.version
-            ),
-            _ => write!(f, "{self:?}"),
+                provider,
+            } => {
+                write!(
+                    f,
+                    "{}@{} needs {peer} {} as a peer dependency, but the project ",
+                    package.name,
+                    package.version,
+                    display_range(requirement)
+                )?;
+                match provider {
+                    Some(provider) => write!(f, "has {peer} {}", provider.version),
+                    None => write!(f, "does not have {peer}"),
+                }
+            }
         }
     }
 }
 impl std::error::Error for ResolveError {}
+
+/// Names the registry only when it is not the one a reader would assume.
+fn display_package(registry: &str, name: &str) -> String {
+    if registry == "https://registry.npmjs.org" {
+        name.to_owned()
+    } else {
+        format!("{name} from {registry}")
+    }
+}
+
+/// The range on one line, without the `npm:` alias target that names the package.
+fn display_range(raw: &str) -> String {
+    let range = match raw.strip_prefix("npm:") {
+        Some(target) => match target.rfind('@').filter(|index| *index > 0) {
+            Some(index) => &target[index + 1..],
+            None => "*",
+        },
+        None => raw,
+    };
+    range.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn write_evidence(
+    f: &mut fmt::Formatter<'_>,
+    available: &[String],
+    origin: &RequirementOrigin,
+) -> fmt::Result {
+    let newest = newest_versions(available, 3);
+    if !newest.is_empty() {
+        write!(f, " (newest: {})", newest.join(", "))?;
+    }
+    if let Some(parent) = &origin.package {
+        write!(f, "; {}@{} needs it", parent.name, parent.version)?;
+    }
+    Ok(())
+}
+
+/// The highest of the `available` versions of a [`ResolveError`], newest first.
+/// Prereleases are listed only when there is nothing else.
+pub fn newest_versions(available: &[String], count: usize) -> Vec<&str> {
+    let stable = |version: &&str| !version.split('+').next().unwrap_or(version).contains('-');
+    let newest = || available.iter().rev().map(String::as_str);
+    let mut versions: Vec<_> = newest().filter(stable).take(count).collect();
+    if versions.is_empty() {
+        versions = newest().take(count).collect();
+    }
+    versions
+}
 
 /// Resolve a transitive graph from normalized metadata. No network or filesystem access occurs.
 pub fn resolve_graph(
@@ -878,6 +982,7 @@ where
     };
     for ((scope, registry, local_name, name), requirements) in root_constraints.clone() {
         let preferred = if preferred.refresh_roots.contains(&(
+            scope.clone(),
             registry.clone(),
             local_name.clone(),
             name.clone(),

@@ -888,12 +888,19 @@ where
                 for (registry, name) in packages {
                     let key = (registry.clone(), name.clone());
                     if !fetched.insert(key) {
-                        let error = OperationalError::new(
-                            ErrorKind::Resolution,
-                            format!(
-                                "resolution failed: metadata for {registry}:{name} remains unavailable"
-                            ),
-                        );
+                        // The registry knows the package when versions of it were left out.
+                        let error = if candidate_exclusions(&normalized, Some((&registry, &name)))
+                            .is_empty()
+                        {
+                            OperationalError::from(ResolveError::MissingMetadata {
+                                packages: vec![(registry.clone(), name.clone())],
+                            })
+                        } else {
+                            OperationalError::new(
+                                ErrorKind::Resolution,
+                                format!("no version of {name} can be used"),
+                            )
+                        };
                         return Err(with_exclusions(
                             error,
                             &normalized,
@@ -935,7 +942,7 @@ where
                 let key = (registry.clone(), name.clone());
                 if !fetched.insert(key) {
                     return Err(with_exclusions(
-                        resolution_error(error, &roots, &records).context("resolution failed"),
+                        resolution_error(error, &roots, &records),
                         &normalized,
                         &registry,
                         &name,
@@ -1010,9 +1017,7 @@ where
                         )
                     });
                 let Some((registry, name, version)) = candidate else {
-                    return Err(
-                        resolution_error(error, &roots, &records).context("resolution failed")
-                    );
+                    return Err(resolution_error(error, &roots, &records));
                 };
                 if fetched.insert((registry.to_string(), name.to_string())) {
                     if metadata_progress_checkpoint(fetched.len()) {
@@ -1049,8 +1054,7 @@ where
                             .find(|root| root.name.as_str() == peer)
                             .cloned()
                         else {
-                            return Err(resolution_error(error, &roots, &records)
-                                .context("resolution failed"));
+                            return Err(resolution_error(error, &roots, &records));
                         };
                         let actual = root.requirement.package_name(&root.name).clone();
                         let provider_version = provider.as_deref().map(|id| id.version.clone());
@@ -1065,14 +1069,22 @@ where
                             .roots
                             .remove(&(root.registry.clone(), root.name.clone(), actual.clone()))
                             .is_some();
-                        let refreshed = preferred.refresh_roots.insert((
-                            root.registry.clone(),
-                            root.name.clone(),
-                            actual.clone(),
-                        ));
+                        // Every scope that declares the provider has to move with it.
+                        let mut refreshed = false;
+                        for same in roots.iter().filter(|other| {
+                            other.registry == root.registry
+                                && other.name == root.name
+                                && other.requirement.package_name(&other.name) == &actual
+                        }) {
+                            refreshed |= preferred.refresh_roots.insert((
+                                same.scope.clone(),
+                                root.registry.clone(),
+                                root.name.clone(),
+                                actual.clone(),
+                            ));
+                        }
                         if !(released_root || released_version && refreshed) {
-                            return Err(resolution_error(error, &roots, &records)
-                                .context("resolution failed"));
+                            return Err(resolution_error(error, &roots, &records));
                         }
                         // Keep the provider's declared range and intersect the new peer
                         // constraint. Releasing a preference never overrides a manifest pin.
@@ -1090,7 +1102,7 @@ where
                 }
             }
             Err(error) => {
-                return Err(resolution_error(error, &roots, &records).context("resolution failed"));
+                return Err(resolution_error(error, &roots, &records));
             }
         }
     }
@@ -1160,9 +1172,9 @@ pub(crate) fn manifest_roots(manifest: &PackageManifest) -> Result<Vec<Dependenc
                 continue;
             }
             let (registry, package) = dep_parts(name)?;
-            let requirement = range.parse::<Requirement>().map_err(|error| {
-                format!("invalid {kind} dependency '{name}' range '{range}': {error}")
-            })?;
+            let requirement = range
+                .parse::<Requirement>()
+                .map_err(|error| format!("'{name}' in {kind}: {error}"))?;
             if registry.as_str() == JSR && requirement.is_alias() {
                 return Err(format!(
                     "npm alias '{name}@{range}' cannot use a JSR dependency name"

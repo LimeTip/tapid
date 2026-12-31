@@ -12,7 +12,7 @@ pub(crate) struct AddArgs {
     /// Resolve and report dependency changes without project or cache writes. May fetch registry metadata.
     #[arg(long)]
     pub(crate) dry_run: bool,
-    /// Packages to add, such as react@^19.0.0. Defaults to * without a requirement.
+    /// Packages to add, such as react@^19.0.0. Without a version, or with @latest, saves a caret range of the version it installs.
     #[arg(value_name = "PACKAGE")]
     pub(crate) packages: Vec<String>,
     #[arg(
@@ -153,15 +153,16 @@ pub(crate) fn add(args: AddArgs, json: bool) -> ExitCode {
         .packages
         .iter()
         .map(|spec| {
-            let (name, requirement) = crate::package_spec::parse(spec);
+            let (name, requirement, _) = crate::package_spec::addition(spec);
             crate::application::lifecycle::DependencyMutation {
                 name: name.to_owned(),
-                requirement: Some(requirement.to_owned()),
+                requirement: Some(requirement.into_owned()),
                 kind,
             }
         })
         .collect::<Vec<_>>();
-    let result = mutate_and_install(&args.common, json, false, args.dry_run, |manifest| {
+    let specs = args.packages.iter().map(|spec| (kind, spec.as_str()));
+    let result = mutate_and_install(&args.common, json, specs, args.dry_run, |manifest| {
         crate::application::lifecycle::plan_add(manifest, &mutations)
     });
     report(result, json, "add", "Added dependencies")
@@ -183,7 +184,7 @@ pub(crate) fn remove(args: RemoveArgs, json: bool) -> ExitCode {
             json,
         );
     }
-    let result = mutate_and_install(&args.common, json, false, args.dry_run, |manifest| {
+    let result = mutate_and_install(&args.common, json, [], args.dry_run, |manifest| {
         crate::application::lifecycle::plan_remove(manifest, &args.packages)
     });
     report(result, json, "remove", "Removed dependencies")
@@ -333,10 +334,11 @@ pub(crate) fn prune(args: ReadOnlyArgs, json: bool) -> ExitCode {
     }
 }
 
-fn mutate_and_install(
+/// `additions` are the package arguments that the plan adds.
+fn mutate_and_install<'a>(
     common: &CommonArgs,
     json: bool,
-    refresh: bool,
+    additions: impl IntoIterator<Item = (DependencyKind, &'a str)>,
     dry_run: bool,
     planner: impl FnOnce(
         &tapid_manifest::PackageManifest,
@@ -349,11 +351,11 @@ fn mutate_and_install(
     .map_err(|error| OperationFailure::unchanged(&common.project_dir, error))?;
     let plan = planner(&selection.manifest)
         .map_err(|error| OperationFailure::unchanged(&selection.root_dir, error))?;
-    let mode = if refresh {
-        crate::application::install::InstallMode::Refresh
-    } else {
-        crate::application::install::InstallMode::Online
-    };
+    let open = crate::application::lifecycle::open_additions(&plan.manifest, additions);
+    let mode = crate::application::install::InstallMode::for_additions(
+        open.as_ref(),
+        &selection.manifest_path,
+    );
     if dry_run {
         return crate::application::preview::run(
             &selection.root_dir,
@@ -472,7 +474,7 @@ mod tests {
         );
 
         assert_eq!(result, ExitCode::SUCCESS);
-        let manifest = crate::commands::manifest::read_manifest(&package).unwrap();
+        let manifest = crate::commands::manifest::read_manifest_typed(&package).unwrap();
         assert!(!manifest.dependencies().contains_key("react"));
         assert_eq!(
             manifest
@@ -560,7 +562,7 @@ mod stale_tests {
             registry_fixture: Some(fixture),
             allow_unverified_registry_artifacts: false,
         };
-        let result = mutate_and_install(&common, false, false, false, |manifest| {
+        let result = mutate_and_install(&common, false, [], false, |manifest| {
             let plan = crate::application::lifecycle::plan_add(
                 manifest,
                 &[crate::application::lifecycle::DependencyMutation {

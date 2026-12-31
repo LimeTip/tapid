@@ -157,8 +157,9 @@ pub(crate) enum Command {
     Ci(ci::Args),
     /// Add packages to package.json and install dependencies.
     #[command(
-        long_about = "Add one or more packages to dependencies in package.json, then resolve and install the dependency graph and write tapid.lock.\n\nUse --dev, --optional, or --peer to select another dependency section. A package without a version requirement uses *.",
+        long_about = "Add one or more packages to dependencies in package.json, then resolve and install the dependency graph and write tapid.lock.\n\nUse --dev, --optional, or --peer to select another dependency section. A package without a version, or with @latest, is saved as a caret range of the installed version, such as ^19.0.0.",
         after_help = "Examples:
+  tapid add react
   tapid add 'react@^19.0.0'
   tapid add --dev 'typescript@^5.0.0'
   tapid add --peer 'react@^19.0.0'"

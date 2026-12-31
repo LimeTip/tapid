@@ -219,9 +219,16 @@ ordinary installs, frozen installs, offline installs, and `ci` replay those
 selections without checking the mutable tag. `update` refreshes tags;
 `outdated` reports the current tag target as the compatible version. Legacy
 locks without explicit root bindings cannot replay tagged roots and require
-online regeneration. Bare package arguments and omitted alias ranges retain
-the policy of npm aliases above. JSR tags and npm lock import of tag
-requirements remain unsupported.
+online regeneration. JSR tags and npm lock import of tag requirements remain
+unsupported.
+
+A package argument without a version, or with `@latest`, does not save a tag or
+`*`. `tapid add react`, `tapid add react@latest`, `tapid install react`, and
+`edit-dependencies` select the version tagged `latest`, or the newest usable
+version when policy holds that one back, and save it with a caret, such as
+`^19.0.0`. An alias saves `npm:actual@^1.2.3`. Any other version, range, or tag,
+including an explicit `*`, is saved as written. A package from the local
+workspace is saved as `*`.
 
 ## Copied file tarballs and pinned Git dependencies
 

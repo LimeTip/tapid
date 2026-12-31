@@ -255,7 +255,7 @@ mod tests {
         let later = install("", "1.0.2", releases(), fix())
             .selected
             .unwrap_err();
-        assert!(later.contains("release age"), "{later}");
+        assert!(later.contains("release_age_cooldown"), "{later}");
     }
 
     #[test]

@@ -1569,7 +1569,7 @@ fn terminal_candidate_exclusions_are_bounded_and_safe() {
     );
     assert_eq!(value["available"], serde_json::json!(["2.0.0"]));
     assert!(!error.to_string().contains("example.test"));
-    assert!(error.to_string().contains("4 omitted"));
+    assert!(error.to_string().contains("and 9 more"));
 }
 
 #[test]
@@ -1699,7 +1699,7 @@ fn terminal_conflict_exclusions_ignore_unrelated_history_and_other_origins() {
     assert!(!rendered.contains("password"));
     assert!(!rendered.contains("aaa-"));
     assert!(!rendered.contains("99.0.0"));
-    assert!(rendered.contains("4 omitted"));
+    assert!(rendered.contains("and 9 more"));
 }
 
 #[test]
@@ -1821,9 +1821,8 @@ fn all_excluded_long_versions_have_bounded_human_summary() {
     .err()
     .expect("all rejected");
     let message = error.to_string();
-    let summary = message.split(": resolution failed").next().unwrap();
-    assert!(summary.len() <= 2048, "{}", summary.len());
-    assert!(summary.contains("6 omitted"), "{summary}");
+    assert!(message.len() <= 1024, "{}", message.len());
+    assert!(message.contains("and 9 more"), "{message}");
     assert!(!message.contains("password"));
     let context = serde_json::to_value(error.diagnostic.as_ref().unwrap()).unwrap();
     assert_eq!(context["package"]["name"], "sample");
@@ -1972,8 +1971,15 @@ fn an_agent_sees_why_every_candidate_was_held_back_and_how_to_proceed() {
     .err()
     .expect("every candidate is held back");
     let message = error.to_string();
-    assert!(message.contains("release age"), "{message}");
-    assert!(message.contains("tapid.toml"), "{message}");
+    assert_eq!(
+        message,
+        "no version of pkg can be used; 1 version was left out: 1.0.0 (release_age_cooldown). \
+         Versions newer than the cooldown are held back"
+    );
+    assert_eq!(
+        error.next_step(),
+        Some("Wait, or add an expiring exception to [policy.release-age] in tapid.toml.")
+    );
     let context = serde_json::to_value(error.diagnostic.as_ref().unwrap()).unwrap();
     let reasons =
         context["candidate_exclusions"]["packages"][0]["candidates"][0]["reason_code"].clone();
@@ -2052,7 +2058,7 @@ fn versions_whose_times_could_not_be_fetched_are_held_back_and_named() {
         message.contains("publication times could not be fetched"),
         "{message}"
     );
-    assert!(message.contains("tapid.toml"), "{message}");
+    assert!(error.next_step().unwrap().contains("tapid.toml"));
 }
 
 #[test]
@@ -2421,7 +2427,7 @@ fn an_all_held_back_package_explains_the_downgrade_and_how_to_proceed() {
     .expect("the requested exact version is held back");
     let message = error.to_string();
     assert!(message.contains("PROVENANCE_DOWNGRADE"), "{message}");
-    assert!(message.contains("[policy.provenance]"), "{message}");
+    assert!(error.next_step().unwrap().contains("[policy.provenance]"));
 }
 
 #[test]
@@ -2566,7 +2572,9 @@ fn a_failed_resolution_names_who_can_allow_a_held_back_version() {
         )
         .err()
         .expect("held back")
-        .to_string()
+        .next_step()
+        .unwrap()
+        .to_owned()
     };
     let admin = "ask an organization admin";
     let own = error(&project);
@@ -2747,4 +2755,28 @@ fn a_refused_version_is_replaced_and_its_siblings_are_asked_about_together() {
             .iter()
             .all(|c| c.reason_code == crate::application::outcome::ExclusionReason::KnownMalware)
     );
+}
+
+#[test]
+fn a_saved_peer_range_skips_versions_that_policy_holds_back() {
+    let config = release_age_config("[policy.release-age]\nmode='enforce'\n");
+    let old = Some(NOW - 10 * 86_400);
+    let mut records = vec![
+        timed("pkg", "1.0.0", old),
+        timed("pkg", "1.1.0", Some(NOW - 3_600)),
+        timed("pkg", "2.0.0-beta.1", old),
+        timed("pkg", "2.0.0", old),
+    ];
+    records[1].dist_tags.insert("latest".into());
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
+    let best = |requirement: &str, records: &[PackageRecord]| {
+        update::best_usable(&requirement.parse().unwrap(), records).map(ToString::to_string)
+    };
+    // 2.0.0 was never the default, so it does not stand in for the held-back 1.1.0.
+    assert_eq!(best("*", &records).as_deref(), Some("1.0.0"));
+    assert_eq!(best("^2", &records).as_deref(), Some("2.0.0"));
+    assert_eq!(best("1.1.0", &records), None);
+    records.remove(1);
+    records[0].dist_tags.insert("latest".into());
+    assert_eq!(best("*", &records).as_deref(), Some("1.0.0"));
 }

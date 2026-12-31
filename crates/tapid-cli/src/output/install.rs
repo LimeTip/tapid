@@ -1,7 +1,7 @@
 //! Human install output uses the application's progress and settled outcome.
 use crate::application::{
     install::{InstallReport, Progress},
-    outcome::{ChangeState, ErrorKind, OperationFailure, RetryAdvice, Warning},
+    outcome::{ChangeState, OperationFailure, Warning},
 };
 use std::{
     io::IsTerminal,
@@ -468,34 +468,16 @@ impl Reporter {
     }
 
     pub(crate) fn failure(&self, mut failure: OperationFailure) {
-        let phase = match failure.error.kind {
-            ErrorKind::SecurityEvidenceUnavailable | ErrorKind::KnownMalware => {
-                "security policy evaluation"
+        // Nothing to say about dependency scripts when the install never got to them.
+        if failure
+            .outcome
+            .lifecycle
+            .as_ref()
+            .is_some_and(|report| report.coverage != "not_performed" || report.executed > 0)
+        {
+            for line in Self::lifecycle_lines(&failure.outcome) {
+                eprintln!("{line}");
             }
-            ErrorKind::InvalidRequest
-            | ErrorKind::Project
-            | ErrorKind::ProjectChanged
-            | ErrorKind::Manifest
-            | ErrorKind::ProjectBusy => "project validation",
-            ErrorKind::Lockfile | ErrorKind::LockfileMissing | ErrorKind::LockManifestMismatch => {
-                "lockfile validation"
-            }
-            ErrorKind::RegistryConfiguration
-            | ErrorKind::RegistryCredentialMissing
-            | ErrorKind::RegistryMetadata
-            | ErrorKind::RegistryMetadataUnavailable
-            | ErrorKind::RegistryTransport => "registry access",
-            ErrorKind::Resolution | ErrorKind::PeerDependency => "dependency resolution",
-            ErrorKind::Integrity | ErrorKind::Archive => "artifact verification",
-            ErrorKind::Store | ErrorKind::StoreUnavailable | ErrorKind::StoreBusy => "store access",
-            ErrorKind::Materialization => "linking packages",
-            ErrorKind::Transaction => "publishing project changes",
-            ErrorKind::Recovery => "transaction recovery",
-            ErrorKind::InvalidData => "install validation",
-        };
-        eprintln!("Install failed during {phase}.");
-        for line in Self::lifecycle_lines(&failure.outcome) {
-            eprintln!("{line}");
         }
         failure.outcome.warnings = self.remaining_warnings(&failure.outcome.warnings);
         super::report_failure(&failure);
@@ -504,30 +486,6 @@ impl Reporter {
             ChangeState::RolledBack => eprintln!("Project changes rolled back."),
             _ => {}
         }
-        // Never suggest repeating a committed operation or bypassing recovery.
-        if failure.retry != RetryAdvice::AfterCorrection {
-            return;
-        }
-        let hint = match failure.error.kind {
-            ErrorKind::LockfileMissing => "Run 'tapid install' online to create tapid.lock.",
-            ErrorKind::LockManifestMismatch => {
-                "Run 'tapid install' online to update tapid.lock for the current manifest."
-            }
-            ErrorKind::StoreUnavailable => {
-                "Run 'tapid install --frozen' online with the same store directory to fetch missing locked packages."
-            }
-            ErrorKind::RegistryCredentialMissing => {
-                "Check the credentials configured for this package's registry."
-            }
-            ErrorKind::RegistryTransport => {
-                "Check the registry address and network connection before retrying."
-            }
-            ErrorKind::Integrity => {
-                "Check the package source and registry integrity metadata before retrying."
-            }
-            _ => return,
-        };
-        eprintln!("{hint}");
     }
 }
 

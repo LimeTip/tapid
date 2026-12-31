@@ -1343,6 +1343,7 @@ fn refreshed_alias_roots_keep_same_package_transitive_preferences() {
             "1.0.0".parse().unwrap(),
         )]),
         refresh_roots: BTreeSet::from([(
+            None,
             origin.clone(),
             "selected".parse().unwrap(),
             "foo".parse().unwrap(),
@@ -2040,4 +2041,94 @@ fn one_scope_still_rejects_incompatible_requirements() {
     .unwrap_err();
 
     assert!(matches!(error, ResolveError::Conflict { .. }), "{error}");
+}
+
+#[test]
+fn errors_say_what_failed_in_one_short_sentence() {
+    let id = |source: &str, name: &str, version: &str| {
+        Box::new(RegistryPackageId::from_source(
+            source.parse().unwrap(),
+            name.parse().unwrap(),
+            version.parse().unwrap(),
+        ))
+    };
+    let npm = "https://registry.npmjs.org";
+    let missing = |registry: &str, requirement: &str, available: &[&str], package| {
+        ResolveError::MissingCandidate {
+            origin: Box::new(RequirementOrigin {
+                name: "local".parse().unwrap(),
+                package,
+            }),
+            registry: registry.into(),
+            name: "foo".into(),
+            requirement: requirement.into(),
+            available: available.iter().map(ToString::to_string).collect(),
+        }
+        .to_string()
+    };
+    let many = ["1.0.0", "2.0.0", "3.0.0", "4.0.0", "5.0.0-beta.1"];
+    assert_eq!(
+        missing(npm, "^9", &many, None),
+        "no version of foo matches ^9 (newest: 4.0.0, 3.0.0, 2.0.0)"
+    );
+    assert_eq!(
+        missing(npm, "npm:foo@>=9\n  <10", &["5.0.0-beta.1"], None),
+        "no version of foo matches >=9 <10 (newest: 5.0.0-beta.1)"
+    );
+    assert_eq!(
+        missing(npm, "next", &["1.0.0"], None),
+        "foo has no version tagged next (newest: 1.0.0)"
+    );
+    assert_eq!(
+        missing(
+            "https://packages.example",
+            "^9",
+            &[],
+            Some(id(npm, "@acme/bar", "1.2.3"))
+        ),
+        "no version of foo from https://packages.example matches ^9; @acme/bar@1.2.3 needs it"
+    );
+    assert_eq!(
+        ResolveError::Conflict {
+            origin: Box::new(RequirementOrigin {
+                name: "foo".parse().unwrap(),
+                package: None
+            }),
+            registry: npm.into(),
+            name: "foo".into(),
+            requirements: vec!["^1".into(), "npm:foo@^2".into()],
+            available: vec!["1.0.0".into(), "2.0.0".into()],
+        }
+        .to_string(),
+        "no single version of foo matches all of: ^1, ^2 (newest: 2.0.0, 1.0.0)"
+    );
+    let peer = |provider| {
+        ResolveError::PeerDependency {
+            package: id(npm, "react-dom", "19.0.0"),
+            peer: "react".into(),
+            requirement: "^19.0.0".into(),
+            provider,
+        }
+        .to_string()
+    };
+    assert_eq!(
+        peer(Some(id(npm, "react", "18.2.0"))),
+        "react-dom@19.0.0 needs react ^19.0.0 as a peer dependency, but the project has react 18.2.0"
+    );
+    assert_eq!(
+        peer(None),
+        "react-dom@19.0.0 needs react ^19.0.0 as a peer dependency, but the project does not have react"
+    );
+    assert_eq!(
+        ResolveError::MissingMetadata {
+            packages: vec![(npm.into(), "foo".into())]
+        }
+        .to_string(),
+        "package foo was not found on https://registry.npmjs.org"
+    );
+    // Quoted and escaped, because the text can hold anything.
+    assert_eq!(
+        "a\u{1b} b".parse::<Requirement>().unwrap_err().to_string(),
+        r#""a\u{1b} b" is not a supported version, range or tag, such as 1.2.3, ^1.2.0 or latest"#
+    );
 }

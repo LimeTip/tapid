@@ -149,6 +149,7 @@ pub(crate) fn run(args: Args, json: bool) -> std::process::ExitCode {
         let edits = request.edits.iter().map(Edit::borrowed).collect::<Vec<_>>();
         let updated = lifecycle::batch::plan(&selection, &edits)
             .map_err(|e| OperationFailure::unchanged(&selection.root_dir, e))?;
+        let open = lifecycle::batch::open_additions(&updated, &edits);
         install::run(
             install::InstallRequest {
                 project_dir: &selection.root_dir,
@@ -158,7 +159,7 @@ pub(crate) fn run(args: Args, json: bool) -> std::process::ExitCode {
                     updated: &updated,
                 }),
                 store_root: args.common.store_dir.as_deref(),
-                mode: install::InstallMode::Online,
+                mode: install::InstallMode::for_additions(open.as_ref(), &selection.manifest_path),
                 registry_fixture: args.common.registry_fixture.as_deref(),
                 allow_unverified_registry_artifacts: args
                     .common
