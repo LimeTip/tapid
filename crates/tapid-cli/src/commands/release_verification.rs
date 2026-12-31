@@ -1,3 +1,4 @@
+use crate::application::installer::Origin;
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Debug, clap::Args)]
@@ -29,6 +30,9 @@ pub(crate) struct InstallArgs {
     minimum: String,
     archive: PathBuf,
     destination: PathBuf,
+    /// The archive was built on this machine instead of downloaded from a release.
+    #[arg(long)]
+    local_build: bool,
 }
 
 pub(crate) fn prepare_install(args: InstallArgs) -> ExitCode {
@@ -37,6 +41,11 @@ pub(crate) fn prepare_install(args: InstallArgs) -> ExitCode {
         &args.minimum,
         &args.archive,
         &args.destination,
+        if args.local_build {
+            Origin::LocalBuild
+        } else {
+            Origin::Release
+        },
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

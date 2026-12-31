@@ -11,6 +11,7 @@ SOURCE_REF=""
 SOURCE_REF_SET=0
 STAGED_BINARY=""
 STAGED_MARKER=""
+local_build=""
 PATH_UPDATED=0
 PATH_RC=""
 PATH_COMMAND=""
@@ -37,7 +38,7 @@ bootstrap_sha256() {
 missing_platform_fail() {
   case "$BOOTSTRAP_VERSION:$target" in
     @*) ;;
-    *:*-apple-darwin) fail "this release has no prebuilt binary for $target; install from source with 'cargo install tapid --locked'" ;;
+    *:*-apple-darwin) fail "this release has no prebuilt binary for $target; run the installer from https://tapid.dev/install.sh without a custom release record" ;;
   esac
   fail "installer bootstrap pins are missing; use a published release installer"
 }
@@ -67,6 +68,62 @@ extract_binary() {
   [ "$(wc -c < "$extract_path/tapid" | tr -d '[:space:]')" -le "$MAX_BINARY_BYTES" ] || fail "release binary exceeds the size limit"
 }
 
+# True when this published installer's release has no archive for this Mac, so the
+# same version is built from crates.io. A custom release record is never widened.
+needs_source_build() {
+  [ -z "${TAPID_RELEASE_RECORD_URL-}" ] || return 1
+  case "$BOOTSTRAP_VERSION:$target" in @*) return 1 ;; *:aarch64-apple-darwin) ;; *) return 1 ;; esac
+  ! bootstrap_sha256 "$target" >/dev/null
+}
+
+# Run a build step without the caller's RUSTFLAGS, cargo configuration or
+# credentials. Its standard input is closed because the installer itself is
+# usually read from there (curl ... | bash).
+build_step() {
+  env -i HOME="$HOME" PATH="$build_path" TMPDIR="$tmp_dir" CARGO_HOME="$tmp_dir/cargo-home" \
+    RUSTUP_HOME="$build_rustup_home" CARGO_TERM_COLOR=never COPYFILE_DISABLE=1 "$@" </dev/null
+}
+
+# A Rust 1.88 or newer toolchain on the build PATH that targets this hardware.
+usable_rust() {
+  build_step rustc -vV 2>/dev/null | awk -v target="$target" '
+    $1 == "release:" { split($2, v, "."); recent=(v[1]+0 > 1 || (v[1]+0 == 1 && v[2]+0 >= 88)) }
+    $1 == "host:" { native=($2 == target) }
+    END { exit !(recent && native) }
+  ' && build_step cargo --version >/dev/null 2>&1
+}
+
+# Same source, toolchain and limits as the source build in 'tapid upgrade'.
+# Everything it creates is inside tmp_dir, which the exit trap removes.
+build_from_source() {
+  xcode-select -p >/dev/null 2>&1 || fail "building Tapid needs Apple's Command Line Tools; run 'xcode-select --install', then run this installer again"
+  printf 'Tapid v%s has no prebuilt binary for this Mac, so it will be built here. This can take several minutes.\n' "$VERSION" >&2
+  curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize 8388608 https://index.crates.io/ta/pi/tapid -o "$tmp_dir/index" 2>/dev/null || fail "could not contact the crates.io index"
+  grep -F "\"vers\":\"$VERSION\"" "$tmp_dir/index" | grep -Fq '"yanked":false' || fail "Tapid v$VERSION is not on crates.io yet; try again later"
+  build_path="$PATH:/usr/bin:/bin:/usr/sbin:/sbin"
+  build_rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+  if ! usable_rust; then
+    printf 'Downloading a temporary Rust toolchain. It is removed when the build ends.\n' >&2
+    rustup_url="https://static.rust-lang.org/rustup/dist/$target/rustup-init"
+    curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize 4096 "$rustup_url.sha256" -o "$tmp_dir/rustup-init.sha256" 2>/dev/null || fail "could not download the rustup-init checksum"
+    rustup_hash="$(awk 'NR == 1 { print $1 }' "$tmp_dir/rustup-init.sha256")"
+    printf '%s\n' "$rustup_hash" | grep -Eq '^[0-9a-f]{64}$' || fail "rustup-init checksum is malformed"
+    curl -fsSL --connect-timeout 10 --max-time 300 --proto '=https' --proto-redir '=https' --max-filesize 67108864 "$rustup_url" -o "$tmp_dir/rustup-init" 2>/dev/null || fail "could not download rustup-init"
+    [ "$(sha256_file "$tmp_dir/rustup-init")" = "$rustup_hash" ] || fail "rustup-init checksum mismatch"
+    chmod 0700 "$tmp_dir/rustup-init"
+    build_path="$tmp_dir/cargo-home/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    build_rustup_home="$tmp_dir/rustup-home"
+    build_step "$tmp_dir/rustup-init" -y --no-modify-path --profile minimal --default-toolchain stable --default-host "$target" >/dev/null || fail "could not install the temporary Rust toolchain"
+    usable_rust || fail "the temporary Rust toolchain is unusable"
+  fi
+  (cd "$tmp_dir" && build_step cargo install tapid --version "=$VERSION" --locked --target "$target" --root "$tmp_dir/built" --target-dir "$tmp_dir/target") || fail "building Tapid failed; see the output above"
+  [ "$("$tmp_dir/built/bin/tapid" --version </dev/null)" = "tapid $VERSION" ] || fail "the built executable does not report version $VERSION"
+  local_build=--local-build
+  mkdir "$tmp_dir/bootstrap"
+  cp "$tmp_dir/built/bin/tapid" "$tmp_dir/bootstrap/tapid"
+  archive="tapid-$VERSION-$target.tar.gz"
+  build_step tar -czf "$tmp_dir/$archive" -C "$tmp_dir/bootstrap" tapid || fail "could not package the built executable"
+}
 
 usage() {
   cat <<'USAGE'
@@ -91,6 +148,8 @@ Environment:
   TAPID_RELEASE_BASE_URL, TAPID_RELEASE_DISCOVERY_URL select the legacy layout
 
 Default installs use the release record at tapid.dev.
+On an Apple Silicon Mac, a release without a prebuilt binary is built from
+crates.io. A temporary Rust toolchain is downloaded if needed and then removed.
 Explicit versions through 0.0.10 use historical GitHub assets and SHA256SUMS.
 Release tags use the v0.1.0 form; --version accepts either v0.1.0 or 0.1.0.
 USAGE
@@ -601,12 +660,15 @@ if [ -n "${TAPID_RELEASE_RECORD_URL-}" ] && [ "$LEGACY_RELEASE" -eq 1 ]; then
   fail "release record URL cannot be combined with legacy release overrides"
 fi
 
-case "$(uname -s):$(uname -m)" in
+machine="$(uname -m)"
+# A shell translated by Rosetta reports x86_64 on Apple Silicon.
+if [ "$(uname -s):$machine" = Darwin:x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then machine=arm64; fi
+case "$(uname -s):$machine" in
   Darwin:arm64|Darwin:aarch64) target="aarch64-apple-darwin" ;;
   Darwin:x86_64) fail "Intel macOS is no longer supported; the last release with an Intel macOS build is 0.0.15" ;;
   Linux:x86_64|Linux:amd64) target="x86_64-unknown-linux-gnu" ;;
   Linux:arm64|Linux:aarch64) target="aarch64-unknown-linux-gnu" ;;
-  *) fail "unsupported platform: $(uname -s) $(uname -m)" ;;
+  *) fail "unsupported platform: $(uname -s) $machine" ;;
 esac
 
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/tapid-install.XXXXXX")"
@@ -632,6 +694,18 @@ if [ "$LEGACY_RELEASE" -eq 1 ]; then
   expected="$(awk -v name="$archive" '{ hash=substr($0,1,64); separator=substr($0,65,2); file=substr($0,67); if (length(hash)==64 && hash !~ /[^0-9a-f]/ && separator=="  " && file==name) { print hash; count++ } } END { if (count != 1) exit 1 }' "$tmp_dir/SHA256SUMS")" || fail "SHA256SUMS does not contain exactly one checksum for $archive"
   printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$' || fail "invalid SHA-256 checksum for $archive"
   archive_url="$base/$archive"
+elif needs_source_build; then
+  archive_url=""
+  [ "$VERSION" = latest ] || [ "$VERSION" = "$BOOTSTRAP_VERSION" ] || fail "there is no prebuilt Tapid v$VERSION for this installer to use on a Mac; it can only build v$BOOTSTRAP_VERSION"
+  VERSION="$BOOTSTRAP_VERSION"
+  # A rebuild has different bytes, which the release policy rejects for an installed version.
+  if [ -f "$INSTALL_DIR/tapid" ] && [ "$("$INSTALL_DIR/tapid" --version 2>/dev/null </dev/null || true)" = "tapid $VERSION" ]; then
+    configure_path || fail 'could not safely update the selected shell startup file'
+    printf 'Tapid v%s is already installed in %s/tapid\n' "$VERSION" "$INSTALL_DIR"
+    print_path_guidance
+    exit 0
+  fi
+  build_from_source
 else
   record_fallback_url=""
   record_url="${TAPID_RELEASE_RECORD_URL:-https://tapid.dev/releases/v1/latest.tsv}"
@@ -707,15 +781,17 @@ else
   expected="$(awk -F '\t' 'NR == 2 { print $4 }' "$tmp_dir/selected")"
   archive_url="$(awk -F '\t' 'NR == 2 { print $5 }' "$tmp_dir/selected")"
 fi
-curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize "$MAX_ARCHIVE_BYTES" "$archive_url" -o "$tmp_dir/$archive" 2>/dev/null || fail "could not download $archive"
-actual_size="$(wc -c < "$tmp_dir/$archive" | tr -d '[:space:]')"
-[ "$actual_size" -le "$MAX_ARCHIVE_BYTES" ] || fail "release archive exceeds the size limit"
-[ -z "$expected_size" ] || [ "$actual_size" = "$expected_size" ] || fail "release archive size does not match release record"
-actual="$(sha256_file "$tmp_dir/$archive")"
-[ "$actual" = "$expected" ] || fail "checksum verification failed for $archive"
+if [ -n "$archive_url" ]; then
+  curl -fsSL --connect-timeout 10 --max-time 60 --proto '=https' --proto-redir '=https' --max-filesize "$MAX_ARCHIVE_BYTES" "$archive_url" -o "$tmp_dir/$archive" 2>/dev/null || fail "could not download $archive"
+  actual_size="$(wc -c < "$tmp_dir/$archive" | tr -d '[:space:]')"
+  [ "$actual_size" -le "$MAX_ARCHIVE_BYTES" ] || fail "release archive exceeds the size limit"
+  [ -z "$expected_size" ] || [ "$actual_size" = "$expected_size" ] || fail "release archive size does not match release record"
+  actual="$(sha256_file "$tmp_dir/$archive")"
+  [ "$actual" = "$expected" ] || fail "checksum verification failed for $archive"
+fi
 extract_binary "$tmp_dir/$archive" "$tmp_dir/extracted"
 if [ "$LEGACY_RELEASE" -eq 0 ]; then
-  "$tmp_dir/bootstrap/tapid" __prepare-release-install "$VERSION" "$BOOTSTRAP_VERSION" "$tmp_dir/$archive" "$INSTALL_DIR/tapid" || fail "installer release policy rejected"
+  "$tmp_dir/bootstrap/tapid" __prepare-release-install "$VERSION" "$BOOTSTRAP_VERSION" "$tmp_dir/$archive" "$INSTALL_DIR/tapid" $local_build || fail "installer release policy rejected"
 else
   # Historical binaries have no native policy helper. Never let this path
   # bypass durable rollback state or replace an existing installation.

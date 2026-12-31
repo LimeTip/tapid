@@ -4,11 +4,21 @@ use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path, process::Command};
 use tapid_release_client::{ReleaseState, accept_release, read_release_state, write_release_state};
 
+/// Where the archive being installed came from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Origin {
+    /// Checked against the signed release record.
+    Release,
+    /// Built on this machine; no signature or published checksum covers its bytes.
+    LocalBuild,
+}
+
 pub(crate) fn prepare(
     version: &str,
     minimum: &str,
     archive: &Path,
     destination: &Path,
+    origin: Origin,
 ) -> Result<(), String> {
     // Use the release client's strict stable-version parser and comparison.
     let baseline =
@@ -65,12 +75,17 @@ pub(crate) fn prepare(
                 return Err("release state must be a regular file".into());
             }
             let previous = read_release_state(&state_path).map_err(|error| error.to_string())?;
-            accept_release(
-                &previous,
-                version,
-                previous.release_sequence.saturating_add(1),
-                digest.clone(),
-            )
+            let sequence = previous.release_sequence.saturating_add(1);
+            // A local build that stopped before activation is rebuilt with other
+            // bytes. Only its own unverified record of the same version may change.
+            if origin == Origin::LocalBuild
+                && previous.verification == "unknown"
+                && previous.release_floor == version
+            {
+                ReleaseState::new(version, sequence, digest.clone())
+            } else {
+                accept_release(&previous, version, sequence, digest.clone())
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             ReleaseState::new(version, 1, digest.clone())
@@ -78,7 +93,11 @@ pub(crate) fn prepare(
         Err(error) => return Err(error.to_string()),
     }
     .map_err(|error| error.to_string())?;
-    next.verification = "signature".into();
+    next.verification = match origin {
+        Origin::Release => "signature",
+        Origin::LocalBuild => "unknown",
+    }
+    .into();
     // Persist the verified recovery archive and floor BEFORE the scripts replace
     // the executable. An interruption retains the floor and can retry/recover
     // this exact release; it never leaves new bytes with an older floor.
@@ -121,7 +140,7 @@ mod tests {
     fn installer_rejects_rollback_without_prior_state() {
         let (root, archive, destination) = fixture();
         let before = fs::read(&destination).unwrap();
-        let error = prepare("1.2.2", "1.0.0", &archive, &destination).unwrap_err();
+        let error = prepare("1.2.2", "1.0.0", &archive, &destination, Origin::Release).unwrap_err();
         assert!(error.contains("ReleaseDowngrade"), "{error}");
         assert_eq!(fs::read(destination).unwrap(), before);
         assert!(!root.path().join(".tapid-release-state.json").exists());
@@ -130,7 +149,7 @@ mod tests {
     #[test]
     fn installer_rejects_changed_bytes_at_same_installed_version() {
         let (_root, archive, destination) = fixture();
-        let error = prepare("1.2.3", "1.0.0", &archive, &destination).unwrap_err();
+        let error = prepare("1.2.3", "1.0.0", &archive, &destination, Origin::Release).unwrap_err();
         assert!(error.contains("same release version"), "{error}");
     }
 
@@ -140,8 +159,8 @@ mod tests {
         let path = root.path().join(".tapid-release-state.json");
         let state = ReleaseState::new("1.2.4", 10, "a".repeat(64)).unwrap();
         write_release_state(&path, &state).unwrap();
-        assert!(prepare("1.2.3", "1.0.0", &archive, &destination).is_err());
-        assert!(prepare("1.2.4", "1.0.0", &archive, &destination).is_err());
+        assert!(prepare("1.2.3", "1.0.0", &archive, &destination, Origin::Release).is_err());
+        assert!(prepare("1.2.4", "1.0.0", &archive, &destination, Origin::Release).is_err());
         assert_eq!(read_release_state(&path).unwrap(), state);
     }
 
@@ -149,8 +168,8 @@ mod tests {
     fn installer_fresh_install_enforces_bootstrap_floor_and_persists_recovery() {
         let (root, archive, destination) = fixture();
         fs::remove_file(&destination).unwrap();
-        assert!(prepare("1.2.2", "1.2.3", &archive, &destination).is_err());
-        prepare("1.2.4", "1.2.3", &archive, &destination).unwrap();
+        assert!(prepare("1.2.2", "1.2.3", &archive, &destination, Origin::Release).is_err());
+        prepare("1.2.4", "1.2.3", &archive, &destination, Origin::Release).unwrap();
         let state = read_release_state(&root.path().join(".tapid-release-state.json")).unwrap();
         assert_eq!(state.release_floor, "1.2.4");
         assert_eq!(state.verification, "signature");
@@ -164,6 +183,7 @@ mod tests {
             "1.2.3",
             &root.path().join("release.tar.gz"),
             &destination,
+            Origin::Release,
         )
         .unwrap();
     }
@@ -183,11 +203,11 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        prepare("1.2.3", "1.0.0", &archive, &destination).unwrap();
-        prepare("1.2.3", "1.0.0", &archive, &destination).unwrap();
+        prepare("1.2.3", "1.0.0", &archive, &destination, Origin::Release).unwrap();
+        prepare("1.2.3", "1.0.0", &archive, &destination, Origin::Release).unwrap();
         let state_path = root.path().join(".tapid-release-state.json");
         fs::write(&state_path, b"invalid state").unwrap();
-        assert!(prepare("1.2.4", "1.0.0", &archive, &destination).is_err());
+        assert!(prepare("1.2.4", "1.0.0", &archive, &destination, Origin::Release).is_err());
         assert_eq!(fs::read(&state_path).unwrap(), b"invalid state");
     }
 
@@ -195,12 +215,48 @@ mod tests {
     fn installer_refuses_unmarked_destination_and_symlinked_state() {
         let (root, archive, destination) = fixture();
         fs::remove_file(root.path().join(".tapid-managed")).unwrap();
-        assert!(prepare("1.2.4", "1.0.0", &archive, &destination).is_err());
+        assert!(prepare("1.2.4", "1.0.0", &archive, &destination, Origin::Release).is_err());
         root.write(".tapid-managed", b"tapid-managed-v1\n").unwrap();
         let outside = TempProject::new("installer-state-target").unwrap();
         let target = outside.write("state.json", b"outside state").unwrap();
         std::os::unix::fs::symlink(&target, root.path().join(".tapid-release-state.json")).unwrap();
-        assert!(prepare("1.2.4", "1.0.0", &archive, &destination).is_err());
+        assert!(prepare("1.2.4", "1.0.0", &archive, &destination, Origin::Release).is_err());
         assert_eq!(fs::read(target).unwrap(), b"outside state");
+    }
+
+    #[test]
+    fn installer_records_a_local_build_as_unverified_and_lets_an_unfinished_one_be_rebuilt() {
+        let (root, archive, destination) = fixture();
+        fs::remove_file(&destination).unwrap();
+        let path = root.path().join(".tapid-release-state.json");
+        prepare("1.2.4", "1.2.4", &archive, &destination, Origin::LocalBuild).unwrap();
+        assert_eq!(read_release_state(&path).unwrap().verification, "unknown");
+
+        // The first attempt stopped before activation. A rebuild has other bytes.
+        let state = ReleaseState::new("1.2.4", 1, "a".repeat(64)).unwrap();
+        write_release_state(&path, &state).unwrap();
+        prepare("1.2.4", "1.2.4", &archive, &destination, Origin::LocalBuild).unwrap();
+        let rebuilt = read_release_state(&path).unwrap();
+        assert_eq!(rebuilt.release_sequence, 2);
+        assert_ne!(rebuilt.last_known_good, state.last_known_good);
+    }
+
+    #[test]
+    fn installer_never_lets_a_local_build_replace_a_verified_or_newer_release() {
+        let (root, archive, destination) = fixture();
+        fs::remove_file(&destination).unwrap();
+        let path = root.path().join(".tapid-release-state.json");
+        let mut verified = ReleaseState::new("1.2.4", 1, "a".repeat(64)).unwrap();
+        verified.verification = "signature".into();
+        let newer = ReleaseState::new("1.2.5", 1, "a".repeat(64)).unwrap();
+        for state in [verified, newer] {
+            write_release_state(&path, &state).unwrap();
+            assert!(prepare("1.2.4", "1.2.4", &archive, &destination, Origin::LocalBuild).is_err());
+            assert_eq!(read_release_state(&path).unwrap(), state);
+        }
+        // An unverified record does not relax the rule for published archives.
+        let local = ReleaseState::new("1.2.4", 1, "a".repeat(64)).unwrap();
+        write_release_state(&path, &local).unwrap();
+        assert!(prepare("1.2.4", "1.2.4", &archive, &destination, Origin::Release).is_err());
     }
 }

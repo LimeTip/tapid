@@ -28,6 +28,8 @@ macOS and Linux:
 curl -fsSL https://tapid.dev/install.sh | bash
 ```
 
+If a release has no prebuilt binary for Apple Silicon, the same command builds it on your Mac. You do not need Rust: a temporary copy is downloaded and removed afterwards. Apple's Command Line Tools are required (`xcode-select --install`), and the build takes several minutes.
+
 Windows PowerShell:
 
 ```powershell
