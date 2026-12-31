@@ -242,6 +242,18 @@ mod tests {
         owners: &[(&str, &str)],
         locked: &[&str],
     ) -> Result<String, String> {
+        select_from(config, "pkg", range, owners, locked, |_| packages.to_vec())
+            .map(|selected| selected[0].trim_start_matches("pkg@").to_owned())
+    }
+
+    fn select_from(
+        config: &RegistryConfig,
+        root: &str,
+        range: &str,
+        owners: &[(&str, &str)],
+        locked: &[&str],
+        packages: impl Fn(&PackageName) -> Vec<PackageRecord>,
+    ) -> Result<Vec<String>, String> {
         let source: PackageSource = NPM.parse().unwrap();
         let name: PackageName = "pkg".parse().unwrap();
         let locked = locked
@@ -275,17 +287,27 @@ mod tests {
             answers: BTreeMap::new(),
         };
         resolve_with_preferences(
-            &[Dependency::new(source, name, range.parse().unwrap())],
+            &[Dependency::new(
+                source,
+                root.parse().unwrap(),
+                range.parse().unwrap(),
+            )],
             |parent, _| Ok(parent.clone()),
             &BTreeMap::new(),
-            |_, _| Ok(packages.to_vec()),
+            |_, name| Ok(packages(name)),
             &Default::default(),
             Vec::new(),
             config.organization_exceptions(),
             |resolution, records| review.review(resolution, records),
             |_| {},
         )
-        .map(|(resolution, _, _)| resolution.selected[0].version.to_string())
+        .map(|(resolution, _, _)| {
+            resolution
+                .selected
+                .iter()
+                .map(|package| format!("{}@{}", package.name, package.version))
+                .collect()
+        })
         .map_err(|error| error.to_string())
     }
 
@@ -382,5 +404,34 @@ mod tests {
             "PROVENANCE_SOURCE_UNCHECKED"
         );
         assert_eq!(report["unchecked"][0]["detail"], "offline");
+    }
+
+    #[test]
+    fn a_held_back_optional_dependency_is_omitted() {
+        let parent = |dependencies: &[&str]| {
+            let mut parent = provenance_record("1.0.0", Some(NOW - 90 * DAY), false);
+            parent.name = "app".parse().unwrap();
+            let exact = |version: &&str| ("pkg".to_owned(), (*version).to_owned());
+            parent.optional_dependencies = [exact(&"1.0.1")].into();
+            parent.dependencies = dependencies.iter().map(exact).collect();
+            parent
+        };
+        let native = [release("1.0.0", 90), release("1.0.1", 2)];
+        let owners = [("1.0.0", "owner"), ("1.0.1", "stranger")];
+        let install = |parent: PackageRecord| {
+            select_from(&built_in(), "app", "1.0.0", &owners, &[], |name| {
+                if name.as_str() == "app" {
+                    vec![parent.clone()]
+                } else {
+                    native.to_vec()
+                }
+            })
+        };
+        assert_eq!(install(parent(&[])).unwrap(), ["app@1.0.0"]);
+        // A name that is also a regular dependency goes back to that requirement.
+        assert_eq!(
+            install(parent(&["1.0.0"])).unwrap(),
+            ["app@1.0.0", "pkg@1.0.0"]
+        );
     }
 }

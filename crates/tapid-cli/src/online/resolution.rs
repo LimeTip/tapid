@@ -382,14 +382,21 @@ where
                     actual_name,
                     registry_for_dependency,
                 )?;
-                if inserted_names
+                if !inserted_names
                     .get(&target_registry.to_string())
                     .is_some_and(|names| names.contains(&actual_name))
-                    && candidate_matches(&target_registry, &actual_name, requirement)
                 {
+                    continue;
+                }
+                if candidate_matches(&target_registry, &actual_name, requirement) {
                     parent
                         .dependencies
                         .insert(name.clone(), requirement.clone());
+                } else if let Some(regular) = parent_record.metadata.dependencies.get(name) {
+                    parent.dependencies.insert(name.clone(), regular.clone());
+                } else {
+                    // The last usable version may have been held back.
+                    parent.dependencies.remove(name);
                 }
             }
         }
