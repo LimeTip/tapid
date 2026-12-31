@@ -31,9 +31,10 @@ impl PackageManifest {
         let value: Value = serde_json::from_str(input).map_err(ManifestError::InvalidJson)?;
         let object = value.as_object().ok_or(ManifestError::RootMustBeObject)?;
         let private = optional_bool(object, "private")?;
-        // Use placeholders in memory and omit them again on serialization.
+        // Use placeholders in memory and omit them again on serialization. A private
+        // package from Git or an archive may omit its version too.
         let declared = |key: &'static str| match object.get(key) {
-            None if root_project => Ok(None),
+            None if root_project || (private && key == "version") => Ok(None),
             _ => required_string(object, key).map(Some),
         };
         let name = declared("name")?;

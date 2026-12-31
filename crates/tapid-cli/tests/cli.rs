@@ -10214,6 +10214,32 @@ fn private_workspace_root_without_version_installs_and_replays_frozen() {
     );
     cleanup(dir);
 }
+
+#[test]
+fn workspace_members_without_a_version_install() {
+    let project = tapid_test_support::TempProject::new("members-without-version").unwrap();
+    let write = |path: &str, text: &str| project.write(path, text.as_bytes()).unwrap();
+    write(
+        "package.json",
+        r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#,
+    );
+    write(
+        "packages/a/package.json",
+        r#"{"name":"local-a","private":true}"#,
+    );
+    write("packages/b/package.json", r#"{"name":"local-b"}"#);
+    let installed = run(project.path(), &["install"]);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    for name in ["local-a", "local-b"] {
+        let manifest = format!("node_modules/{name}/package.json");
+        assert!(project.path().join(manifest).is_file(), "{name}");
+    }
+}
+
 #[test]
 fn security_required_missing_denies_before_hooks() {
     let project = tapid_test_support::TempProject::new("security-required-missing").unwrap();

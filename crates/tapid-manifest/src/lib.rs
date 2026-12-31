@@ -467,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn projects_may_omit_name_and_version_but_dependencies_may_not() {
+    fn projects_may_omit_name_and_version_but_public_dependencies_may_not() {
         for input in [
             r#"{"name":"app"}"#,
             r#"{"version":"1.0.0"}"#,
@@ -481,6 +481,9 @@ mod tests {
             assert_eq!(value.get("version"), original.get("version"));
             assert!(PackageManifest::parse_dependency(input).is_err());
         }
+        let private = PackageManifest::parse_dependency(r#"{"name":"tool","private":true}"#);
+        assert_eq!(private.unwrap().name().to_string(), "tool");
+        assert!(PackageManifest::parse_dependency(r#"{"private":true}"#).is_err());
         assert!(PackageManifest::parse(r#"{"name":"app","version":1}"#).is_err());
         assert!(PackageManifest::parse(r#"{"name":1,"version":"1.0.0"}"#).is_err());
     }

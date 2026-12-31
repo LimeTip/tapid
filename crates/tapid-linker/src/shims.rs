@@ -280,8 +280,8 @@ pub fn plan_shims_with_workspace_packages(
         {
             return Err(PlanError::PathOutsideManagedRoot(package.link_root));
         }
-        let manifest = tapid_manifest::PackageManifest::parse_dependency(&package.package_json)
-            .map_err(|error| {
+        let manifest =
+            tapid_manifest::PackageManifest::parse(&package.package_json).map_err(|error| {
                 PlanError::InvalidPackageMetadata(format!(
                     "{}: {error}",
                     package.tree_root.display()
