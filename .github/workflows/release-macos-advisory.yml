@@ -92,6 +92,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          # Keep the checkout ref static; the next step moves to the release after checking it.
+          ref: main
+          fetch-depth: 0
+      - name: Use the checks from the tested release
+        # Main can already hold the next version, whose fixtures do not know this release.
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$RELEASE_SHA" HEAD
+          git checkout --detach "$RELEASE_SHA"
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 22
@@ -160,6 +170,7 @@ jobs:
           env -i HOME="$RUNNER_TEMP/home" PATH="$PATH" TAPID_FIXTURE_PROJECT="$TAPID_FIXTURE_PROJECT" \
             node tests/fixtures/validate_consumer_project.js --binary "$RUNNER_TEMP/home/.local/bin/tapid" --release-tag "$RELEASE_TAG"
       - name: Upgrade from the previous release
+        id: upgrade
         # `tapid upgrade` always installs the latest release.
         if: ${{ needs.select.outputs.previous_tag != '' && inputs.release_tag == '' }}
         shell: bash
@@ -168,23 +179,29 @@ jobs:
           mkdir "$RUNNER_TEMP/previous-home"
           previous="$RUNNER_TEMP/previous-home/.local/bin/tapid"
           curl -fsSL --max-time 60 "https://github.com/LimeTip/tapid/releases/download/$PREVIOUS_TAG/install.sh" \
-            | env -i HOME="$RUNNER_TEMP/previous-home" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/zsh bash
+            | env -i HOME="$RUNNER_TEMP/previous-home" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/zsh bash -s -- --version "$PREVIOUS_TAG"
           test "$("$previous" --version)" = "tapid ${PREVIOUS_TAG#v}"
           HOME="$RUNNER_TEMP/previous-home" "$previous" upgrade
           cmp "$previous" "$RUNNER_TEMP/archive/tapid"
       - name: Summarize
+        env:
+          UPGRADE_OUTCOME: ${{ steps.upgrade.outcome }}
         shell: bash
         run: |
           set -euo pipefail
+          upgrade="not tested (release selected by hand, or no earlier Apple Silicon archive)"
+          if [ "$UPGRADE_OUTCOME" = success ]; then upgrade="passed from $PREVIOUS_TAG"; fi
           {
             echo "### Apple Silicon advisory run"
             echo "- Release: $RELEASE_TAG on macOS $(sw_vers -productVersion) arm64"
             echo "- Archive checksum, code signature and signed release record verified"
             echo "- Documented install command, quickstart, script blocking and sandbox contract passed"
-            echo "- Upgraded from: ${PREVIOUS_TAG:-not tested, no earlier Apple Silicon archive}"
+            echo "- Upgrade: $upgrade"
           } | tee "$RUNNER_TEMP/apple-silicon-install.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Record that this release passed
-        # The scheduled run looks for this artifact and stops once it exists.
+        # The scheduled run looks for this artifact and stops once it exists. A run for a release selected by hand
+        # skips the upgrade, so it does not count.
+        if: ${{ inputs.release_tag == '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: apple-silicon-install-${{ needs.select.outputs.tag }}

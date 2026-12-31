@@ -5,7 +5,7 @@ import {
   strictEqual as assertEquals,
   throws as assertThrows,
 } from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -881,11 +881,58 @@ test("the advisory Apple Silicon run follows a release and cannot gate or publis
 
 test("the advisory Apple Silicon run retries until a trusted run passed", async () => {
   const advisory = await text(".github/workflows/release-macos-advisory.yml");
-  assert(advisory.includes('.workflow_run.head_branch == "main" and .workflow_run.head_repository_id == $repository'));
-  assert(advisory.includes("artifacts?name=apple-silicon-install-$tag&"));
-  assert(advisory.includes("name: apple-silicon-install-${{ needs.select.outputs.tag }}"));
-  assert(advisory.includes("< 7 * 24 * 60 * 60"));
+  const body = advisory.slice(advisory.indexOf("        run: |\n") + 15, advisory.indexOf("\n  execute:"));
+  const script = body.split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  const directory = await mkdtemp(join(tmpdir(), "tapid-advisory-"));
+  const release = (tag: string, daysOld: number, mac = true) => ({
+    tag_name: tag, draft: false, prerelease: false,
+    published_at: new Date(Date.now() - daysOld * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z"),
+    assets: mac ? [{ name: `tapid-${tag.slice(1)}-aarch64-apple-darwin.tar.gz` }] : [],
+  });
+  const artifact = (branch: string, repository: number) => ({ workflow_run: { head_branch: branch, head_repository_id: repository } });
+  /** Run the real selector against fixed GitHub responses. */
+  const select = async (releases: ReturnType<typeof release>[], artifacts: unknown[], requested = "") => {
+    await writeFile(join(directory, "releases.json"), JSON.stringify(releases));
+    await writeFile(join(directory, "artifacts.json"), JSON.stringify({ artifacts }));
+    await writeFile(join(directory, "gh"), `#!/usr/bin/env bash
+set -euo pipefail
+cd "$FAKE"
+case "$2" in
+  */releases/latest) jq -r '.[0].tag_name' releases.json ;;
+  */releases/tags/*) jq --arg tag "\${2##*/}" '.[] | select(.tag_name == $tag)' releases.json ;;
+  */releases\?*) cat releases.json ;;
+  */actions/artifacts\?*) cat artifacts.json ;;
+  */commits/*) printf '%040d\\n' 1 ;;
+  *) echo "unexpected request $2" >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+    const output = join(directory, "output");
+    await writeFile(output, "");
+    const result = spawnSync("bash", ["-c", script], {
+      encoding: "utf8",
+      env: { PATH: `${directory}:${process.env.PATH}`, FAKE: directory, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(directory, "summary"), REQUESTED_TAG: requested, REPOSITORY_ID: "7" },
+    });
+    assertEquals(result.status, 0, result.stderr);
+    return Object.fromEntries((await readFile(output, "utf8")).trim().split("\n").map((line) => line.split("=")));
+  };
+  try {
+    const releases = [release("v0.0.10", 1), release("v0.0.9", 9), release("v0.0.8", 20, false)];
+    const fresh = await select(releases, []);
+    deepEqual([fresh.pending, fresh.tag, fresh.previous_tag], ["true", "v0.0.10", "v0.0.9"]);
+    assertEquals((await select(releases, [artifact("main", 7)])).pending, "false");
+    // A pull request branch or a fork can upload the same artifact name; neither is proof.
+    assertEquals((await select(releases, [artifact("topic", 7), artifact("main", 8)])).pending, "true");
+    assertEquals((await select([release("v0.0.10", 8)], [])).pending, "false");
+    assertEquals((await select([release("v0.0.10", 1, false)], [])).pending, "false");
+    // By hand: old and already tested releases run again; a previous release without a Mac archive is not a baseline.
+    const manual = await select(releases, [artifact("main", 7)], "v0.0.9");
+    deepEqual([manual.pending, manual.tag, manual.previous_tag], ["true", "v0.0.9", ""]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
   assert(advisory.includes("if: ${{ needs.select.outputs.pending == 'true' }}"));
+  assert(advisory.includes("name: apple-silicon-install-${{ needs.select.outputs.tag }}"));
+  assert(advisory.includes('bash -s -- --version "$PREVIOUS_TAG"'));
   // The pass marker is the last step, so a failed check can never record success.
   assert(advisory.lastIndexOf("- name:") === advisory.indexOf("- name: Record that this release passed"));
 });
