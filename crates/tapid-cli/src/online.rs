@@ -73,7 +73,7 @@ use tapid_store::{Store, StoreTransaction};
 type PackageRecordKey = (String, String, String);
 
 const NPM: &str = "https://registry.npmjs.org";
-const JSR: &str = "https://jsr.io";
+pub(crate) const JSR: &str = "https://jsr.io";
 static NEXT_TEMP_TREE_ID: AtomicU64 = AtomicU64::new(0);
 
 type ResolveAndFetchOutput = Result<PreparedInstall, OperationalError>;

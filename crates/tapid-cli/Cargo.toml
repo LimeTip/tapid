@@ -48,4 +48,6 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Storage
 [dev-dependencies]
 proptest = "1"
 ed25519-dalek = "3"
+flate2 = "1"
+tar = "0.4"
 tapid-test-support = { path = "../tapid-test-support" }

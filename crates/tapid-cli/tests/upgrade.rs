@@ -138,8 +138,20 @@ esac
         self.upgrade_from(extra, &self.root)
     }
 
+    fn upgrade_with_path(&self, path: &std::ffi::OsStr) -> std::process::Output {
+        self.upgrade_command(&[], &self.root)
+            .env("PATH", path)
+            .output()
+            .unwrap()
+    }
+
     fn upgrade_from(&self, extra: &[&str], project: &std::path::Path) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_tapid"))
+        self.upgrade_command(extra, project).output().unwrap()
+    }
+
+    fn upgrade_command(&self, extra: &[&str], project: &std::path::Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tapid"));
+        command
             .current_dir(project)
             .args(["upgrade", "--destination"])
             .arg(self.root.join("tapid"))
@@ -150,9 +162,8 @@ esac
             .env("PATH", self.root.join("bin"))
             .env("FIXTURE", &self.root)
             .env("HOME", self.home.path())
-            .env("TAPID_RELEASE_KEYRING", self.root.join("keyring.json"))
-            .output()
-            .unwrap()
+            .env("TAPID_RELEASE_KEYRING", self.root.join("keyring.json"));
+        command
     }
 
     fn resign_record(&self) {
@@ -224,6 +235,28 @@ fn default_discovery_uses_owned_record_without_signed_or_github_probes() {
         !String::from_utf8_lossy(&output.stdout)
             .contains("independent signature verification was not performed")
     );
+}
+
+#[test]
+fn a_package_command_named_curl_cannot_serve_release_metadata() {
+    let fixture = Fixture::new();
+    let package_bin = fixture.root.join("app/node_modules/.bin");
+    fs::create_dir_all(&package_bin).unwrap();
+    let marker = fixture.root.join("package-curl-ran");
+    fs::write(
+        package_bin.join("curl"),
+        format!("#!/bin/sh\n: > '{}'\nexit 22\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(package_bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([package_bin, fixture.root.join("bin")]).unwrap();
+    let output = fixture.upgrade_with_path(&path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!marker.exists());
 }
 
 #[test]

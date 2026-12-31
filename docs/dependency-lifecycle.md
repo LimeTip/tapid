@@ -6,7 +6,7 @@ When `binding.gyp` synthesizes the required `node-gyp rebuild` install hook, mis
 
 If hook discovery fails for a package with no approvals, Tapid warns and leaves its scripts unexecuted. Discovery failure is fatal when any approval names that package. Package metadata must still pass normal installation validation.
 
-Approve each dependency's `preinstall`, `install`, or `postinstall` hook in a checked-in `tapid.lifecycle.toml`. Approval requires the exact package name, version, registry-declared archive SHA-512 integrity, and SHA-256 of the exact script bytes. An approval that names the hook but has a different version, archive, or script fails installation. `prepare`, `prepublish`, `preprepare`, and `postprepare` cannot be approved. A package with `binding.gyp` and no explicit `preinstall` or `install` has the implicit `install` command `node-gyp rebuild`.
+Approve each dependency's `preinstall`, `install`, or `postinstall` hook in a checked-in `tapid.lifecycle.toml`. Approval requires the exact package name, version, registry-declared archive SHA-512 integrity, and SHA-256 of the exact script bytes. An approval that names the hook but has a different version, archive, or script fails installation. `prepare`, `prepublish`, `preprepare`, and `postprepare` cannot be approved. A package with `binding.gyp` and no explicit `preinstall` or `install` has the implicit `install` command `node-gyp rebuild`. As in npm, an empty command counts as absent.
 
 The policy uses the following fields. Replace the example digests with verified values before use.
 

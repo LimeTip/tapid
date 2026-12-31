@@ -54,7 +54,13 @@ pub(crate) struct HostEnvironment {
 impl HostEnvironment {
     pub(crate) fn from_process() -> Self {
         Self {
-            path: std::env::var("PATH").unwrap_or_default(),
+            // rustc, cargo, and xcode-select must not come from installed packages.
+            path: std::env::join_paths(tapid_registry_client::host_program_directories(
+                std::env::var_os("PATH").as_deref(),
+            ))
+            .ok()
+            .and_then(|path| path.into_string().ok())
+            .unwrap_or_default(),
             home: std::env::var("HOME").ok(),
             rustup_home: std::env::var("RUSTUP_HOME").ok(),
         }
@@ -174,7 +180,7 @@ while [ -e "$3" ] && [ "$n" -lt 30 ]; do rm -rf "$3"; n=$((n+1)); sleep 1; done
 impl Scope {
     fn new(directory: PathBuf) -> Result<Self, String> {
         use std::os::unix::process::CommandExt;
-        let mut anchor = Command::new("sleep")
+        let mut anchor = Command::new("/bin/sleep")
             .arg("86400")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -220,7 +226,7 @@ impl Scope {
 
     fn finish(&mut self) {
         let group = format!("-{}", self.anchor.id());
-        let _ = Command::new("kill")
+        let _ = Command::new("/bin/kill")
             .args(["-s", "KILL", "--", &group])
             .stderr(Stdio::null())
             .status();

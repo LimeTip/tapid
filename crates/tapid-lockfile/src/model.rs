@@ -1373,7 +1373,7 @@ impl LockedPackage {
             return Err(LockfileError::InvalidCopiedArtifactEvidence);
         }
         if let Some(url) = &self.artifact_url {
-            validation::validate_artifact_url(url)?;
+            validation::validate_artifact_package(&self.package_name()?, url)?;
         }
         for (name, actual) in &self.dependency_aliases {
             name.parse::<PackageName>().map_err(LockfileError::Domain)?;
@@ -1403,8 +1403,12 @@ impl LockedPackage {
         Ok(())
     }
 
+    fn package_name(&self) -> Result<PackageName, LockfileError> {
+        self.name.parse().map_err(LockfileError::Domain)
+    }
+
     pub fn set_artifact_url(&mut self, url: &str) -> Result<(), LockfileError> {
-        validation::validate_artifact_url(url)?;
+        validation::validate_artifact_package(&self.package_name()?, url)?;
         self.artifact_url = Some(url.to_owned());
         Ok(())
     }

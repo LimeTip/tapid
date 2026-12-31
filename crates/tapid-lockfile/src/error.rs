@@ -7,6 +7,11 @@ pub enum LockfileError {
     Serialization(serde_json::Error),
     Domain(DomainError),
     InvalidUrl(String),
+    /// The download URL belongs to a different package than the locked identity.
+    ArtifactUrlPackageMismatch {
+        package: String,
+        url: String,
+    },
     InvalidSha512(String),
     InvalidCopiedArtifactEvidence,
     InvalidWorkspaceSource(String),
@@ -49,6 +54,10 @@ impl fmt::Display for LockfileError {
             Self::InvalidUrl(value) => {
                 write!(f, "lockfile URL is not an approved HTTPS origin: {value}")
             }
+            Self::ArtifactUrlPackageMismatch { package, url } => write!(
+                f,
+                "download URL for package {package} names another package: {url}; if tapid.lock was edited, restore it from a trusted commit and review the change"
+            ),
             Self::InvalidSha512(value) => write!(f, "invalid SHA-512 integrity: {value}"),
             Self::InvalidCopiedArtifactEvidence => write!(
                 f,

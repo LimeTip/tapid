@@ -191,17 +191,9 @@ fn run_with_deadline(
 }
 
 fn git_program() -> Result<PathBuf, String> {
-    for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .filter(|path| path.is_absolute())
-    {
-        let candidate = directory.join(if cfg!(windows) { "git.exe" } else { "git" });
-        if let Ok(path) = fs::canonicalize(candidate)
-            && path.is_file()
-        {
-            return Ok(path);
-        }
-    }
-    Err("git executable is required for HTTPS Git dependencies".into())
+    crate::find_host_program(std::env::var_os("PATH").as_deref(), "git")
+        .and_then(|program| fs::canonicalize(program).ok())
+        .ok_or_else(|| "git executable is required for HTTPS Git dependencies".into())
 }
 
 fn git_command(program: &Path, scratch: &Path, empty_config: &Path) -> Command {
@@ -418,6 +410,44 @@ mod transport_tests {
         assert_eq!(calls, 5);
         assert_eq!(pinned, commit);
         assert_eq!(bytes, b"archive bytes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_program_ignores_a_package_command_named_git() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("TAPID_GIT_PATH_PROBE").is_some() {
+            let program = git_program().unwrap();
+            assert!(program.ends_with("system/git"), "{}", program.display());
+            return;
+        }
+        let project = tapid_test_support::TempProject::new("git-path").unwrap();
+        for directory in ["app/node_modules/.bin", "system"] {
+            let program = project
+                .write(format!("{directory}/git"), b"#!/bin/sh\n")
+                .unwrap();
+            fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::join_paths([
+            project.path().join("app/node_modules/.bin"),
+            project.path().join("system"),
+        ])
+        .unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "git::transport_tests::git_program_ignores_a_package_command_named_git",
+                "--nocapture",
+            ])
+            .env("TAPID_GIT_PATH_PROBE", "1")
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

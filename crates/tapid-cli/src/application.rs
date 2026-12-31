@@ -3,6 +3,7 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use std::process::ExitCode;
 
 mod advisory_hints;
+pub(crate) mod archive_identity;
 pub(crate) mod audit;
 pub(crate) mod check;
 #[cfg(test)]
