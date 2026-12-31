@@ -25,8 +25,10 @@ impl DependencyKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PackageManifest {
     pub(crate) name: PackageName,
+    /// False when a project omitted `name`; `name` is then a placeholder.
+    pub(crate) name_declared: bool,
     pub(crate) version: PackageVersion,
-    /// False when a private manifest omitted `version`; `version` is then a placeholder.
+    /// False when a project omitted `version`; `version` is then a placeholder.
     pub(crate) version_declared: bool,
     pub(crate) private: bool,
     pub(crate) description: Option<String>,
@@ -36,6 +38,7 @@ pub struct PackageManifest {
     pub(crate) optional_dependencies: BTreeMap<String, String>,
     pub(crate) peer_dependencies: BTreeMap<String, String>,
     pub(crate) overrides: BTreeMap<String, String>,
+    pub(crate) nested_overrides: BTreeMap<String, serde_json::Value>,
     pub(crate) scripts: BTreeMap<String, String>,
     pub(crate) bin: Option<PackageBin>,
     pub(crate) extra: BTreeMap<String, serde_json::Value>,
@@ -72,6 +75,7 @@ impl PackageManifest {
             version: version
                 .parse()
                 .map_err(ManifestError::InvalidPackageVersion)?,
+            name_declared: true,
             version_declared: true,
             private,
             description: None,
@@ -81,6 +85,7 @@ impl PackageManifest {
             optional_dependencies: BTreeMap::new(),
             peer_dependencies: BTreeMap::new(),
             overrides: BTreeMap::new(),
+            nested_overrides: BTreeMap::new(),
             scripts: BTreeMap::new(),
             bin: None,
             extra: BTreeMap::new(),
@@ -256,8 +261,14 @@ impl PackageManifest {
     pub fn peer_dependencies(&self) -> &BTreeMap<String, String> {
         &self.peer_dependencies
     }
+    /// Overrides that apply to every package, by package name.
     pub fn overrides(&self) -> &BTreeMap<String, String> {
         &self.overrides
+    }
+    /// Overrides that apply below one package, by its selector. Each value is an object
+    /// whose own values are ranges or further objects.
+    pub fn nested_overrides(&self) -> &BTreeMap<String, serde_json::Value> {
+        &self.nested_overrides
     }
     pub fn scripts(&self) -> &BTreeMap<String, String> {
         &self.scripts
@@ -268,7 +279,7 @@ impl PackageManifest {
 
     pub fn to_json(&self) -> String {
         let document = ManifestDocument {
-            name: self.name.to_string(),
+            name: self.name_declared.then(|| self.name.to_string()),
             version: self.version_declared.then(|| self.version.to_string()),
             private: self.private,
             description: self.description.as_deref(),
@@ -279,7 +290,19 @@ impl PackageManifest {
                 .then_some(&self.optional_dependencies),
             peer_dependencies: (!self.peer_dependencies.is_empty())
                 .then_some(&self.peer_dependencies),
-            overrides: (!self.overrides.is_empty()).then_some(&self.overrides),
+            overrides: (!self.overrides.is_empty() || !self.nested_overrides.is_empty()).then(
+                || {
+                    let everywhere = self
+                        .overrides
+                        .iter()
+                        .map(|(name, range)| (name.as_str(), range.clone().into()));
+                    let nested = self
+                        .nested_overrides
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value.clone()));
+                    everywhere.chain(nested).collect()
+                },
+            ),
             scripts: (!self.scripts.is_empty()).then_some(&self.scripts),
             bin: self.bin.as_ref().map(|bin| {
                 bin.targets
@@ -303,7 +326,8 @@ impl PackageManifest {
 
 #[derive(Serialize)]
 struct ManifestDocument<'a> {
-    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
     private: bool,
@@ -323,7 +347,7 @@ struct ManifestDocument<'a> {
     #[serde(rename = "peerDependencies", skip_serializing_if = "Option::is_none")]
     peer_dependencies: Option<&'a BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    overrides: Option<&'a BTreeMap<String, String>>,
+    overrides: Option<BTreeMap<&'a str, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     scripts: Option<&'a BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]

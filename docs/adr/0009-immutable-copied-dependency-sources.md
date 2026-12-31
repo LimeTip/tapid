@@ -36,7 +36,7 @@ because the old lock does not retain their original mutable reference spelling.
 Frozen and CI cold replay retrieve only pinned artifacts and verify both archive
 and tree identity. Offline uses verified trees and still validates file pins.
 
-Workspace-member copies, transitive copied declarations, directory links,
+Workspace-member copies, transitive copied declarations,
 authenticated Git repositories, Git semver selectors, preparation hooks, and
 copied-package lifecycle approvals remain unsupported. These require separate
 contracts for relative paths, authority, or execution provenance.

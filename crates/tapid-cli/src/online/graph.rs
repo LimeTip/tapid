@@ -1,3 +1,4 @@
+use super::resolution::{normalize_record, optional_preference, usable_somewhere};
 use super::*;
 use crate::application::lifecycle::UpdateRequest;
 use crate::application::malware::{Candidate, Evidence};
@@ -37,6 +38,18 @@ pub(super) fn resolve_package_graph(
         registry_dependencies: workspace_registry_dependencies,
         overrides,
     } = workspace_root_resolution(manifest, &workspace, registry_config)?;
+    let nested = resolution::manifest_nested_overrides(manifest)?;
+    if let Some(member) = nested
+        .iter()
+        .flat_map(|rule| &rule.path)
+        .find(|selector| workspace.members.contains_key(selector.name.as_str()))
+    {
+        // The registry graph starts below the members, so the rule would have no effect.
+        return Err(OperationalError::from(format!(
+            "unsupported override selector '{}': overrides below a workspace package are not supported",
+            member.name
+        )));
+    }
     let direct_local_names = manifest
         .dependencies()
         .keys()
@@ -352,7 +365,7 @@ pub(super) fn resolve_package_graph(
             };
             remote_records(registry_config, registry, name, &locked_versions, artifacts)?
         };
-        if !resolving.get() || save_peer_metadata {
+        if !resolving.get() || save_peer_metadata || !nested.is_empty() {
             Ok(metadata.entry(key).or_insert(records).clone())
         } else {
             Ok(records)
@@ -367,6 +380,13 @@ pub(super) fn resolve_package_graph(
             &mut seed,
             &mut fetch_records,
         )?;
+    }
+    for root in optional_roots_for_other_platforms(manifest, &roots, &seed, &mut fetch_records)? {
+        root_registry_identities.remove(&(
+            root.registry.clone(),
+            root.requirement.package_name(&root.name).clone(),
+        ));
+        roots.retain(|other| other.scope != root.scope || other.name != root.name);
     }
     let mut tagged_providers = BTreeSet::new();
     for peer in &workspace_peer_dependencies {
@@ -395,50 +415,112 @@ pub(super) fn resolve_package_graph(
         .iter()
         .map(|(source, name, version)| (source.to_string(), name.to_string(), version.to_string()))
         .collect::<BTreeSet<PackageRecordKey>>();
-    let (resolution, records, candidate_exclusions) = resolution::resolve_with_preferences(
-        &roots,
-        |parent, dependency| registry_config.registry_for_dependency(parent, dependency),
-        &overrides,
-        &mut fetch_records,
-        &preferred,
-        seed,
-        registry_config.organization_exceptions(),
-        |records| fixes.release(records),
-        |resolution, records| sources.review(resolution, records),
-        |fetched| progress(crate::application::install::Progress::Metadata(fetched)),
-        |selected| {
-            let candidates = selected
-                .into_iter()
-                .map(|(source, name, version)| Candidate {
-                    locked: locked_names.contains(&(source.clone(), name.clone(), version.clone())),
-                    source,
-                    name,
-                    version,
-                })
-                .collect();
-            let refused =
-                registry_config
-                    .malware_check()
-                    .refused(registry_config, candidates, evidence)?;
-            Ok(refused
-                .into_iter()
-                .map(|finding| (NPM.to_owned(), finding.package, finding.version))
-                .collect())
-        },
-    )
-    .map_err(|mut error| {
-        if let Some(context) = &mut error.diagnostic {
-            context.locate_requirements(&declarations);
-            resolution::locate_override_requirements(
-                context,
-                &declarations,
-                manifest,
-                &project.join("package.json"),
-                &overrides,
-            );
+    let (shared_overrides, overrides_everywhere) =
+        nested_overrides::split_shared(&nested, &overrides);
+    let ignore_peers = super::npmrc::legacy_peer_deps(project);
+    let local_peers = std::cell::RefCell::new(BTreeSet::new());
+    let folder_overrides = resolution::folder_overrides(manifest)?;
+    let prepare = |record: &mut PackageRecord, active: &nested_overrides::Active| {
+        nested_overrides::apply(record, &shared_overrides, active);
+        // A local version that an override excludes must not satisfy a peer below.
+        resolution::apply_overrides(record, &overrides_everywhere);
+        // Local packages are linked at the top of the project, where Node.js finds them,
+        // so what they provide needs no edge in the registry graph.
+        for name in &folder_overrides {
+            record.dependencies.remove(*name);
+            record.optional_dependencies.remove(*name);
+            record.peer_dependencies.remove(*name);
         }
-        error
-    })?;
+        if ignore_peers {
+            record.peer_dependencies.clear();
+        }
+        record.peer_dependencies.retain(|name, range| {
+            let local = workspace_members.get(name).is_some_and(|(_, version)| {
+                range.parse::<Requirement>().is_ok_and(|requirement| {
+                    !requirement.is_alias() && requirement.matches(version)
+                })
+            });
+            if local {
+                local_peers.borrow_mut().insert((
+                    record.registry.clone(),
+                    record.name.clone(),
+                    record.version.clone(),
+                    name.clone(),
+                ));
+            }
+            !local
+        });
+        record
+            .optional_peer_dependencies
+            .retain(|name| record.peer_dependencies.contains_key(name));
+    };
+    let (resolution, (records, candidate_exclusions)) =
+        nested_overrides::settle(&nested, |active| {
+            fixes.start_round();
+            local_peers.borrow_mut().clear();
+            resolution::resolve_with_preferences(
+                &roots,
+                |parent, dependency| registry_config.registry_for_dependency(parent, dependency),
+                &overrides_everywhere,
+                |registry, name| {
+                    let mut records = fetch_records(registry, name)?;
+                    for record in &mut records {
+                        prepare(record, active);
+                    }
+                    Ok(records)
+                },
+                &preferred,
+                seed.iter()
+                    .cloned()
+                    .map(|mut record| {
+                        prepare(&mut record, active);
+                        record
+                    })
+                    .collect(),
+                registry_config.organization_exceptions(),
+                |records| fixes.release(records),
+                |resolution, records| sources.review(resolution, records),
+                |fetched| progress(crate::application::install::Progress::Metadata(fetched)),
+                |selected| {
+                    let candidates = selected
+                        .into_iter()
+                        .map(|(source, name, version)| Candidate {
+                            locked: locked_names.contains(&(
+                                source.clone(),
+                                name.clone(),
+                                version.clone(),
+                            )),
+                            source,
+                            name,
+                            version,
+                        })
+                        .collect();
+                    let refused = registry_config.malware_check().refused(
+                        registry_config,
+                        candidates,
+                        evidence,
+                    )?;
+                    Ok(refused
+                        .into_iter()
+                        .map(|finding| (NPM.to_owned(), finding.package, finding.version))
+                        .collect())
+                },
+            )
+            .map(|(resolution, records, exclusions)| (resolution, (records, exclusions)))
+        })
+        .map_err(|mut error| {
+            if let Some(context) = &mut error.diagnostic {
+                context.locate_requirements(&declarations);
+                resolution::locate_override_requirements(
+                    context,
+                    &declarations,
+                    manifest,
+                    &project.join("package.json"),
+                    &overrides,
+                );
+            }
+            error
+        })?;
     resolving.set(false);
     validate_workspace_peer_providers(
         &workspace_peer_dependencies,
@@ -455,8 +537,18 @@ pub(super) fn resolve_package_graph(
         return Err(OperationalError::new(
             ErrorKind::PeerDependency,
             format!(
-                "a package requires the peer dependency '{}', which is also the name of a local workspace package; workspace packages cannot satisfy peers of registry packages, and Tapid does not install a registry package of the same name instead",
+                "a package requires the peer dependency '{}', which is also the name of a local workspace package; the version of that package is outside the required range, and Tapid does not install a registry package of the same name instead",
                 peer.name
+            ),
+        ));
+    }
+
+    if let Some((package, peer)) = shadowed_local_peer(&resolution, &local_peers.borrow()) {
+        return Err(OperationalError::new(
+            ErrorKind::PeerDependency,
+            format!(
+                "'{}@{}' requires the peer '{peer}' from the local workspace package, but it is installed below a package that uses '{peer}' from the registry",
+                package.name, package.version
             ),
         ));
     }
@@ -489,6 +581,94 @@ pub(super) fn resolve_package_graph(
     })
 }
 
+/// Finds a package whose peer a local package should provide, although one of its parents
+/// brings a registry package of that name. Node.js could then load the registry package.
+fn shadowed_local_peer<'a>(
+    resolution: &'a Resolution,
+    local_peers: &'a BTreeSet<(PackageSource, PackageName, PackageVersion, String)>,
+) -> Option<(&'a tapid_registry_client::RegistryPackageId, &'a str)> {
+    let mut children = BTreeMap::<_, Vec<_>>::new();
+    for edge in &resolution.dependencies {
+        children.entry(&edge.parent).or_default().push(&edge.child);
+    }
+    let names = local_peers
+        .iter()
+        .map(|(.., peer)| peer.as_str())
+        .collect::<BTreeSet<_>>();
+    names.into_iter().find_map(|peer| {
+        let mut pending = resolution
+            .dependencies
+            .iter()
+            .filter(|edge| edge.dependency.as_str() == peer)
+            .map(|edge| &edge.parent)
+            .collect::<Vec<_>>();
+        let mut below = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if below.insert(id) {
+                pending.extend(children.get(id).into_iter().flatten());
+            }
+        }
+        below
+            .into_iter()
+            .find(|id| {
+                local_peers.contains(&(
+                    id.registry.clone(),
+                    id.name.clone(),
+                    id.version.clone(),
+                    peer.to_owned(),
+                ))
+            })
+            .map(|id| (id, peer))
+    })
+}
+
+/// Optional dependencies of the project whose preferred version excludes this platform,
+/// such as `fsevents` on Linux. npm leaves these out too.
+fn optional_roots_for_other_platforms(
+    manifest: &PackageManifest,
+    roots: &[tapid_resolver::Dependency],
+    locked: &[PackageRecord],
+    mut fetch: impl FnMut(&PackageSource, &PackageName) -> Result<Vec<PackageRecord>, OperationalError>,
+) -> Result<Vec<tapid_resolver::Dependency>, OperationalError> {
+    let mut excluded = Vec::new();
+    for name in manifest.optional_dependencies().keys() {
+        if manifest.dependencies().contains_key(name)
+            || manifest.dev_dependencies().contains_key(name)
+        {
+            continue;
+        }
+        let (registry, local) = dep_parts(name)?;
+        let registry = PackageSource::from(registry);
+        for root in roots
+            .iter()
+            .filter(|root| root.scope.is_none() && root.name == local && root.registry == registry)
+        {
+            let actual = root.requirement.package_name(&root.name);
+            let matching = |records: &[PackageRecord]| {
+                records
+                    .iter()
+                    .filter(|record| {
+                        record.registry == root.registry
+                            && &record.name == actual
+                            && root
+                                .requirement
+                                .matches_tagged_version(&record.version, &record.dist_tags)
+                            && usable_somewhere(&normalize_record(record))
+                    })
+                    .max_by_key(|record| optional_preference(record))
+                    .map(|record| current_platform_matches(&record.platform))
+            };
+            if matching(locked) == Some(true) {
+                continue;
+            }
+            if matching(&fetch(&root.registry, actual)?) == Some(false) {
+                excluded.push(root.clone());
+            }
+        }
+    }
+    Ok(excluded)
+}
+
 pub(super) fn workspace_registry_target<'a>(
     dependency: &WorkspaceRegistryDependency,
     resolution: &'a Resolution,
@@ -508,6 +688,36 @@ pub(super) fn workspace_registry_target<'a>(
 mod tests {
     use super::*;
     use crate::application::lifecycle::{SavePolicy, plan_update};
+
+    #[test]
+    fn optional_roots_are_left_out_when_the_preferred_version_is_for_another_platform() {
+        let manifest = PackageManifest::parse(
+            r#"{"name":"app","version":"1.0.0","devDependencies":{"required":"^1"},"optionalDependencies":{"foreign":"^1","older":"^1","newest":"^1","absent":"^2","required":"^1"}}"#,
+        )
+        .unwrap();
+        let roots = manifest_roots(&manifest).unwrap();
+        let record = |name: &PackageName, version: &str, foreign: bool| {
+            let mut record = crate::online::tests::named_record(name.as_str(), version, &[]);
+            if foreign {
+                record.platform.os = vec!["plan9".into()];
+            }
+            record
+        };
+        let excluded = optional_roots_for_other_platforms(&manifest, &roots, &[], |_, name| {
+            Ok(vec![
+                record(name, "1.0.0", name.as_str() != "older"),
+                record(name, "1.1.0", name.as_str() != "newest"),
+            ])
+        })
+        .unwrap();
+        assert_eq!(
+            excluded
+                .iter()
+                .map(|root| root.name.as_str())
+                .collect::<Vec<_>>(),
+            ["foreign", "older"]
+        );
+    }
 
     #[test]
     fn peer_only_save_reuses_metadata_retrieved_for_a_transitive_dependency() {

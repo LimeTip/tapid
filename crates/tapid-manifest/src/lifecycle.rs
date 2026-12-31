@@ -71,8 +71,10 @@ pub fn dependency_lifecycle_plan(
     .collect::<Vec<_>>();
     // npm ignores an empty command here, so an empty script does not suppress the build.
     let suppresses_build = |name| command(name).is_some_and(|command| !command.is_empty());
-    let implicit_install =
-        binding_gyp && !suppresses_build("install") && !suppresses_build("preinstall");
+    let implicit_install = binding_gyp
+        && object.get("gypfile") != Some(&serde_json::Value::Bool(false))
+        && !suppresses_build("install")
+        && !suppresses_build("preinstall");
     if implicit_install {
         commands.insert(0, ("install".into(), "node-gyp rebuild".into()));
     }
@@ -125,6 +127,13 @@ mod tests {
                     .unwrap()
                     .requires_install()
             );
+        }
+        // Only a literal `false` turns the implicit build off, and no declared script.
+        for (gypfile, expected) in [("false", 1), ("true", 2), ("null", 2), ("\"false\"", 2)] {
+            let input =
+                format!(r#"{{"gypfile":{gypfile},"scripts":{{"postinstall":"node check"}}}}"#);
+            let commands = dependency_lifecycle_commands(&input, true).unwrap();
+            assert_eq!(commands.len(), expected, "{gypfile}");
         }
         assert!(
             dependency_lifecycle_commands("{}", false)

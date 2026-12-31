@@ -446,11 +446,21 @@ pub(super) fn parse_npm_object(
             &peer_dependencies,
             version_entry.get("peerDependenciesMeta"),
         )?;
-        let optional_dependencies = parse_dependencies(version_entry.get("optionalDependencies"))?;
+        let mut optional_dependencies =
+            parse_dependencies(version_entry.get("optionalDependencies"))?;
         dependencies.retain(|name, _| !optional_dependencies.contains_key(name));
+        // The archive carries its own copies of these, so nothing is selected for them.
+        let bundled = bundled_dependencies(
+            version_entry,
+            dependencies.keys().chain(optional_dependencies.keys()),
+        );
+        dependencies.retain(|name, _| !bundled.contains(name));
+        optional_dependencies.retain(|name, _| !bundled.contains(name));
         // A package that also depends on its peer uses its own dependency, as in npm.
         peer_dependencies.retain(|name, _| {
-            !dependencies.contains_key(name) && !optional_dependencies.contains_key(name)
+            !bundled.contains(name)
+                && !dependencies.contains_key(name)
+                && !optional_dependencies.contains_key(name)
         });
         optional_peer_dependencies.retain(|name| peer_dependencies.contains_key(name));
         let platform = match (
@@ -508,6 +518,25 @@ pub(super) fn parse_npm_object(
     }
     artifacts.sort_by_key(|artifact| std::cmp::Reverse(artifact.identity.version.clone()));
     Ok(artifacts)
+}
+
+/// Names of the dependencies inside the archive. npm accepts both spellings, and `true`
+/// for every dependency. It never packs a package that is only a peer, even when listed.
+fn bundled_dependencies<'a>(
+    version: &serde_json::Map<String, serde_json::Value>,
+    dependencies: impl Iterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    let value = version
+        .get("bundleDependencies")
+        .or_else(|| version.get("bundledDependencies"));
+    match value {
+        Some(serde_json::Value::Bool(true)) => dependencies.cloned().collect(),
+        Some(serde_json::Value::Array(names)) => dependencies
+            .filter(|name| names.iter().any(|bundled| bundled == name.as_str()))
+            .cloned()
+            .collect(),
+        _ => BTreeSet::new(),
+    }
 }
 
 fn parse_platform_list(
@@ -1009,6 +1038,52 @@ mod tests {
         assert_eq!(
             artifacts[0].optional_peer_dependencies,
             BTreeSet::from(["other".to_owned()])
+        );
+    }
+
+    #[test]
+    fn npm_leaves_out_dependencies_that_the_archive_bundles() {
+        let version = |number: &str, field: &str| {
+            format!(
+                r#""{number}":{{"name":"foo","version":"{number}","dependencies":{{"inside":"1","outside":"1"}},"optionalDependencies":{{"inside-optional":"1"}},"peerDependencies":{{"inside-peer":"1"}},"peerDependenciesMeta":{{"inside-peer":{{"optional":true}}}},{field}"dist":{{"tarball":"https://cdn.example/foo.tgz","integrity":"sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}}}}"#
+            )
+        };
+        let names = r#"["inside","inside-optional","inside-peer"]"#;
+        let body = format!(
+            r#"{{"name":"foo","versions":{{{},{},{},{}}}}}"#,
+            version("1.0.0", ""),
+            version("2.0.0", &format!(r#""bundleDependencies":{names},"#)),
+            version("3.0.0", &format!(r#""bundledDependencies":{names},"#)),
+            version("4.0.0", r#""bundleDependencies":true,"#),
+        );
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let artifacts = NpmRegistry::new(
+            fake(body.as_bytes(), "https://registry.npmjs.org/foo"),
+            origin,
+        )
+        .fetch("foo")
+        .unwrap();
+
+        let selected = artifacts
+            .iter()
+            .map(|artifact| {
+                artifact
+                    .dependencies
+                    .keys()
+                    .chain(artifact.optional_dependencies.keys())
+                    .chain(artifact.peer_dependencies.keys())
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            selected,
+            [
+                vec!["inside-peer"],
+                vec!["outside", "inside-peer"],
+                vec!["outside", "inside-peer"],
+                vec!["inside", "outside", "inside-optional", "inside-peer"],
+            ]
         );
     }
 

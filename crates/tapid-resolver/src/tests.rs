@@ -407,6 +407,32 @@ fn malformed_or_ranges_are_rejected() {
 }
 
 #[test]
+fn a_clause_that_is_not_a_range_is_ignored_when_another_clause_is_one() {
+    // @tailwindcss/typography and eslint-plugin-import publish these.
+    let requirement = req(">=3.0.0 || insiders || >=4.0.0-alpha.20");
+    assert!(requirement.matches(&"3.4.0".parse().unwrap()));
+    assert!(!requirement.matches(&"2.9.0".parse().unwrap()));
+    assert!(requirement.dist_tag().is_none());
+    assert!("insiders || nightly".parse::<Requirement>().is_err());
+
+    for range in ["~> 1.4.0", "~>1.4.0"] {
+        assert!(req(range).matches(&"1.4.9".parse().unwrap()));
+        assert!(!req(range).matches(&"1.5.0".parse().unwrap()));
+    }
+    assert!(req("^ 12.6.1").matches(&"12.9.0".parse().unwrap()));
+
+    let hyphen = req("2.x - 4.x");
+    for (version, expected) in [
+        ("1.9.9", false),
+        ("2.0.0", true),
+        ("4.19.1", true),
+        ("5.0.0", false),
+    ] {
+        assert_eq!(hyphen.matches(&version.parse().unwrap()), expected);
+    }
+}
+
+#[test]
 fn npm_wildcard_and_hyphen_ranges_match_bounds() {
     let any: Requirement = "x".parse().unwrap();
     assert!(any.matches(&"1.2.3".parse().unwrap()));
@@ -1505,8 +1531,9 @@ fn root_providers_keep_precedence_over_nearby_providers() {
 }
 
 #[test]
-fn nearby_peer_provider_must_satisfy_the_peer_range() {
-    let error = resolve_npm(
+fn a_nearby_peer_provider_outside_the_declared_range_is_used_and_reported() {
+    // `framework` ships both, so npm warns and installs what its author chose.
+    let result = resolve_npm(
         &[("framework", "1.0.0")],
         vec![
             package(
@@ -1518,12 +1545,100 @@ fn nearby_peer_provider_must_satisfy_the_peer_range() {
             package("react", "17.0.2", &[]),
         ],
     )
-    .unwrap_err();
+    .unwrap();
 
+    assert_eq!(
+        result.peer_conflicts,
+        [PeerConflict {
+            package: npm_id("plugin", "1.0.0"),
+            peer: "react".parse().unwrap(),
+            requirement: "^18.0.0".into(),
+            provider: npm_id("react", "17.0.2"),
+        }]
+    );
+    assert!(has_edge(
+        &result,
+        &npm_id("plugin", "1.0.0"),
+        &npm_id("react", "17.0.2")
+    ));
+}
+
+#[test]
+fn a_direct_dependency_moves_within_its_range_to_satisfy_a_peer() {
+    let result = resolve_npm(
+        &[("react", "^18 || ^19"), ("wrapper", "1.0.0")],
+        vec![
+            package("wrapper", "1.0.0", &[("plugin", "1.0.0")]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+            package("react", "19.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    assert!(result.selected.contains(&npm_id("react", "18.2.0")));
+    assert!(!result.selected.contains(&npm_id("react", "19.0.0")));
+    assert!(result.peer_conflicts.is_empty());
+}
+
+#[test]
+fn an_indirect_dependency_gets_its_own_peer_version_when_the_project_uses_another() {
+    let result = resolve_npm(
+        &[("zod", "^4"), ("tool", "1.0.0")],
+        vec![
+            package("tool", "1.0.0", &[("schema", "1.0.0")]),
+            with_peers(package("schema", "1.0.0", &[]), &[("zod", "^3")]),
+            package("zod", "3.25.0", &[]),
+            package("zod", "4.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    assert!(result.peer_conflicts.is_empty());
+    assert!(has_edge(
+        &result,
+        &npm_id("schema", "1.0.0"),
+        &npm_id("zod", "3.25.0")
+    ));
+    assert!(result.selected.contains(&npm_id("zod", "4.0.0")));
+}
+
+#[test]
+fn a_direct_dependency_that_rejects_the_projects_own_peer_version_is_an_error() {
+    let error = resolve_npm(
+        &[("react", "^19"), ("plugin", "1.0.0")],
+        vec![
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+            package("react", "19.0.0", &[]),
+        ],
+    )
+    .unwrap_err();
     assert!(
         matches!(error, ResolveError::PeerDependency { .. }),
         "{error}"
     );
+}
+
+#[test]
+fn an_unmatched_optional_peer_of_an_indirect_dependency_is_reported_and_left_unbound() {
+    let mut lint = with_peers(package("lint", "1.0.0", &[]), &[("typescript", "^5")]);
+    lint.optional_peer_dependencies = BTreeSet::from(["typescript".parse().unwrap()]);
+    let result = resolve_npm(
+        &[("typescript", "^7"), ("tool", "1.0.0")],
+        vec![
+            package("tool", "1.0.0", &[("lint", "1.0.0")]),
+            lint,
+            package("typescript", "5.9.0", &[]),
+            package("typescript", "7.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(result.peer_conflicts.len(), 1);
+    assert!(!result.selected.contains(&npm_id("typescript", "5.9.0")));
+    assert!(!has_edge(
+        &result,
+        &npm_id("lint", "1.0.0"),
+        &npm_id("typescript", "7.0.0")
+    ));
 }
 
 #[test]
@@ -1548,6 +1663,85 @@ fn one_package_reached_through_parents_with_different_peer_providers_is_rejected
         error.to_string().contains("ambiguous peer provider"),
         "{error}"
     );
+}
+
+#[test]
+fn different_peer_providers_outside_the_range_are_rejected_too() {
+    let graph = |right: &str| {
+        vec![
+            package("left", "1.0.0", &[("react", "17.0.0"), ("plugin", "1.0.0")]),
+            package("right", "1.0.0", &[("react", right), ("plugin", "1.0.0")]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "17.0.0", &[]),
+            package("react", "19.0.0", &[]),
+        ]
+    };
+    let roots = [("left", "1.0.0"), ("right", "1.0.0")];
+    let error = resolve_npm(&roots, graph("19.0.0")).unwrap_err();
+    assert!(
+        error.to_string().contains("ambiguous peer provider"),
+        "{error}"
+    );
+    // One provider for both is shared, with a warning.
+    let shared = resolve_npm(&roots, graph("17.0.0")).unwrap();
+    assert_eq!(shared.peer_conflicts.len(), 1);
+}
+
+#[test]
+fn a_peer_mapped_to_another_package_name_does_not_retry_forever() {
+    let source = "https://registry.npmjs.org";
+    let result = resolve_graph_with_targets(
+        &[dep(source, "plugin", "1.0.0"), dep(source, "host", "1.0.0")],
+        &[registry(
+            source,
+            vec![
+                with_peers(package("plugin", "1.0.0", &[]), &[("host", "*")]),
+                package("host", "1.0.0", &[]),
+                package("other-host", "1.0.0", &[]),
+            ],
+        )],
+        Default::default(),
+        |registry, name| {
+            let name = match name.as_str() {
+                "host" => "other-host".parse().unwrap(),
+                _ => name.clone(),
+            };
+            Ok((registry.clone(), name))
+        },
+        &ResolutionPreferences::default(),
+    );
+    assert!(
+        matches!(result, Err(ResolveError::PeerDependency { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn an_optional_peer_with_different_providers_uses_the_newest_that_suits_it() {
+    // Two versions of jest share jest-pnp-resolver, whose peer jest-resolve is optional.
+    let mut resolver = with_peers(package("pnp", "1.0.0", &[]), &[("resolve", "<31")]);
+    resolver
+        .optional_peer_dependencies
+        .insert("resolve".parse().unwrap());
+    let result = resolve_npm(
+        &[("left", "1.0.0"), ("right", "1.0.0"), ("next", "1.0.0")],
+        vec![
+            package("left", "1.0.0", &[("resolve", "29.0.0"), ("pnp", "1.0.0")]),
+            package("right", "1.0.0", &[("resolve", "30.0.0"), ("pnp", "1.0.0")]),
+            package("next", "1.0.0", &[("resolve", "31.0.0"), ("pnp", "1.0.0")]),
+            resolver,
+            package("resolve", "29.0.0", &[]),
+            package("resolve", "30.0.0", &[]),
+            package("resolve", "31.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    assert!(has_edge(
+        &result,
+        &npm_id("pnp", "1.0.0"),
+        &npm_id("resolve", "30.0.0")
+    ));
+    assert!(result.peer_conflicts.is_empty());
 }
 
 #[test]
@@ -1689,10 +1883,18 @@ fn one_added_peer_satisfies_every_package_that_requires_it() {
         BTreeSet::from([npm_id("vite", "6.0.0")])
     );
 
-    let conflict = resolve_npm(&roots, graph("^5")).unwrap_err();
+    // Without a version for both, each gets one that it accepts.
+    let split = resolve_npm(&roots, graph("^5"));
+    let mut candidates = graph("^5");
+    candidates.push(package("vite", "5.0.0", &[]));
     assert!(
-        matches!(&conflict, ResolveError::Conflict { name, .. } if name == "vite"),
-        "{conflict:?}"
+        matches!(&split, Err(ResolveError::MissingCandidate { name, .. }) if name == "vite"),
+        "{split:?}"
+    );
+    let split = resolve_npm(&roots, candidates).unwrap();
+    assert_eq!(
+        split.automatic_peers,
+        BTreeSet::from([npm_id("vite", "5.0.0"), npm_id("vite", "7.0.0")])
     );
 }
 
@@ -2041,6 +2243,30 @@ fn one_scope_still_rejects_incompatible_requirements() {
     .unwrap_err();
 
     assert!(matches!(error, ResolveError::Conflict { .. }), "{error}");
+}
+
+#[test]
+fn an_aliased_peer_is_never_served_by_another_package_of_the_same_local_name() {
+    let result = resolve_npm(
+        &[("host", "npm:actual-host@1"), ("tool", "1.0.0")],
+        vec![
+            package(
+                "tool",
+                "1.0.0",
+                &[("host", "npm:actual-host@1"), ("plugin", "1.0.0")],
+            ),
+            with_peers(
+                package("plugin", "1.0.0", &[]),
+                &[("host", "npm:other-host@1")],
+            ),
+            package("actual-host", "1.0.0", &[]),
+            package("other-host", "1.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    let plugin = npm_id("plugin", "1.0.0");
+    assert!(has_edge(&result, &plugin, &npm_id("other-host", "1.0.0")));
+    assert!(!has_edge(&result, &plugin, &npm_id("actual-host", "1.0.0")));
 }
 
 #[test]

@@ -37,6 +37,8 @@ const VERSION: Keep = Keep::Members {
         ("dist", DIST),
         ("dependencies", Keep::Everything),
         ("optionalDependencies", Keep::Everything),
+        ("bundleDependencies", Keep::Everything),
+        ("bundledDependencies", Keep::Everything),
         ("peerDependencies", Keep::Everything),
         ("peerDependenciesMeta", Keep::Everything),
         ("os", Keep::Everything),

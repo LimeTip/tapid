@@ -10,6 +10,9 @@ pub(crate) enum CopiedDeclaration {
 }
 
 pub(crate) fn declaration(raw: &str) -> Result<Option<CopiedDeclaration>, String> {
+    if tapid_manifest::dependency_folder(raw).is_some() {
+        return Ok(None);
+    }
     if let Some(path) = raw.strip_prefix("file:") {
         let path = path.strip_prefix("./").unwrap_or(path);
         if path.is_empty()
@@ -23,12 +26,17 @@ pub(crate) fn declaration(raw: &str) -> Result<Option<CopiedDeclaration>, String
                 .iter()
                 .any(|extension| path.ends_with(extension))
         {
-            return Err("file dependency must name a project-relative .tgz, .tar.gz, or .tar regular file; directory links and traversal are unsupported".into());
+            return Err("file dependency must name a project-relative .tgz, .tar.gz, or .tar regular file; traversal is unsupported".into());
         }
         return Ok(Some(CopiedDeclaration::File(path.into())));
     }
     if raw.starts_with("git+") {
         return GitDependency::parse(raw)
+            .map(CopiedDeclaration::Git)
+            .map(Some);
+    }
+    if let Some(spec) = hosted_repository(raw) {
+        return GitDependency::parse(&spec)
             .map(CopiedDeclaration::Git)
             .map(Some);
     }
@@ -40,6 +48,35 @@ pub(crate) fn declaration(raw: &str) -> Result<Option<CopiedDeclaration>, String
         return Err("unsupported dependency protocol; only git+https repositories and file tarballs are supported".into());
     }
     Ok(None)
+}
+
+/// Expands npm's short forms, such as `github:owner/name#v1` or `owner/name`, to the
+/// repository they stand for.
+fn hosted_repository(raw: &str) -> Option<String> {
+    let (host, path) = [
+        ("github:", "github.com"),
+        ("gitlab:", "gitlab.com"),
+        ("bitbucket:", "bitbucket.org"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, host)| Some((host, raw.strip_prefix(prefix)?)))
+    .unwrap_or(("github.com", raw));
+    let (path, reference) = match path.split_once('#') {
+        Some((path, reference)) => (path, Some(reference)),
+        None => (path, None),
+    };
+    let (owner, name) = path.split_once('/')?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let valid = |part: &str| {
+        part.starts_with(|first: char| first.is_ascii_alphanumeric() || first == '_')
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    (valid(owner) && valid(name)).then(|| {
+        let reference = reference.map_or_else(String::new, |value| format!("#{value}"));
+        format!("git+https://{host}/{owner}/{name}.git{reference}")
+    })
 }
 
 fn declarations(manifest: &PackageManifest) -> impl Iterator<Item = (&String, &String)> {
@@ -164,7 +201,7 @@ fn record(source: PackageSource, bytes: Vec<u8>) -> Result<PackageRecord, Operat
             .map_err(|_| "copied package requires a regular package.json no larger than 1 MiB")?;
     let text =
         std::str::from_utf8(&manifest_bytes).map_err(|_| "copied package.json is not UTF-8")?;
-    let manifest = PackageManifest::parse(text)
+    let manifest = PackageManifest::parse_dependency(text)
         .map_err(|error| OperationalError::from_source(ErrorKind::Manifest, error))?;
     let platform_json: serde_json::Value =
         serde_json::from_str(text).map_err(|_| "invalid copied package.json")?;
@@ -490,6 +527,50 @@ pub(crate) fn copied_root_names(manifest: &PackageManifest) -> Result<BTreeSet<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_short_forms_name_the_same_repository_as_their_full_url() {
+        for (short, repository, reference) in [
+            (
+                "github:owner/tool#v1.0",
+                "https://github.com/owner/tool.git",
+                "v1.0",
+            ),
+            ("owner/tool", "https://github.com/owner/tool.git", "HEAD"),
+            (
+                "owner/tool.git#fix/npm-7+",
+                "https://github.com/owner/tool.git",
+                "fix/npm-7+",
+            ),
+            (
+                "gitlab:owner/tool",
+                "https://gitlab.com/owner/tool.git",
+                "HEAD",
+            ),
+        ] {
+            let Some(CopiedDeclaration::Git(spec)) = declaration(short).unwrap() else {
+                panic!("{short} is a Git dependency");
+            };
+            assert_eq!(spec.repository().to_string(), repository);
+            assert_eq!(spec.reference(), reference);
+        }
+        for other in [
+            "^1.0.0",
+            "1.x || 2.x",
+            "latest",
+            "npm:@scope/tool@^1",
+            "@scope/tool",
+        ] {
+            assert!(declaration(other).unwrap().is_none(), "{other}");
+        }
+        for refused in [
+            "github:owner/tool#semver:^1",
+            "github:../tool",
+            "http://x.test/a",
+        ] {
+            assert!(declaration(refused).is_err(), "{refused}");
+        }
+    }
 
     #[test]
     fn copied_and_registry_declarations_cannot_share_a_local_name() {

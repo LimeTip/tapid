@@ -781,6 +781,7 @@ fn perform_install(
         }
         .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
         let online::PreparedInstall {
+            peer_conflicts,
             candidate_exclusions,
             mut lock,
             layout:
@@ -817,6 +818,11 @@ fn perform_install(
             )?
         };
         session.candidate_exclusions = candidate_exclusions;
+        for conflict in peer_conflicts {
+            session
+                .outcome
+                .bounded_warning(Warning::PeerDependencyMismatch(Box::new(conflict)));
+        }
 
         session
             .outcome

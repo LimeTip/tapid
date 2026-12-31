@@ -135,84 +135,12 @@ impl FromStr for Requirement {
                 clauses: Vec::new(),
             });
         }
-        let mut clauses = Vec::new();
-        for clause in raw.split("||") {
-            let clause = clause.trim();
-            if clause.is_empty() {
-                return Err(ResolveError::UnsupportedRange(raw.into()));
-            }
-            if clause == "*" || clause.eq_ignore_ascii_case("x") {
-                clauses.push(RequirementClause::AnyStable);
-                continue;
-            }
-            let mut comparators = Vec::new();
-            if let Some(comparators_for_wildcard) = parse_x_range(clause) {
-                if comparators_for_wildcard.is_empty() {
-                    clauses.push(RequirementClause::AnyStable);
-                } else {
-                    clauses.push(RequirementClause::Comparators(comparators_for_wildcard));
-                }
-                continue;
-            }
-            let tokens = clause.split_whitespace().collect::<Vec<_>>();
-            if let Some((lower, upper)) = tokens.split_first().and_then(|(first, rest)| {
-                if rest.first() == Some(&"-") && rest.len() == 2 {
-                    Some((*first, rest[1]))
-                } else {
-                    None
-                }
-            }) {
-                let Some(lower) = parse_requirement_base(RequirementOperator::GreaterEqual, lower)
-                else {
-                    return Err(ResolveError::UnsupportedRange(raw.into()));
-                };
-                let Some(upper) = parse_requirement_base(RequirementOperator::LessEqual, upper)
-                else {
-                    return Err(ResolveError::UnsupportedRange(raw.into()));
-                };
-                comparators.push(RequirementComparator {
-                    op: RequirementOperator::GreaterEqual,
-                    base: lower,
-                });
-                comparators.push(RequirementComparator {
-                    op: RequirementOperator::LessEqual,
-                    base: upper,
-                });
-                clauses.push(RequirementClause::Comparators(comparators));
-                continue;
-            }
-            let mut index = 0;
-            while index < tokens.len() {
-                let token = tokens[index];
-                let separated_wildcard_comparators = separated_operator(token)
-                    .and_then(|_| tokens.get(index + 1).copied())
-                    .and_then(|value| parse_x_range(&format!("{token}{value}")));
-                if let Some(wildcard_comparators) = separated_wildcard_comparators {
-                    comparators.extend(wildcard_comparators);
-                    index += 2;
-                    continue;
-                }
-                if let Some(wildcard_comparators) = parse_x_range(token) {
-                    comparators.extend(wildcard_comparators);
-                    index += 1;
-                    continue;
-                }
-                let (op, value) = if let Some(op) = separated_operator(token) {
-                    index += 1;
-                    let Some(value) = tokens.get(index).copied() else {
-                        return Err(ResolveError::UnsupportedRange(raw.into()));
-                    };
-                    (op, value)
-                } else {
-                    requirement_token(token)
-                };
-                let Some(base) = parse_requirement_base(op, value) else {
-                    return Err(ResolveError::UnsupportedRange(raw.into()));
-                };
-                comparators.push(RequirementComparator { op, base });
-                index += 1;
-            }
-            clauses.push(RequirementClause::Comparators(comparators));
+        // A clause that is not a version range matches nothing. npm ignores it when another
+        // clause can match, as in `>=3.0.0 || insiders`.
+        // An empty clause would match every version, so it is rejected as a likely mistake.
+        let clauses = raw.split("||").filter_map(parse_clause).collect::<Vec<_>>();
+        if clauses.is_empty() || raw.split("||").any(|clause| clause.trim().is_empty()) {
+            return Err(ResolveError::UnsupportedRange(raw.into()));
         }
         Ok(Self {
             raw: raw.into(),
@@ -221,6 +149,45 @@ impl FromStr for Requirement {
             clauses,
         })
     }
+}
+
+fn parse_clause(clause: &str) -> Option<RequirementClause> {
+    let clause = clause.trim();
+    if clause == "*" || clause.eq_ignore_ascii_case("x") {
+        return Some(RequirementClause::AnyStable);
+    }
+    if let Some(comparators) = parse_x_range(clause) {
+        return Some(if comparators.is_empty() {
+            RequirementClause::AnyStable
+        } else {
+            RequirementClause::Comparators(comparators)
+        });
+    }
+    let tokens = clause.split_whitespace().collect::<Vec<_>>();
+    if let [lower, "-", upper] = tokens[..] {
+        let mut comparators = parse_bound(RequirementOperator::GreaterEqual, lower)?;
+        comparators.extend(parse_bound(RequirementOperator::LessEqual, upper)?);
+        return Some(RequirementClause::Comparators(comparators));
+    }
+    let mut comparators = Vec::new();
+    let mut tokens = tokens.into_iter();
+    while let Some(token) = tokens.next() {
+        let (op, value) = match separated_operator(token) {
+            Some(op) => (op, tokens.next()?),
+            None => requirement_token(token),
+        };
+        comparators.extend(parse_bound(op, value)?);
+    }
+    Some(RequirementClause::Comparators(comparators))
+}
+
+/// Comparators for one operator and a full, partial, or wildcard version.
+fn parse_bound(op: RequirementOperator, value: &str) -> Option<Vec<RequirementComparator>> {
+    if let Some(comparators) = parse_x_bound(op, value) {
+        return Some(comparators);
+    }
+    let base = parse_requirement_base(op, value)?;
+    Some(vec![RequirementComparator { op, base }])
 }
 
 impl Requirement {
@@ -302,6 +269,10 @@ impl Requirement {
 
 fn parse_x_range(clause: &str) -> Option<Vec<RequirementComparator>> {
     let (op, value) = requirement_token(clause);
+    parse_x_bound(op, value)
+}
+
+fn parse_x_bound(op: RequirementOperator, value: &str) -> Option<Vec<RequirementComparator>> {
     let value = value.strip_prefix('v').unwrap_or(value);
     let value = if let Some((version, build)) = value.split_once('+') {
         semver::BuildMetadata::new(build).ok()?;
@@ -393,7 +364,8 @@ fn parse_x_range(clause: &str) -> Option<Vec<RequirementComparator>> {
 
 fn separated_operator(token: &str) -> Option<RequirementOperator> {
     match token {
-        "~" => Some(RequirementOperator::Tilde),
+        "^" => Some(RequirementOperator::Caret),
+        "~" | "~>" => Some(RequirementOperator::Tilde),
         ">" => Some(RequirementOperator::Greater),
         ">=" => Some(RequirementOperator::GreaterEqual),
         "<" => Some(RequirementOperator::Less),
@@ -410,6 +382,7 @@ fn requirement_token(token: &str) -> (RequirementOperator, &str) {
         (">", RequirementOperator::Greater),
         ("<", RequirementOperator::Less),
         ("^", RequirementOperator::Caret),
+        ("~>", RequirementOperator::Tilde),
         ("~", RequirementOperator::Tilde),
         ("=", RequirementOperator::Exact),
     ] {
@@ -583,6 +556,21 @@ pub struct Resolution {
     pub peer_contexts: BTreeMap<RegistryPackageId, PeerContext>,
     /// Packages selected only because a required peer had no provider.
     pub automatic_peers: BTreeSet<RegistryPackageId>,
+    /// Peers of indirect dependencies whose provider is outside the declared range.
+    pub peer_conflicts: Vec<PeerConflict>,
+}
+
+/// An indirect dependency that runs with a peer version its author did not declare.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct PeerConflict {
+    /// Package that declares the peer.
+    pub package: RegistryPackageId,
+    /// Declared peer name.
+    pub peer: PackageName,
+    /// Declared peer range.
+    pub requirement: String,
+    /// Version that the surrounding packages or the project use.
+    pub provider: RegistryPackageId,
 }
 
 /// Exact parent-to-child target selected for one dependency edge.
@@ -881,6 +869,7 @@ where
     // Requirements and the packages that make them only accumulate, and both come from
     // finite metadata, so this ends.
     let mut automatic = AutomaticPeers::new();
+    let mut narrowed = NarrowedRoots::new();
     loop {
         match resolve_attempt(
             &root_constraints,
@@ -888,8 +877,14 @@ where
             &mut target_for_dependency,
             preferred,
             &automatic,
+            &narrowed,
         )? {
             Attempt::Resolved(resolution) => return Ok(resolution),
+            Attempt::NarrowRoots(roots) => {
+                for (key, requirements) in roots {
+                    narrowed.entry(key).or_default().extend(requirements);
+                }
+            }
             Attempt::MissingPeers(missing) => {
                 for (key, requirements) in missing {
                     let known = automatic.entry(key).or_default();
@@ -912,8 +907,13 @@ type AutomaticPeers = BTreeMap<
     BTreeMap<Requirement, BTreeMap<RegistryPackageId, PackageName>>,
 >;
 
+/// Peer ranges that a direct dependency must also satisfy, by its registry, local name,
+/// and actual name. Each was checked to leave the root's declared range a candidate.
+type NarrowedRoots = BTreeMap<(PackageSource, PackageName, PackageName), BTreeSet<Requirement>>;
+
 enum Attempt {
     Resolved(Resolution),
+    NarrowRoots(NarrowedRoots),
     MissingPeers(AutomaticPeers),
 }
 
@@ -958,13 +958,15 @@ where
     Ok(unrecorded)
 }
 
-/// Resolves the graph with the given automatic peers, or reports peers to add.
+/// Resolves the graph with the given automatic peers and narrowed roots, or reports
+/// what to add to them.
 fn resolve_attempt<F>(
     root_constraints: &RootConstraints,
     candidate_index: &CandidateIndex<'_>,
     target_for_dependency: &mut F,
     preferred: &ResolutionPreferences,
     automatic: &AutomaticPeers,
+    narrowed: &NarrowedRoots,
 ) -> Result<Attempt, ResolveError>
 where
     F: FnMut(&PackageSource, &PackageName) -> Result<(PackageSource, PackageName), String>,
@@ -980,7 +982,14 @@ where
         withheld_latest: preferred.withheld_latest.clone(),
         ..ResolutionPreferences::default()
     };
-    for ((scope, registry, local_name, name), requirements) in root_constraints.clone() {
+    for ((scope, registry, local_name, name), mut requirements) in root_constraints.clone() {
+        requirements.extend(
+            narrowed
+                .get(&(registry.clone(), local_name.clone(), name.clone()))
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
         let preferred = if preferred.refresh_roots.contains(&(
             scope.clone(),
             registry.clone(),
@@ -1035,7 +1044,6 @@ where
 
     let mut dependencies = BTreeSet::new();
     let mut expanded = BTreeSet::new();
-    let mut remaining_peers = automatic.iter().collect::<Vec<_>>();
     let mut automatic_providers = BTreeMap::new();
     let mut automatic_peers = BTreeSet::new();
     // Added packages whose dependencies are not resolved yet.
@@ -1048,36 +1056,57 @@ where
             let in_graph = |requirers: &BTreeMap<RegistryPackageId, PackageName>| {
                 requirers.keys().any(|id| selected.contains(id))
             };
-            let Some(next) = remaining_peers
-                .iter()
-                .position(|(_, requirements)| requirements.values().any(in_graph))
-            else {
+            let unserved = |target: &(PackageSource, PackageName),
+                            requirements: &BTreeMap<Requirement, _>| {
+                requirements
+                    .keys()
+                    .filter(|range| {
+                        !automatic_providers.contains_key(&(target.clone(), (*range).clone()))
+                    })
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+            };
+            let next = automatic.iter().find_map(|(target, requirements)| {
+                if missing_metadata.contains(&(target.0.to_string(), target.1.to_string())) {
+                    return None;
+                }
+                let all = unserved(target, requirements);
+                let current = all
+                    .iter()
+                    .filter(|range| in_graph(&requirements[*range]))
+                    .cloned()
+                    .collect::<BTreeSet<_>>();
+                (!current.is_empty()).then_some((target, requirements, all, current))
+            });
+            let Some((target, requirements, all, current)) = next else {
                 if added.is_empty() {
                     break;
                 }
                 // One added package can narrow the range of another. Learn that before
                 // the dependencies of a version that will be replaced can fail.
-                let narrowed = unrecorded_requirements(
+                let unrecorded = unrecorded_requirements(
                     &added,
                     &selected_packages,
                     automatic,
                     target_for_dependency,
                 )?;
-                if !narrowed.is_empty() {
-                    return Ok(Attempt::MissingPeers(narrowed));
+                if !unrecorded.is_empty() {
+                    return Ok(Attempt::MissingPeers(unrecorded));
                 }
                 queue.append(&mut added);
                 continue;
             };
-            let ((registry, name), requirements) = remaining_peers.remove(next);
-            let all = requirements.keys().cloned().collect::<BTreeSet<_>>();
-            let current = requirements
-                .iter()
-                .filter(|(_, requirers)| in_graph(requirers))
-                .map(|(range, _)| range.clone())
-                .collect::<BTreeSet<_>>();
-            let existing = |ranges: &BTreeSet<Requirement>| {
-                selected_packages
+            let (registry, name) = target;
+            if !candidate_index.contains_key(target) {
+                missing_metadata.insert((registry.to_string(), name.to_string()));
+                continue;
+            }
+            // Requirements of packages that are not in the graph yet still guide the
+            // choice, but only those of packages in the graph can rule out every version.
+            // Those get one version where possible, and otherwise one for each range.
+            let mut groups = vec![all.clone()];
+            while let Some(ranges) = groups.pop() {
+                let existing = selected_packages
                     .iter()
                     .filter(
                         |(id, package): &(&RegistryPackageId, &PackageVersionMetadata)| {
@@ -1092,64 +1121,55 @@ where
                         },
                     )
                     .map(|(id, _)| id.clone())
-                    .max_by(|left, right| left.version.cmp(&right.version))
-            };
-            if let Some(existing) = existing(&all) {
-                automatic_providers.insert((registry.clone(), name.clone()), existing);
-                continue;
-            }
-            let select = |ranges: &BTreeSet<Requirement>| {
-                select_package(
-                    registry,
-                    name,
-                    ranges,
-                    candidate_index,
-                    preferred,
-                    None,
-                    || {
-                        let (requirer, declared) = requirements
-                            .values()
-                            .flatten()
-                            .find(|(id, _)| selected.contains(*id))
-                            .expect("a package in the graph requires this peer");
-                        RequirementOrigin {
-                            name: declared.clone(),
-                            package: Some(Box::new(requirer.clone())),
+                    .max_by(|left, right| left.version.cmp(&right.version));
+                let provider = if let Some(existing) = existing {
+                    existing
+                } else {
+                    match select_package(
+                        registry,
+                        name,
+                        &ranges,
+                        candidate_index,
+                        preferred,
+                        None,
+                        || {
+                            let (requirer, declared) = ranges
+                                .iter()
+                                .flat_map(|range| &requirements[range])
+                                .find(|(id, _)| selected.contains(*id))
+                                .expect("a package in the graph requires this peer");
+                            RequirementOrigin {
+                                name: declared.clone(),
+                                package: Some(Box::new(requirer.clone())),
+                            }
+                        },
+                    ) {
+                        Ok(package) => {
+                            let id = RegistryPackageId::from_source(
+                                registry.clone(),
+                                name.clone(),
+                                package.version.clone(),
+                            );
+                            selected.insert(id.clone());
+                            selected_packages.insert(id.clone(), package);
+                            automatic_peers.insert(id.clone());
+                            added.push(id.clone());
+                            id
                         }
-                    },
-                )
-            };
-            // Requirements of packages that are not in the graph yet still guide the
-            // choice, but only those of packages in the graph can rule out every version.
-            let selection = match select(&all) {
-                Err(_) if current != all => {
-                    if let Some(existing) = existing(&current) {
-                        automatic_providers.insert((registry.clone(), name.clone()), existing);
-                        continue;
+                        Err(_) if ranges != current && ranges == all => {
+                            groups.push(current.clone());
+                            continue;
+                        }
+                        Err(ResolveError::Conflict { .. }) if ranges.len() > 1 => {
+                            groups.extend(ranges.into_iter().map(|range| BTreeSet::from([range])));
+                            continue;
+                        }
+                        Err(error) => return Err(error),
                     }
-                    select(&current)
+                };
+                for range in ranges {
+                    automatic_providers.insert((target.clone(), range), provider.clone());
                 }
-                selection => selection,
-            };
-            match selection {
-                Ok(package) => {
-                    let id = RegistryPackageId::from_source(
-                        registry.clone(),
-                        name.clone(),
-                        package.version.clone(),
-                    );
-                    selected.insert(id.clone());
-                    selected_packages.insert(id.clone(), package);
-                    automatic_providers.insert((registry.clone(), name.clone()), id.clone());
-                    automatic_peers.insert(id.clone());
-                    added.push(id);
-                }
-                Err(ResolveError::MissingCandidate { .. } | ResolveError::Conflict { .. })
-                    if !candidate_index.contains_key(&(registry.clone(), name.clone())) =>
-                {
-                    missing_metadata.insert((registry.to_string(), name.to_string()));
-                }
-                Err(error) => return Err(error),
             }
             continue;
         };
@@ -1263,7 +1283,11 @@ where
     let mut peer_contexts = BTreeMap::new();
     let mut peer_edges = Vec::new();
     let mut missing_peers = AutomaticPeers::new();
+    let mut narrow = NarrowedRoots::new();
+    let mut peer_conflicts = Vec::new();
+    let mut incompatible = None;
     for (id, package) in &selected_packages {
+        let direct = roots.binary_search(id).is_ok();
         let mut context = PeerContext::default();
         for (peer, requirement) in &package.peer_dependencies {
             let candidates = root_providers.get(peer);
@@ -1292,19 +1316,27 @@ where
                 target_for_dependency(&id.registry, requirement.package_name(peer))
                     .map_err(ResolveError::RegistryRouting)?;
             }
-            // Without a direct root provider, npm resolves a peer from the
+            let satisfies = |provider: &RegistryPackageId| {
+                selected_packages.get(provider).is_some_and(|metadata| {
+                    requirement.matches_tagged_version(&provider.version, &metadata.dist_tags)
+                })
+            };
+            let optional = package.optional_peer_dependencies.contains(peer);
+            let root_provider = provider;
+            provider = root_provider
+                .filter(|root| satisfies(root) && provider_target.as_ref() == Some(&root.name));
+            // Without a usable direct root provider, npm resolves a peer from the
             // requiring package's own parents: the parent itself or a sibling
             // dependency, then from the parent's own parents and so on up the tree.
             // Every path must agree, because one package identity carries a single
             // peer context.
             let mut nearby = false;
-            if provider.is_none() {
+            let mut incompatible_nearby = None;
+            if provider.is_none() && (root_provider.is_none() || !direct) {
                 // Each parent supplies its nearest provider: its own dependency of that
                 // name first, then the parent itself. A parent with none contributes
-                // `None`, so parents that disagree, or only some supply one, are rejected.
-                // Before that a required peer looks past such a parent to its ancestors;
+                // nothing. A required peer looks past such a parent to its ancestors;
                 // an optional one is left unbound instead.
-                let optional = package.optional_peer_dependencies.contains(peer);
                 let mut found = BTreeSet::new();
                 let mut visited = BTreeSet::new();
                 let mut pending = parents_of.get(id).into_iter().flatten().collect::<Vec<_>>();
@@ -1333,38 +1365,120 @@ where
                             break;
                         }
                     }
-                    let ancestors = parents_of
-                        .get(*parent)
-                        .filter(|_| nearest.is_none() && !optional);
-                    // A path ends at a provider or at a root, which has no provider here.
-                    if ancestors.is_none() || roots.binary_search(parent).is_ok() {
-                        found.insert(nearest);
+                    match nearest {
+                        Some(nearest) => {
+                            found.insert(nearest);
+                        }
+                        None if !optional => {
+                            pending.extend(parents_of.get(*parent).into_iter().flatten());
+                        }
+                        None => {}
                     }
-                    pending.extend(ancestors.into_iter().flatten());
                 }
-                // Where only some paths supply a provider, the package uses that one
-                // everywhere: it is linked beside the package on the other paths too.
-                if found.len() == 2 {
-                    found.remove(&None);
-                }
-                if found.len() > 1 {
+                // Where only some paths supply a usable provider, the package uses that
+                // one everywhere: it is linked beside the package on the other paths too.
+                let (usable, unusable): (Vec<_>, Vec<_>) =
+                    found.into_iter().partition(|found| satisfies(found));
+                // An optional peer only extends the package, so any version in its range
+                // will do. A required one can hold state that must not be shared wrongly.
+                // The same holds when none is in range: they would still be split.
+                if !optional && (usable.len() > 1 || usable.is_empty() && unusable.len() > 1) {
                     return Err(ResolveError::RegistryRouting(format!(
                         "ambiguous peer provider for {peer} required by {id}: its parents select different providers"
                     )));
                 }
-                if let Some(candidate) = found.into_iter().next().flatten() {
-                    provider = Some(candidate);
-                    provider_target = Some(candidate.name.clone());
-                    nearby = true;
+                provider = usable.last().copied();
+                nearby = provider.is_some();
+                incompatible_nearby = unusable.into_iter().max();
+            }
+            // The project's range may allow another version that this package accepts too.
+            if provider.is_none()
+                && (direct || !optional)
+                && let Some(root) = root_provider
+            {
+                let mut keys = root_constraints
+                    .iter()
+                    .filter(|((_, registry, local, name), _)| {
+                        registry == &root.registry && local == peer && name == &root.name
+                    })
+                    .peekable();
+                let key = (root.registry.clone(), peer.clone(), root.name.clone());
+                // Asking again for a range that this attempt already has changes nothing.
+                let asked = narrowed
+                    .get(&key)
+                    .is_some_and(|requirements| requirements.contains(requirement));
+                let compatible = !asked
+                    && keys.peek().is_some()
+                    && (!requirement.is_alias() || requirement.package_name(peer) == &root.name)
+                    && keys.all(|(_, declared)| {
+                        let requirements = declared
+                            .iter()
+                            .chain(narrowed.get(&key).into_iter().flatten())
+                            .chain(narrow.get(&key).into_iter().flatten())
+                            .chain([requirement])
+                            .cloned()
+                            .collect();
+                        select_package(
+                            &root.registry,
+                            &root.name,
+                            &requirements,
+                            candidate_index,
+                            preferred,
+                            None,
+                            || RequirementOrigin {
+                                name: peer.clone(),
+                                package: Some(Box::new(id.clone())),
+                            },
+                        )
+                        .is_ok()
+                    });
+                if compatible {
+                    narrow.entry(key).or_default().insert(requirement.clone());
+                    continue;
                 }
             }
-            if provider.is_none() && package.optional_peer_dependencies.contains(peer) {
+            if provider.is_none() && !direct {
+                // A parent that supplies the peer, or that shares its own host with this
+                // package, leaves no place for another version. npm warns and continues.
+                let parents = parents_of.get(id).into_iter().flatten();
+                let host_is_fixed = parents.clone().any(|parent| {
+                    &parent.name == peer
+                        || children_of
+                            .get(parent)
+                            .into_iter()
+                            .flatten()
+                            .any(|(name, _)| *name == peer)
+                        || selected_packages[*parent]
+                            .peer_dependencies
+                            .contains_key(peer)
+                });
+                // Only the version may differ: an alias asks for one particular package.
+                let same_package = |root: &&RegistryPackageId| {
+                    optional || provider_target.as_ref() == Some(&root.name)
+                };
+                if let Some(host) = incompatible_nearby.or(root_provider.filter(same_package))
+                    && (optional || host_is_fixed)
+                {
+                    peer_conflicts.push(PeerConflict {
+                        package: id.clone(),
+                        peer: peer.clone(),
+                        requirement: requirement.raw.clone(),
+                        provider: host.clone(),
+                    });
+                    if optional {
+                        continue;
+                    }
+                    provider = Some(host);
+                    nearby = incompatible_nearby.is_some();
+                }
+            }
+            if provider.is_none() && root_provider.is_none() && optional {
                 continue;
             }
             // Nothing in the graph provides this required peer, so it is added, as npm
-            // does. A provider that does not match, or that the project declares under
-            // this name from another source, is still an error.
-            if provider.is_none() && candidates.is_none() {
+            // does. A direct dependency that does not accept the project's own version is
+            // an error, and so is a peer that the project declares from another source.
+            if provider.is_none() && (candidates.is_none() || root_provider.is_some() && !direct) {
                 let target = target_for_dependency(&id.registry, requirement.package_name(peer))
                     .map_err(ResolveError::RegistryRouting)?;
                 let known = automatic.get(&target).is_some_and(|requirements| {
@@ -1372,10 +1486,12 @@ where
                         .get(requirement)
                         .is_some_and(|requirers| requirers.contains_key(id))
                 });
-                match automatic_providers.get(&target).filter(|_| known) {
+                match automatic_providers
+                    .get(&(target.clone(), requirement.clone()))
+                    .filter(|_| known)
+                {
                     Some(added) => {
                         provider = Some(added);
-                        provider_target = Some(target.1);
                         nearby = true;
                     }
                     None => {
@@ -1390,19 +1506,16 @@ where
                 }
             }
 
-            if !provider.is_some_and(|provider| {
-                selected_packages.get(provider).is_some_and(|metadata| {
-                    requirement.matches_tagged_version(&provider.version, &metadata.dist_tags)
-                }) && provider_target.as_ref() == Some(&provider.name)
-            }) {
-                return Err(ResolveError::PeerDependency {
+            let Some(provider) = provider else {
+                // Narrowing another root can still replace this package or its provider.
+                incompatible.get_or_insert_with(|| ResolveError::PeerDependency {
                     package: Box::new(id.clone()),
                     peer: peer.to_string(),
                     requirement: requirement.raw.clone(),
-                    provider: provider.cloned().map(Box::new),
+                    provider: root_provider.cloned().map(Box::new),
                 });
-            }
-            let provider = provider.expect("validated peer provider");
+                continue;
+            };
             if nearby {
                 // Link the provider where the requiring package can resolve it.
                 peer_edges.push(ResolvedDependency {
@@ -1414,6 +1527,12 @@ where
             context = context.with(peer.clone(), provider.version.clone());
         }
         peer_contexts.insert(id.clone(), context);
+    }
+    if !narrow.is_empty() {
+        return Ok(Attempt::NarrowRoots(narrow));
+    }
+    if let Some(error) = incompatible {
+        return Err(error);
     }
     if !missing_peers.is_empty() {
         return Ok(Attempt::MissingPeers(missing_peers));
@@ -1437,6 +1556,7 @@ where
         dependencies.retain(|edge| reached.contains(&edge.parent));
         peer_contexts.retain(|id, _| reached.contains(id));
         automatic_peers.retain(|id| reached.contains(id));
+        peer_conflicts.retain(|conflict: &PeerConflict| reached.contains(&conflict.package));
     }
 
     Ok(Attempt::Resolved(Resolution {
@@ -1447,6 +1567,7 @@ where
         dependencies: dependencies.into_iter().collect(),
         peer_contexts,
         automatic_peers,
+        peer_conflicts,
     }))
 }
 

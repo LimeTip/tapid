@@ -17,6 +17,8 @@ mod locked_rules;
 pub(crate) use locked_rules::{PublicNpmRules, check_public_npm};
 mod npm_import;
 pub(crate) use npm_import::{fetch_imported, imported_workspace_manifests};
+mod nested_overrides;
+mod npmrc;
 mod resolution;
 mod update;
 #[cfg(test)]
@@ -82,6 +84,7 @@ static NEXT_TEMP_TREE_ID: AtomicU64 = AtomicU64::new(0);
 type ResolveAndFetchOutput = Result<PreparedInstall, OperationalError>;
 
 pub(crate) struct PreparedInstall {
+    pub peer_conflicts: Vec<tapid_resolver::PeerConflict>,
     pub candidate_exclusions: crate::application::outcome::CandidateExclusions,
     pub lock: Lockfile,
     pub layout: PreparedLayout,
@@ -482,6 +485,11 @@ pub(crate) fn root_digest(project: &Path) -> Result<String, String> {
     Ok(digest(&data).to_string())
 }
 
+/// Whether a declaration names a package in the project itself: `workspace:*` or a folder.
+pub(crate) fn is_local_declaration(raw: &str) -> bool {
+    raw.starts_with("workspace:") || tapid_manifest::dependency_folder(raw).is_some()
+}
+
 pub(crate) fn workspace_requirement(
     dependency: &str,
     version: &PackageVersion,
@@ -497,6 +505,9 @@ pub(crate) fn workspace_requirement(
                 ));
             }
         }
+    } else if tapid_manifest::dependency_folder(dependency).is_some() {
+        // Discovery already checked that this folder holds the package of that name.
+        version.to_string()
     } else {
         dependency.to_owned()
     };
@@ -1331,6 +1342,11 @@ fn workspace_root_resolution(
                     "workspace dependency '{name}@{range}' has no matching local workspace member; refusing registry fallback"
                 ));
             }
+            if tapid_manifest::dependency_folder(range).is_some() {
+                return Err(format!(
+                    "folder dependency '{name}@{range}' is not linked yet; add it to package.json and run 'tapid install'"
+                ));
+            }
             if copied::declaration(range)
                 .map_err(|reason| format!("dependency '{name}': {reason}"))?
                 .is_some()
@@ -1353,12 +1369,14 @@ fn workspace_root_resolution(
                 local_package.clone(),
                 format!("registry:{registry}|{package}"),
             )?;
-            if overrides
-                .get(&package)
-                .is_some_and(|override_requirement| override_requirement.raw != requirement.raw)
-            {
+            // An alias can be overridden by either name.
+            if let Some(name) = [&local_package, &package].into_iter().find(|name| {
+                overrides
+                    .get(name)
+                    .is_some_and(|override_requirement| override_requirement.raw != requirement.raw)
+            }) {
                 return Err(format!(
-                    "unsupported direct dependency override for '{package}': npm requires the override range to match the declared dependency range"
+                    "unsupported direct dependency override for '{name}': npm requires the override range to match the declared dependency range"
                 ));
             }
             direct_root_identities.insert((registry.clone(), package.clone()));
@@ -1848,6 +1866,7 @@ pub(crate) fn resolve_and_fetch_with_lock(
         &workspace_member_dirs,
     )?;
     Ok(PreparedInstall {
+        peer_conflicts: resolution.peer_conflicts,
         candidate_exclusions,
         lock,
         layout: PreparedLayout {

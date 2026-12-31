@@ -87,7 +87,7 @@ pub(super) fn saved_manifest(
     for mutation in &request.plan.mutations {
         let declared = mutation.requirement.as_deref().expect("update requirement");
         if copied::declaration(declared)?.is_some()
-            || declared.starts_with("workspace:")
+            || is_local_declaration(declared)
             || workspace
                 .members()
                 .iter()

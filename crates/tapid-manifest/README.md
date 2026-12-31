@@ -9,9 +9,9 @@
 
 Pure parsing, validation, and deterministic serialization for the selected npm-compatible `package.json` fields.
 
-The crate validates required `name` and `version`, optional `private`, `description`, and `license`, string-valued dependency maps, string-valued `scripts`, and package executable metadata. `bin` accepts either a string target or an object of command names to relative targets. Commands and targets are validated and exposed in deterministic order. Absolute, traversal, malformed, and unsupported bin values are rejected.
+The crate validates `name`, `version`, optional `private`, string-valued dependency maps, string-valued `scripts`, and package executable metadata. `bin` accepts either a string target or an object of command names to relative targets. Commands and targets are validated and exposed in deterministic order. Absolute, traversal, malformed, and unsupported bin values are rejected.
 
-`PackageManifest::parse` accepts document text and `to_json` emits stable JSON with sorted map keys. Archive extraction, link creation, and process execution are owned by other crates and the CLI.
+`PackageManifest::parse` reads a project, which may omit `name` and `version`; workspace members need a `name`. `PackageManifest::parse_dependency` reads an installed or copied package, which needs a `name`, and a `version` unless it is private, and ignores its `overrides`. A `description` or `license` that is not a string, such as the license object of older packages, is preserved but not interpreted. `parse` accepts document text and `to_json` emits stable JSON with sorted map keys. Archive extraction, link creation, and process execution are owned by other crates and the CLI.
 
 `ManifestError::diagnostic` accepts the same input and returns the failed field,
 map key, expected constraint, and observed JSON type. It does not copy arbitrary
@@ -29,9 +29,9 @@ returns an error when absent. Both validate declaration names and preserve other
 sections, aliases, and unrelated fields. Requirement semantics remain the caller's
 responsibility, as with the existing mutation operations.
 
-`Workspace::discover` reads root and member manifests, checks canonical path containment, and selects members by exact package name. It accepts string, array, and `workspaces.packages` declarations with literal directory paths and `*` as a whole component for one directory level. Unsupported glob syntax fails with a diagnostic. Overlapping patterns are deduplicated, duplicate names are rejected, and manifests must be regular files. Discovery rejects root and member manifests larger than `MAX_MANIFEST_BYTES`, 32 MiB, before parsing and bounds the read itself if a file grows. See the [workspace contract](https://github.com/LimeTip/tapid/blob/main/docs/compatibility.md#npm-workspaces) for the exact supported subset.
+`Workspace::discover` reads root and member manifests, checks canonical path containment, and selects members by exact package name. It accepts string, array, and `workspaces.packages` declarations with literal directory paths and `*` as a whole component for one directory level. Unsupported glob syntax fails with a diagnostic. Overlapping patterns are deduplicated, duplicate names are rejected, and manifests must be regular files. Discovery rejects root and member manifests larger than `MAX_MANIFEST_BYTES`, 32 MiB, before parsing and bounds the read itself if a file grows. Folder dependencies such as `file:packages/tool` in the root or a member are discovered as members too. See the [workspace contract](https://github.com/LimeTip/tapid/blob/main/docs/compatibility.md#npm-workspaces) for the exact supported subset.
 
-`dependency_lifecycle_commands` preserves exact script bytes in lifecycle order. It includes the implicit `node-gyp rebuild` install hook when `binding.gyp` exists and neither `preinstall` nor `install` has a nonempty command. The CLI supplies that filesystem fact; parsing grants no execution permission.
+`dependency_lifecycle_commands` preserves exact script bytes in lifecycle order. It includes the implicit `node-gyp rebuild` install hook when `binding.gyp` exists and neither `preinstall` nor `install` has a nonempty command, unless the package sets `"gypfile": false`. The CLI supplies that filesystem fact; parsing grants no execution permission.
 
 `Workspace::discover_bounded` uses the same discovery rules with limits on candidate
 manifests and expansion steps. Patterns, components, directory entries, literal

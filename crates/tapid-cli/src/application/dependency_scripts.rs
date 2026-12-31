@@ -194,7 +194,7 @@ pub(super) fn apply(
                 {
                     return Err(discovery_error);
                 }
-                outcome.lifecycle_warning(Warning::DependencyLifecycleDiscoveryFailed {
+                outcome.bounded_warning(Warning::DependencyLifecycleDiscoveryFailed {
                     package: Box::new(super::outcome::LifecycleIdentity::new(&key, &package)),
                 });
                 Default::default()
@@ -280,7 +280,7 @@ pub(super) fn apply(
                     "skipped",
                     Some("default_denial"),
                 );
-                outcome.lifecycle_warning(Warning::DependencyLifecycleHookSkipped {
+                outcome.bounded_warning(Warning::DependencyLifecycleHookSkipped {
                     package: Box::new(super::outcome::LifecycleIdentity::new(&key, &package)),
                     hook,
                 });

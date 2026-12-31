@@ -43,7 +43,7 @@ fn lifecycle_details_are_bounded_with_exact_omissions_without_stopping_checks() 
             let boundary = lifecycle_report(&report);
             assert_eq!(boundary["details_complete"], true);
         }
-        outcome.lifecycle_warning(Warning::DependencyLifecycleHookSkipped {
+        outcome.bounded_warning(Warning::DependencyLifecycleHookSkipped {
             package: Box::new(simple_identity()),
             hook: "install".into(),
         });

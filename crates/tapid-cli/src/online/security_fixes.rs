@@ -17,6 +17,9 @@ pub(super) struct SecurityFixReview<'a> {
     now: i64,
     /// Versions already asked about in this resolution.
     asked: BTreeSet<super::PackageRecordKey>,
+    released: BTreeSet<super::PackageRecordKey>,
+    /// Released in an earlier round, and held back again in this one.
+    again: BTreeSet<super::PackageRecordKey>,
 }
 
 impl<'a> SecurityFixReview<'a> {
@@ -25,7 +28,15 @@ impl<'a> SecurityFixReview<'a> {
             config,
             now,
             asked: BTreeSet::new(),
+            released: BTreeSet::new(),
+            again: BTreeSet::new(),
         }
+    }
+
+    /// Starts another round of the same resolution from the original metadata, in which
+    /// earlier releases are held back again. They are released without asking twice.
+    pub(super) fn start_round(&mut self) {
+        self.again.clone_from(&self.released);
     }
 
     /// The held-back records that may be used after all, with the hold removed.
@@ -38,9 +49,14 @@ impl<'a> SecurityFixReview<'a> {
             packages.entry((source, name)).or_default().push(record);
         }
         let mut held = Vec::new();
+        let mut released = Vec::new();
         for ((source, name), versions) in packages {
             for record in versions.iter().filter(|record| waits_only_for_age(record)) {
                 let key = (source.into(), name.into(), record.version.to_string());
+                if self.again.remove(&key) {
+                    released.push(without_age_hold(record));
+                    continue;
+                }
                 if self.asked.contains(&key) || !self.config.asks_for_security_fixes(source, name) {
                     continue;
                 }
@@ -57,11 +73,10 @@ impl<'a> SecurityFixReview<'a> {
             }
         }
         if held.is_empty() {
-            return Vec::new();
+            return released;
         }
         let (queries, held): (Vec<_>, Vec<_>) = held.into_iter().unzip();
         let claims = self.config.reviewed_fixes(&queries);
-        let mut released = Vec::new();
         for ((query, record), claims) in queries.iter().zip(held).zip(&claims) {
             let candidate = Candidate {
                 package: &query.name,
@@ -74,12 +89,22 @@ impl<'a> SecurityFixReview<'a> {
             let verdict = policy.evaluate(&candidate, self.now);
             if matches!(verdict, Verdict::Allowed { .. }) {
                 self.config.record_released_fix(&candidate, &verdict);
-                let mut record = record.clone();
-                record.release_age_hold = ReleaseAgeHold::None;
-                released.push(record);
+                self.released.insert((
+                    record.registry.to_string(),
+                    record.name.to_string(),
+                    record.version.to_string(),
+                ));
+                released.push(without_age_hold(record));
             }
         }
         released
+    }
+}
+
+fn without_age_hold(record: &PackageRecord) -> PackageRecord {
+    PackageRecord {
+        release_age_hold: ReleaseAgeHold::None,
+        ..record.clone()
     }
 }
 
@@ -320,6 +345,35 @@ mod tests {
         };
         assert_eq!(hold("1.0.1"), ReleaseAgeHold::None);
         assert_eq!(hold("1.0.2"), ReleaseAgeHold::Cooldown);
+    }
+
+    #[test]
+    fn a_released_fix_stays_available_in_the_next_round_of_nested_overrides() {
+        let (sent, asked) = mpsc::channel();
+        let fix = advisory("critical", "1.0.1", NOW - HOUR);
+        let lookup = SecurityFixLookup::answering(move |queries| {
+            sent.send(()).unwrap();
+            let answer = |query: &FixQuery| {
+                let named = query.version == fix.version;
+                named.then(|| fix.clone()).into_iter().collect()
+            };
+            Ok(queries.iter().map(answer).collect())
+        });
+        let config = RegistryConfig::from_toml("")
+            .unwrap()
+            .with_security_fixes(&lookup);
+        let records = judged(releases(), &config);
+        let mut review = SecurityFixReview::new(&config, NOW);
+        for _ in 0..3 {
+            review.start_round();
+            let released = review.release(&records);
+            assert_eq!(released.len(), 1);
+            assert_eq!(released[0].version.to_string(), "1.0.1");
+            assert_eq!(released[0].release_age_hold, ReleaseAgeHold::None);
+            // Within one round a version is released once.
+            assert!(review.release(&records).is_empty());
+        }
+        assert_eq!(asked.try_iter().count(), 1);
     }
 
     #[test]

@@ -3125,6 +3125,347 @@ fn workspace_member_registry_dependencies_use_root_overrides_in_install_and_repl
 }
 
 #[test]
+fn a_folder_dependency_is_linked_replayed_and_removed() {
+    let dir = temp_dir("folder-dependency");
+    let store = dir.join("store");
+    let store = store.to_str().unwrap();
+    let tool = dir.join("tools/tool");
+    fs::create_dir_all(&tool).unwrap();
+    fs::write(
+        tool.join("package.json"),
+        r#"{"name":"tool","version":"1.2.3"}"#,
+    )
+    .unwrap();
+    fs::write(tool.join("index.js"), "module.exports = 1;").unwrap();
+    let empty = r#"{"name":"demo","version":"1.0.0"}"#;
+    fs::write(dir.join("package.json"), empty).unwrap();
+
+    let added = run(&dir, &["add", "tool@file:tools/tool", "--store-dir", store]);
+    assert!(!added.status.success());
+    let stderr = String::from_utf8_lossy(&added.stderr).into_owned();
+    assert!(stderr.contains("add it to package.json"), "{stderr}");
+    assert_eq!(fs::read_to_string(dir.join("package.json")).unwrap(), empty);
+
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"demo","version":"1.0.0","dependencies":{"tool":"file:tools/tool"}}"#,
+    )
+    .unwrap();
+    let expect = |arguments: &[&str]| {
+        let output = run(&dir, &[arguments, &["--store-dir", store]].concat());
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let linked = dir.join("node_modules/tool");
+    expect(&["install"]);
+    assert_eq!(
+        fs::canonicalize(&linked).unwrap(),
+        fs::canonicalize(&tool).unwrap()
+    );
+    fs::remove_dir_all(dir.join("node_modules")).unwrap();
+    expect(&["install", "--frozen", "--offline"]);
+    assert!(linked.join("index.js").is_file());
+
+    expect(&["remove", "tool"]);
+    assert!(fs::symlink_metadata(&linked).is_err());
+    assert!(tool.join("index.js").is_file());
+    let lock = fs::read_to_string(dir.join("tapid.lock")).unwrap();
+    assert!(!lock.contains("tools/tool"), "{lock}");
+    expect(&["install", "--frozen", "--offline"]);
+    cleanup(dir);
+}
+
+#[test]
+fn legacy_peer_deps_in_npmrc_ignores_peers_of_installed_packages() {
+    let dir = temp_dir("legacy-peer-deps");
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"demo","version":"1.0.0","dependencies":{"is-char":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let mut registry: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/npm-aliases.json")).unwrap();
+    let mut package = registry["packages"][0].clone();
+    package["name"] = "is-char".into();
+    package["version"] = "1.0.0".into();
+    named_archives::set_named_archive(&mut package);
+    package["dependencies"] = serde_json::json!({});
+    package["peerDependencies"] = serde_json::json!({"not-published": "^1"});
+    registry["packages"] = serde_json::json!([package]);
+    let fixture = dir.join("registry.json");
+    fs::write(&fixture, registry.to_string()).unwrap();
+    let store = dir.join("store");
+    let install = |extra: &[&str]| {
+        let common = ["install", "--store-dir", store.to_str().unwrap()];
+        run(&dir, &[&common, extra].concat())
+    };
+    let online = ["--registry-fixture", fixture.to_str().unwrap()];
+
+    assert!(!install(&online).status.success());
+    fs::write(dir.join(".npmrc"), "legacy-peer-deps=true\n").unwrap();
+    for arguments in [&online[..], &["--frozen", "--offline"]] {
+        let output = install(arguments);
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    cleanup(dir);
+}
+
+#[test]
+fn an_override_of_a_direct_alias_is_refused_before_installing() {
+    let project = tapid_test_support::TempProject::new("direct-alias-override").unwrap();
+    project
+        .write(
+            "package.json",
+            br#"{"name":"demo","version":"1.0.0","dependencies":{"tool":"npm:real@1"},"overrides":{"tool":"npm:other@2"}}"#,
+        )
+        .unwrap();
+    let output = run(project.path(), &["install", "--offline"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unsupported direct dependency override for 'tool'"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_local_package_that_a_nested_override_replaces_as_a_peer_is_not_missed() {
+    let project = tapid_test_support::TempProject::new("nested-override-local-peer").unwrap();
+    let write = |path: &str, text: &str| project.write(path, text.as_bytes()).unwrap();
+    write(
+        "package.json",
+        r#"{"name":"demo","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"app":"1.0.0"},"overrides":{"plugin":{"host":"^1"}}}"#,
+    );
+    write(
+        "packages/host/package.json",
+        r#"{"name":"host","version":"2.0.0"}"#,
+    );
+    // Only the override makes `app` the provider of the peer.
+    write(
+        "registry.json",
+        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"app","version":"1.0.0","artifact":"unused","dependencies":{"host":"^1","plugin":"1.0.0"}},{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"^2"}},{"registry":"https://registry.npmjs.org","name":"host","version":"1.0.0","artifact":"unused"}]}"#,
+    );
+    let output = run(
+        project.path(),
+        &[
+            "install",
+            "--allow-unverified-registry-artifacts",
+            "--store-dir",
+            project.path().join("store").to_str().unwrap(),
+            "--registry-fixture",
+            project.path().join("registry.json").to_str().unwrap(),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The archives of this fixture are not valid, so resolution is as far as it gets.
+    assert!(stderr.contains("cannot read artifact unused"), "{stderr}");
+}
+
+#[test]
+fn a_local_peer_provider_behind_a_registry_package_is_an_error() {
+    let dir = temp_dir("shadowed-local-peer");
+    fs::create_dir_all(dir.join("packages/host")).unwrap();
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"demo","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"app":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("packages/host/package.json"),
+        r#"{"name":"host","version":"2.0.0"}"#,
+    )
+    .unwrap();
+    let fixture = dir.join("registry.json");
+    fs::write(
+        &fixture,
+        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"app","version":"1.0.0","artifact":"unused","dependencies":{"host":"^1","plugin":"1.0.0"}},{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"^2"}},{"registry":"https://registry.npmjs.org","name":"host","version":"1.0.0","artifact":"unused"}]}"#,
+    )
+    .unwrap();
+    let refused = || {
+        let output = run(
+            &dir,
+            &[
+                "install",
+                "--allow-unverified-registry-artifacts",
+                "--store-dir",
+                dir.join("store").to_str().unwrap(),
+                "--registry-fixture",
+                fixture.to_str().unwrap(),
+            ],
+        );
+        // The archives of this fixture are not valid, so no case gets past them.
+        assert!(!output.status.success());
+        assert!(!dir.join("tapid.lock").exists());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let shadowed = "'plugin@1.0.0' requires the peer 'host' from the local workspace package";
+    let stderr = refused();
+    assert!(stderr.contains(shadowed), "{stderr}");
+
+    // Ignored peers need no provider.
+    fs::write(dir.join(".npmrc"), "legacy-peer-deps=true").unwrap();
+    let stderr = refused();
+    assert!(stderr.contains("cannot read artifact unused"), "{stderr}");
+    fs::remove_file(dir.join(".npmrc")).unwrap();
+
+    // An alias asks for a particular package, which the local one is not.
+    let registry = fs::read_to_string(&fixture).unwrap();
+    fs::write(
+        &fixture,
+        registry.replace(r#""host":"^2""#, r#""host":"npm:app@^2""#),
+    )
+    .unwrap();
+    let stderr = refused();
+    assert!(stderr.contains("no version of app matches ^2"), "{stderr}");
+    cleanup(dir);
+}
+
+#[test]
+fn local_packages_satisfy_registry_packages() {
+    let dir = temp_dir("local-providers");
+    let write = |path: &str, text: &str| {
+        fs::create_dir_all(dir.join(path)).unwrap();
+        fs::write(dir.join(path).join("package.json"), text).unwrap();
+    };
+    write(
+        "",
+        r#"{"name":"demo","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"plugin":"1.0.0","stub":"file:stubs/stub"},"overrides":{"stub":"$stub"}}"#,
+    );
+    write("packages/host", r#"{"name":"host","version":"2.1.0"}"#);
+    write("stubs/stub", r#"{"name":"stub","version":"0.0.0"}"#);
+    let registry: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/npm-aliases.json")).unwrap();
+    let mut package = registry["packages"][0].clone();
+    package["name"] = "plugin".into();
+    package["version"] = "1.0.0".into();
+    named_archives::set_named_archive(&mut package);
+    // Neither package is in the registry.
+    package["dependencies"] = serde_json::json!({"stub": "^3"});
+    package["peerDependencies"] = serde_json::json!({"host": "^2"});
+    package["optionalPeerDependencies"] = serde_json::json!(["host"]);
+    let fixture = dir.join("registry.json");
+    fs::write(
+        &fixture,
+        serde_json::json!({"packages": [package]}).to_string(),
+    )
+    .unwrap();
+    let store = dir.join("store");
+    for arguments in [
+        &["--registry-fixture", fixture.to_str().unwrap()][..],
+        &["--frozen", "--offline"],
+    ] {
+        let common = ["install", "--store-dir", store.to_str().unwrap()];
+        let output = run(&dir, &[&common, arguments].concat());
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for (name, path) in [("host", "packages/host"), ("stub", "stubs/stub")] {
+        assert_eq!(
+            fs::canonicalize(dir.join("node_modules").join(name)).unwrap(),
+            fs::canonicalize(dir.join(path)).unwrap()
+        );
+    }
+    cleanup(dir);
+}
+
+#[test]
+fn a_nested_override_is_installed_and_replayed() {
+    let dir = temp_dir("nested-override");
+    let artifact = "base64:H4sIAGAyj2oC/+3NsQoCMQyA4c4+hWSWmki5wbcpUg8V2+OqLuK7W3U4cBYR/L/lT7JkiJtD7NNyeNXva8nuw7TpQni2ea9qsGl+3M26lbm5ui8411Mc23v3n66S4zHJWralyEIuaay7kttuXr3KbeYAAAAAAAAAAAAAAAAAAL/oDtGfbE0AKAAA";
+    let integrity = "sha512-Z12EKCpZh3kuBL3pKV8o2ZuPciIuehb1HyMTRvu6Al6OCWioeFUYjtqd4t0Hr2/7GRSqyuzJ99duHhJSIFKIZQ==";
+    let package = |name: &str, version: &str, dependencies: serde_json::Value| {
+        serde_json::json!({
+            "registry": "https://registry.npmjs.org", "name": name, "version": version,
+            "integrity": integrity, "artifact": artifact, "dependencies": dependencies,
+        })
+    };
+    let fixture = dir.join("registry.json");
+    fs::write(
+        &fixture,
+        serde_json::json!({"packages": [
+            package("first", "1.0.0", serde_json::json!({"shared": "^1.0.0"})),
+            package("second", "1.0.0", serde_json::json!({"shared": "^1.0.0"})),
+            package("shared", "1.0.0", serde_json::json!({})),
+            package("shared", "2.0.0", serde_json::json!({})),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let store = dir.join("store");
+    let store = store.to_str().unwrap();
+    let install = |overrides: serde_json::Value| {
+        fs::write(
+            dir.join("package.json"),
+            serde_json::json!({
+                "name": "demo", "version": "1.0.0",
+                "dependencies": {"first": "1.0.0", "second": "1.0.0"},
+                "overrides": overrides,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let output = run(
+            &dir,
+            &[
+                "install",
+                "--store-dir",
+                store,
+                "--registry-fixture",
+                fixture.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let lock: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("tapid.lock")).unwrap()).unwrap();
+        ["first", "second"].map(|parent| {
+            let packages = lock["packages"].as_object().unwrap();
+            let (_, package) = packages
+                .iter()
+                .find(|(key, _)| key.contains(&format!("|{parent}@")))
+                .unwrap();
+            let shared = package["dependencies"].to_string();
+            [1, 2]
+                .into_iter()
+                .find(|major| shared.contains(&format!("shared@{major}.0.0")))
+                .unwrap_or_else(|| panic!("{parent} has no shared dependency: {shared}"))
+        })
+    };
+
+    // Adding the override changes an existing lockfile too.
+    assert_eq!(install(serde_json::json!({})), [1, 1]);
+    assert_eq!(
+        install(serde_json::json!({"second": {"shared": "^2.0.0"}})),
+        [1, 2]
+    );
+    let lock = fs::read(dir.join("tapid.lock")).unwrap();
+    fs::remove_dir_all(dir.join("node_modules")).unwrap();
+    let replay = run(
+        &dir,
+        &["install", "--offline", "--frozen", "--store-dir", store],
+    );
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(fs::read(dir.join("tapid.lock")).unwrap(), lock);
+    cleanup(dir);
+}
+
+#[test]
 fn selected_member_install_uses_root_lock_and_activates_the_workspace_graph() {
     let dir = temp_dir("selected-workspace-install");
     let root_manifest = r#"{"name":"root","version":"1.0.0","private":true,"workspaces":["apps/*","packages/*"],"dependencies":{"is-char":"^1.0.0"}}"#;
@@ -4245,48 +4586,123 @@ fn install_adds_a_missing_peer_and_replays_it() {
 }
 
 #[test]
-fn a_missing_peer_never_replaces_a_workspace_package_of_the_same_name() {
-    let dir = temp_dir("automatic-peer-workspace-name");
+fn install_warns_when_an_indirect_dependency_gets_a_peer_outside_its_range() {
+    let dir = temp_dir("indirect-peer-mismatch");
     fs::write(
         dir.join("package.json"),
-        r#"{"name":"root","version":"1.0.0","private":true,"workspaces":["packages/*"],"dependencies":{"plugin":"1.0.0"}}"#,
-    )
-    .unwrap();
-    fs::create_dir_all(dir.join("packages/host")).unwrap();
-    fs::write(
-        dir.join("packages/host/package.json"),
-        r#"{"name":"host","version":"1.0.0"}"#,
+        r#"{"name":"demo","version":"1.0.0","dependencies":{"app":"1.0.0","react":"18.2.0"}}"#,
     )
     .unwrap();
     let fixture = dir.join("registry.json");
+    let artifact = "base64:H4sIAGAyj2oC/+3NsQoCMQyA4c4+hWSWmki5wbcpUg8V2+OqLuK7W3U4cBYR/L/lT7JkiJtD7NNyeNXva8nuw7TpQni2ea9qsGl+3M26lbm5ui8411Mc23v3n66S4zHJWralyEIuaay7kttuXr3KbeYAAAAAAAAAAAAAAAAAAL/oDtGfbE0AKAAA";
+    let integrity = "sha512-Z12EKCpZh3kuBL3pKV8o2ZuPciIuehb1HyMTRvu6Al6OCWioeFUYjtqd4t0Hr2/7GRSqyuzJ99duHhJSIFKIZQ==";
+    let package = |name: &str, version: &str| {
+        serde_json::json!({
+            "registry": "https://registry.npmjs.org", "name": name, "version": version,
+            "integrity": integrity, "artifact": artifact,
+        })
+    };
+    let mut app = package("app", "1.0.0");
+    app["dependencies"] = serde_json::json!({"plugin": "^1.0.0", "react": "^18.0.0"});
+    let mut plugin = package("plugin", "1.0.0");
+    plugin["peerDependencies"] = serde_json::json!({"react": "^19.0.0"});
     fs::write(
         &fixture,
-        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"*"}},{"registry":"https://registry.npmjs.org","name":"host","version":"9.0.0","artifact":"unused"}]}"#,
+        serde_json::json!({"packages": [
+            app, plugin, package("react", "18.2.0"), package("react", "19.0.0"),
+        ]})
+        .to_string(),
     )
     .unwrap();
     let store = dir.join("store");
+    let store = store.to_str().unwrap();
+    let online = [
+        "--store-dir",
+        store,
+        "--registry-fixture",
+        fixture.to_str().unwrap(),
+    ];
 
-    let output = run(
+    let output = run(&dir, &[&["--json", "install"], &online[..]].concat());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{result}");
+    assert_eq!(
+        result["warnings"],
+        serde_json::json!(["PEER_DEPENDENCY_MISMATCH"])
+    );
+    assert_eq!(
+        result["warning_details"],
+        serde_json::json!([{
+            "code": "PEER_DEPENDENCY_MISMATCH",
+            "package": {"source": "https://registry.npmjs.org", "name": "plugin", "version": "1.0.0"},
+            "peer": "react",
+            "requirement": "^19.0.0",
+            "provider": {"source": "https://registry.npmjs.org", "name": "react", "version": "18.2.0"},
+        }])
+    );
+    let lock = fs::read_to_string(dir.join("tapid.lock")).unwrap();
+    assert!(lock.contains("|plugin@1.0.0|peer=name=react;version=18.2.0|"));
+    assert!(!lock.contains("react@19.0.0"));
+
+    fs::remove_dir_all(dir.join("node_modules")).unwrap();
+    let replay = run(
         &dir,
-        &[
-            "install",
-            "--allow-unverified-registry-artifacts",
-            "--store-dir",
-            store.to_str().unwrap(),
-            "--registry-fixture",
-            fixture.to_str().unwrap(),
-        ],
+        &["install", "--offline", "--frozen", "--store-dir", store],
     );
-
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("'host', which is also the name of a local workspace package"),
-        "{stderr}"
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
     );
-    assert!(!dir.join("tapid.lock").exists());
-    assert!(!dir.join("node_modules").exists());
+    assert_eq!(fs::read_to_string(dir.join("tapid.lock")).unwrap(), lock);
     cleanup(dir);
+}
+
+#[test]
+fn a_missing_peer_never_replaces_a_workspace_package_of_the_same_name() {
+    for (peer, overrides) in [("^9", "{}"), ("^1", r#"{"host":"^9"}"#)] {
+        let dir = temp_dir("automatic-peer-workspace-name");
+        fs::write(
+        dir.join("package.json"),
+        format!(r#"{{"name":"root","version":"1.0.0","private":true,"workspaces":["packages/*"],"dependencies":{{"plugin":"1.0.0"}},"overrides":{overrides}}}"#),
+    )
+    .unwrap();
+        fs::create_dir_all(dir.join("packages/host")).unwrap();
+        fs::write(
+            dir.join("packages/host/package.json"),
+            r#"{"name":"host","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let fixture = dir.join("registry.json");
+        fs::write(
+        &fixture,
+        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"PEER"}},{"registry":"https://registry.npmjs.org","name":"host","version":"9.0.0","artifact":"unused"}]}"#.replace("PEER", peer),
+    )
+    .unwrap();
+        let store = dir.join("store");
+
+        let output = run(
+            &dir,
+            &[
+                "install",
+                "--allow-unverified-registry-artifacts",
+                "--store-dir",
+                store.to_str().unwrap(),
+                "--registry-fixture",
+                fixture.to_str().unwrap(),
+            ],
+        );
+
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("'host', which is also the name of a local workspace package"),
+            "{stderr}"
+        );
+        assert!(!dir.join("tapid.lock").exists());
+        assert!(!dir.join("node_modules").exists());
+        cleanup(dir);
+    }
 }
 
 #[test]
@@ -9852,6 +10268,32 @@ fn private_workspace_root_without_version_installs_and_replays_frozen() {
     );
     cleanup(dir);
 }
+
+#[test]
+fn workspace_members_without_a_version_install() {
+    let project = tapid_test_support::TempProject::new("members-without-version").unwrap();
+    let write = |path: &str, text: &str| project.write(path, text.as_bytes()).unwrap();
+    write(
+        "package.json",
+        r#"{"name":"mono","private":true,"workspaces":["packages/*"]}"#,
+    );
+    write(
+        "packages/a/package.json",
+        r#"{"name":"local-a","private":true}"#,
+    );
+    write("packages/b/package.json", r#"{"name":"local-b"}"#);
+    let installed = run(project.path(), &["install"]);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    for name in ["local-a", "local-b"] {
+        let manifest = format!("node_modules/{name}/package.json");
+        assert!(project.path().join(manifest).is_file(), "{name}");
+    }
+}
+
 #[test]
 fn security_required_missing_denies_before_hooks() {
     let project = tapid_test_support::TempProject::new("security-required-missing").unwrap();

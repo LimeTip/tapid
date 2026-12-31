@@ -7,6 +7,7 @@ use crate::application::outcome::{
 };
 
 mod exclusions;
+use super::nested_overrides::{NestedOverride, Selector};
 use exclusions::{candidate_exclusions, with_exclusions};
 
 fn resolution_error(
@@ -247,12 +248,33 @@ thread_local! {
     pub(super) static RESOLVER_METADATA_PARENT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether a version can be installed on this platform or on another one.
+pub(super) fn usable_somewhere<T>(record: &Result<T, CandidateRejection>) -> bool {
+    match record {
+        Ok(_) => true,
+        Err(rejection) => rejection.reason == ExclusionReason::PlatformMismatch,
+    }
+}
+
+/// Order in which versions of an optional dependency are chosen. As in npm, the platform
+/// is checked for the chosen version only: an old `fsevents` that does not say it is for
+/// macOS must not be installed on Linux because every newer one does.
+pub(super) fn optional_preference(record: &PackageRecord) -> (bool, &PackageVersion) {
+    (
+        record.dist_tags.contains(tapid_resolver::LATEST_TAG),
+        &record.version,
+    )
+}
+
+/// `locked` versions keep an optional dependency that a newer version would drop.
+#[allow(clippy::too_many_arguments)]
 fn insert_records<F>(
     records: &mut BTreeMap<PackageRecordKey, PackageRecord>,
     normalized: &mut NormalizedRecords,
     metadata: &mut Vec<RegistryMetadata>,
     overrides: &BTreeMap<PackageName, Requirement>,
     malware: &BTreeSet<PackageRecordKey>,
+    locked: &BTreeSet<(PackageSource, PackageName, PackageVersion)>,
     packages: Vec<PackageRecord>,
     registry_for_dependency: &mut F,
 ) -> Result<(), String>
@@ -262,20 +284,7 @@ where
     let mut inserted = BTreeMap::<PackageRecordKey, Option<PackageVersionMetadata>>::new();
     let mut inserted_names = BTreeMap::<String, BTreeSet<PackageName>>::new();
     for mut package in packages {
-        if package.registry.to_string() == NPM {
-            for (name, requirement) in overrides {
-                if let Some(dependency) = package.dependencies.get_mut(name.as_str()) {
-                    *dependency = overridden_requirement(name, dependency, requirement);
-                }
-                if let Some(dependency) = package.optional_dependencies.get_mut(name.as_str()) {
-                    *dependency = overridden_requirement(name, dependency, requirement);
-                }
-                // A missing peer is installed, so an override must decide its version.
-                if let Some(dependency) = package.peer_dependencies.get_mut(name.as_str()) {
-                    *dependency = overridden_requirement(name, dependency, requirement);
-                }
-            }
-        }
+        apply_overrides(&mut package, overrides);
         let registry = package.registry.to_string();
         let key = (
             registry.clone(),
@@ -314,26 +323,41 @@ where
 
     // Platform packages have thousands of versions, and each version of their parent names
     // one of them, so the usable versions of a package are collected once.
-    let mut usable = BTreeMap::<(String, String), BTreeMap<&str, &PackageRecord>>::new();
-    let mut candidate_matches = |registry: &PackageSource,
-                                 name: &PackageName,
-                                 requirement: &Requirement| {
-        let usable = usable
-            .entry((registry.to_string(), name.to_string()))
-            .or_insert_with_key(|(registry, name)| {
-                records
-                    .range((registry.clone(), name.clone(), String::new())..)
-                    .take_while(|(key, _)| key.0 == *registry && key.1 == *name)
-                    .filter(|(key, _)| normalized.get(*key).is_some_and(Result::is_ok))
-                    .map(|(key, record)| (key.2.as_str(), record))
-                    .collect()
-            });
-        let matches = |candidate: &&PackageRecord| {
-            requirement.matches_tagged_version(&candidate.version, &candidate.dist_tags)
+    let mut usable = BTreeMap::<(String, String), BTreeMap<&str, (bool, &PackageRecord)>>::new();
+    let mut candidate_matches =
+        |registry: &PackageSource, name: &PackageName, requirement: &Requirement| {
+            let usable = usable
+                .entry((registry.to_string(), name.to_string()))
+                .or_insert_with_key(|(registry, name)| {
+                    records
+                        .range((registry.clone(), name.clone(), String::new())..)
+                        .take_while(|(key, _)| key.0 == *registry && key.1 == *name)
+                        .filter(|(key, _)| normalized.get(*key).is_some_and(usable_somewhere))
+                        .map(|(key, record)| {
+                            let identity = (
+                                record.registry.clone(),
+                                record.name.clone(),
+                                record.version.clone(),
+                            );
+                            (key.2.as_str(), (locked.contains(&identity), record))
+                        })
+                        .collect()
+                });
+            let matches = |(_, candidate): &&(bool, &PackageRecord)| {
+                requirement.matches_tagged_version(&candidate.version, &candidate.dist_tags)
+            };
+            // An exact requirement usually names its version directly.
+            usable
+                .get(requirement.raw.as_str())
+                .filter(|candidate| matches(candidate))
+                .or_else(|| {
+                    usable
+                        .values()
+                        .filter(|candidate| matches(candidate))
+                        .max_by_key(|(locked, candidate)| (*locked, optional_preference(candidate)))
+                })
+                .is_some_and(|(_, candidate)| current_platform_matches(&candidate.platform))
         };
-        // An exact requirement usually names its version directly.
-        usable.get(requirement.raw.as_str()).is_some_and(matches) || usable.values().any(matches)
-    };
 
     let mut additions = BTreeMap::<PackageSource, Vec<PackageVersionMetadata>>::new();
     for (key, package_metadata) in &mut inserted {
@@ -457,7 +481,37 @@ fn withheld_latest(
         .collect()
 }
 
-fn overridden_requirement(name: &PackageName, previous: &str, replacement: &Requirement) -> String {
+/// Applies the overrides for every package to what one npm package requires. Applying them
+/// again changes nothing.
+pub(super) fn apply_overrides(
+    package: &mut PackageRecord,
+    overrides: &BTreeMap<PackageName, Requirement>,
+) {
+    if package.registry.to_string() != NPM {
+        return;
+    }
+    for (name, requirement) in overrides {
+        for requirements in [
+            &mut package.dependencies,
+            &mut package.optional_dependencies,
+            // A missing peer is installed, so an override must decide its version.
+            &mut package.peer_dependencies,
+        ] {
+            if let Some(dependency) = requirements.get_mut(name.as_str()) {
+                *dependency = overridden_requirement(name, dependency, requirement);
+            }
+        }
+    }
+}
+
+pub(super) fn overridden_requirement(
+    name: &PackageName,
+    previous: &str,
+    replacement: &Requirement,
+) -> String {
+    if replacement.is_alias() {
+        return replacement.raw.clone();
+    }
     if previous.trim().starts_with("npm:") {
         return match previous.parse::<Requirement>() {
             Ok(alias) => format!("npm:{}@{}", alias.package_name(name), replacement.raw),
@@ -733,6 +787,7 @@ where
         &mut metadata,
         overrides,
         &malware,
+        &preferred.versions,
         seed,
         &mut registry_for_dependency,
     )?;
@@ -762,6 +817,7 @@ where
                     &mut metadata,
                     overrides,
                     &malware,
+                    &preferred.versions,
                     released,
                     &mut registry_for_dependency,
                 )?;
@@ -814,6 +870,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         wave,
                         &mut registry_for_dependency,
                     )?;
@@ -827,6 +884,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         released,
                         &mut registry_for_dependency,
                     )?;
@@ -876,6 +934,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         known_records,
                         &mut registry_for_dependency,
                     )?;
@@ -898,6 +957,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         held,
                         &mut registry_for_dependency,
                     )?;
@@ -949,6 +1009,7 @@ where
                     &mut metadata,
                     overrides,
                     &malware,
+                    &preferred.versions,
                     wave,
                     &mut registry_for_dependency,
                 )?;
@@ -987,6 +1048,7 @@ where
                     &mut metadata,
                     overrides,
                     &malware,
+                    &preferred.versions,
                     fetch(&registry, &name)?,
                     &mut registry_for_dependency,
                 )?;
@@ -1017,6 +1079,7 @@ where
                             &mut metadata,
                             overrides,
                             &malware,
+                            &preferred.versions,
                             fetch(&provider.registry, actual_name)?,
                             &mut registry_for_dependency,
                         )?;
@@ -1052,6 +1115,7 @@ where
                         &mut metadata,
                         overrides,
                         &malware,
+                        &preferred.versions,
                         fetch(&registry, &name)?,
                         &mut registry_for_dependency,
                     )?;
@@ -1131,11 +1195,139 @@ where
     }
 }
 
+/// Parses the value of an override as a version requirement.
+fn override_requirement(
+    manifest: &PackageManifest,
+    name: &str,
+    value: &str,
+) -> Result<Requirement, String> {
+    let range = override_value(manifest, name, value)?;
+    range
+        .parse::<Requirement>()
+        .map_err(|error| format!("invalid override '{name}' range '{range}': {error}"))
+}
+
+/// Expands `$name` to the range that the project itself declares for that dependency.
+fn override_value<'a>(
+    manifest: &'a PackageManifest,
+    name: &str,
+    value: &'a str,
+) -> Result<&'a str, String> {
+    Ok(match value.strip_prefix('$') {
+        Some(reference) => [
+            manifest.dependencies(),
+            manifest.dev_dependencies(),
+            manifest.optional_dependencies(),
+            manifest.peer_dependencies(),
+        ]
+        .into_iter()
+        .find_map(|dependencies| dependencies.get(reference))
+        .ok_or_else(|| {
+            format!(
+                "override '{name}' refers to '{value}', but the project does not depend on '{reference}'"
+            )
+        })?,
+        None => value,
+    })
+}
+
+/// Packages that an override replaces with a folder of the project everywhere.
+pub(super) fn folder_overrides(manifest: &PackageManifest) -> Result<Vec<&str>, String> {
+    let mut names = Vec::new();
+    for (name, value) in manifest.overrides() {
+        let Ok(value) = override_value(manifest, name, value) else {
+            // `manifest_overrides` reports the invalid entry.
+            continue;
+        };
+        if tapid_manifest::dependency_folder(value).is_none() {
+            continue;
+        }
+        // The folder is linked through the project's own dependency.
+        let declared = manifest
+            .dependency_sections()
+            .filter(|(kind, _)| *kind != tapid_manifest::DependencyKind::PeerDependencies)
+            .any(|(_, dependencies)| dependencies.get(name).is_some_and(|raw| raw == value));
+        if !declared {
+            return Err(format!(
+                "override '{name}@{value}' needs the same folder dependency '{name}' in package.json"
+            ));
+        }
+        names.push(name.as_str());
+    }
+    Ok(names)
+}
+
+/// Overrides that apply only below a named package.
+pub(super) fn manifest_nested_overrides(
+    manifest: &PackageManifest,
+) -> Result<Vec<NestedOverride>, String> {
+    let mut rules = Vec::new();
+    let mut pending = manifest
+        .nested_overrides()
+        .iter()
+        .map(|(selector, value)| (Vec::new(), selector, value))
+        .collect::<Vec<_>>();
+    while let Some((mut path, key, value)) = pending.pop() {
+        if let Some(children) = value.as_object() {
+            path.push(key);
+            pending.extend(
+                children
+                    .iter()
+                    .map(|(child, value)| (path.clone(), child, value)),
+            );
+            continue;
+        }
+        // `.` is the version of the package itself.
+        let name = if key == "." {
+            let package = path.pop().expect("a nested override has a parent");
+            if path.is_empty() {
+                // Applies everywhere, so `manifest_overrides` returns it.
+                continue;
+            }
+            package
+        } else {
+            key
+        };
+        let target = Selector::parse(name)?;
+        if target.versions.is_some() {
+            return Err(format!(
+                "unsupported override selector '{name}': version-qualified selectors are supported only for the package that contains the override"
+            ));
+        }
+        rules.push(NestedOverride {
+            path: path
+                .iter()
+                .map(|selector| Selector::parse(selector))
+                .collect::<Result<_, _>>()?,
+            name: target.name,
+            requirement: override_requirement(
+                manifest,
+                name,
+                value
+                    .as_str()
+                    .expect("the manifest parser checked this value"),
+            )?,
+        });
+    }
+    Ok(rules)
+}
+
 pub(crate) fn manifest_overrides(
     manifest: &PackageManifest,
 ) -> Result<BTreeMap<PackageName, Requirement>, String> {
     let mut overrides = BTreeMap::new();
-    for (name, range) in manifest.overrides() {
+    let folders = folder_overrides(manifest)?;
+    let own_versions = manifest
+        .nested_overrides()
+        .iter()
+        .filter_map(|(name, value)| Some((name, value.get(".")?.as_str()?)));
+    for (name, range) in manifest
+        .overrides()
+        .iter()
+        .map(|(name, range)| (name, range.as_str()))
+        .filter(|(name, _)| !folders.contains(&name.as_str()))
+        .chain(own_versions)
+    {
         if name.starts_with("jsr:") {
             return Err(format!(
                 "unsupported override target '{name}': npm registry package names only are supported"
@@ -1158,14 +1350,7 @@ pub(crate) fn manifest_overrides(
                 "unsupported override target '{name}': npm registry package names only are supported"
             ));
         }
-        let requirement = range
-            .parse::<Requirement>()
-            .map_err(|error| format!("invalid override '{name}' range '{range}': {error}"))?;
-        if requirement.is_alias() {
-            return Err(format!(
-                "unsupported alias override '{name}': override values must be version ranges"
-            ));
-        }
+        let requirement = override_requirement(manifest, name, range)?;
         match overrides.insert(package.clone(), requirement.clone()) {
             Some(previous) if previous != requirement => {
                 return Err(format!("conflicting override declarations for '{package}'"));
@@ -1173,6 +1358,7 @@ pub(crate) fn manifest_overrides(
             _ => {}
         }
     }
+    manifest_nested_overrides(manifest)?;
     Ok(overrides)
 }
 
@@ -1191,7 +1377,7 @@ pub(crate) fn manifest_roots(manifest: &PackageManifest) -> Result<Vec<Dependenc
             {
                 continue;
             }
-            if range.starts_with("workspace:") {
+            if is_local_declaration(range) {
                 continue;
             }
             let (registry, package) = dep_parts(name)?;

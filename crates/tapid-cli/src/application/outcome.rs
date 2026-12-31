@@ -487,6 +487,8 @@ pub(crate) enum Warning {
         reason: String,
     },
     UnverifiedRegistryArtifactsAllowed,
+    /// An indirect dependency runs with a peer version outside its declared range.
+    PeerDependencyMismatch(Box<tapid_resolver::PeerConflict>),
     PreviousTransactionRecovered,
     DependencyLifecycleHookSkipped {
         package: Box<LifecycleIdentity>,
@@ -506,6 +508,7 @@ impl Warning {
             Self::DependencyScriptsWithoutContainment => "DEPENDENCY_SCRIPTS_WITHOUT_CONTAINMENT",
             Self::UpdateGraphChange { .. } => "UPDATE_GRAPH_CHANGE",
             Self::UnverifiedRegistryArtifactsAllowed => "UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED",
+            Self::PeerDependencyMismatch(_) => "PEER_DEPENDENCY_MISMATCH",
             Self::PreviousTransactionRecovered => "PREVIOUS_TRANSACTION_RECOVERED",
             Self::DependencyLifecycleHookSkipped { .. } => "DEPENDENCY_LIFECYCLE_HOOK_SKIPPED",
             Self::DependencyLifecycleDiscoveryFailed { .. } => {
@@ -520,6 +523,23 @@ impl fmt::Display for Warning {
             return write!(
                 f,
                 "{versions} package version(s) were not checked for known malware because OSV (https://api.osv.dev) gave no usable answer; to stop instead, set when-unavailable = \"stop\" in [policy.malware] in tapid.toml"
+            );
+        }
+        if let Self::PeerDependencyMismatch(conflict) = self {
+            // The package wrote this range, and it may hold text that no parser accepted.
+            let requirement = conflict
+                .requirement
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect::<String>();
+            return write!(
+                f,
+                "{}@{} expects {} {}, but gets {}; it may not work as intended",
+                conflict.package.name,
+                conflict.package.version,
+                conflict.peer,
+                requirement,
+                conflict.provider.version
             );
         }
         if let Self::UpdateGraphChange { package, reason } = self {
@@ -544,7 +564,7 @@ impl fmt::Display for Warning {
             Self::DependencyScriptsWithoutContainment => "dependency hooks execute without containment; they can access the host and leave surviving descendants; generated outputs will not enter the verified build cache",
             Self::UnverifiedRegistryArtifactsAllowed => "npm artifacts without registry integrity are not authenticated against a registry-declared digest",
             Self::PreviousTransactionRecovered => "recovered an interrupted project transaction before this operation",
-            Self::MalwareNotChecked { .. } | Self::UpdateGraphChange { .. } | Self::DependencyLifecycleHookSkipped { .. } | Self::DependencyLifecycleDiscoveryFailed { .. } => unreachable!(),
+            Self::MalwareNotChecked { .. } | Self::PeerDependencyMismatch(_) | Self::UpdateGraphChange { .. } | Self::DependencyLifecycleHookSkipped { .. } | Self::DependencyLifecycleDiscoveryFailed { .. } => unreachable!(),
         })
     }
 }
@@ -562,7 +582,7 @@ pub(crate) struct OperationOutcome {
     pub(crate) omitted_warning_codes: std::collections::BTreeSet<&'static str>,
 }
 impl OperationOutcome {
-    pub(crate) fn lifecycle_warning(&mut self, warning: Warning) {
+    pub(crate) fn bounded_warning(&mut self, warning: Warning) {
         if self.warnings.len() < 1024 {
             self.warnings.push(warning);
         } else {
@@ -655,6 +675,28 @@ impl Error for OperationFailure {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_peer_warning_does_not_print_control_characters_of_a_package() {
+        let id = |name: &str, version: &str| {
+            tapid_registry_client::RegistryPackageId::from_source(
+                "https://registry.npmjs.org".parse().unwrap(),
+                name.parse().unwrap(),
+                version.parse().unwrap(),
+            )
+        };
+        let warning =
+            super::Warning::PeerDependencyMismatch(Box::new(tapid_resolver::PeerConflict {
+                package: id("plugin", "1.0.0"),
+                peer: "react".parse().unwrap(),
+                requirement: "^19 || \u{1b}[2J".into(),
+                provider: id("react", "18.0.0"),
+            }));
+        assert_eq!(
+            warning.to_string(),
+            "plugin@1.0.0 expects react ^19 || [2J, but gets 18.0.0; it may not work as intended"
+        );
+    }
+
     use super::*;
 
     #[test]

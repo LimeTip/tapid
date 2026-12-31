@@ -120,8 +120,11 @@ pub struct ShimPlan {
 ///
 /// When several packages provide one command in the same directory, a directly
 /// declared package wins, then the package named like the command: a dependency
-/// of a dependency cannot take over a command the project asked for. Any other
-/// tie is a `ShimCollision`.
+/// of a dependency cannot take over a command the project asked for. Among equals,
+/// a package installed under its own name precedes an alias, then the highest
+/// version wins, then the first path. A `ShimCollision` remains when one package
+/// provides a command twice, or when equals spell it differently but their outputs
+/// share a path.
 pub fn plan_shims(
     managed_root: ManagedRoot,
     packages: Vec<ShimPackage>,
@@ -174,6 +177,9 @@ pub fn plan_shims(
             let priority = ShimPriority {
                 direct: package.direct,
                 named_like_command: manifest.name().as_str() == target.command,
+                own_name: installed_under(&package.tree_root, manifest.name().as_str()),
+                version: manifest.version(),
+                first_path: std::cmp::Reverse(package.tree_root.clone()),
             };
             candidates
                 .entry(shim_output_keys(&target_path, strategy))
@@ -201,21 +207,40 @@ pub fn plan_shims(
     })
 }
 
-/// Ordered by field: a direct declaration outranks a matching package name.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+/// Ordered by field: a direct declaration outranks a matching package name, and so on.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ShimPriority {
     direct: bool,
     named_like_command: bool,
+    /// Not installed under an alias.
+    own_name: bool,
+    version: tapid_core::PackageVersion,
+    first_path: std::cmp::Reverse<PathBuf>,
+}
+
+/// Whether a package directory carries exactly `name`, including any scope.
+fn installed_under(directory: &std::path::Path, name: &str) -> bool {
+    let in_scope = directory
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .is_some_and(|parent| parent.to_string_lossy().starts_with('@'));
+    directory.ends_with(name) && in_scope == name.starts_with('@')
 }
 
 /// Picks the single highest-priority provider of one command.
 fn select_shim(mut providers: Vec<(ShimPriority, ShimEntry)>) -> Result<ShimEntry, PlanError> {
-    providers.sort_by_key(|(priority, _)| *priority);
+    providers.sort_by(|(left, _), (right, _)| left.cmp(right));
+    // Equal priorities include the path, so one package provides the command twice.
+    let repeated = providers.windows(2).any(|pair| pair[0].0 == pair[1].0);
     let (priority, selected) = providers.pop().expect("a command has a provider");
-    match providers.last() {
-        Some((next, _)) if *next == priority => Err(PlanError::ShimCollision(selected.target)),
-        _ => Ok(selected),
+    let ambiguous = providers.iter().any(|(next, entry)| {
+        (next.direct, next.named_like_command) == (priority.direct, priority.named_like_command)
+            && entry.command != selected.command
+    });
+    if repeated || ambiguous {
+        return Err(PlanError::ShimCollision(selected.target));
     }
+    Ok(selected)
 }
 
 /// Plans registry shims and workspace shims together so command collisions are
@@ -264,8 +289,8 @@ pub fn plan_shims_with_workspace_packages(
         {
             return Err(PlanError::PathOutsideManagedRoot(package.link_root));
         }
-        let manifest = tapid_manifest::PackageManifest::parse_dependency(&package.package_json)
-            .map_err(|error| {
+        let manifest =
+            tapid_manifest::PackageManifest::parse(&package.package_json).map_err(|error| {
                 PlanError::InvalidPackageMetadata(format!(
                     "{}: {error}",
                     package.tree_root.display()
@@ -448,8 +473,8 @@ mod tests {
                 // A transitive namesake cannot take a command from a declared package.
                 (vec![direct(&cli), gulp.clone()], Some(&cli)),
                 (vec![other.clone(), cli.clone(), gulp.clone()], Some(&gulp)),
-                (vec![cli.clone(), other.clone()], None),
-                (vec![direct(&cli), direct(&other), gulp.clone()], None),
+                (vec![cli.clone(), other.clone()], Some(&cli)),
+                (vec![direct(&cli), direct(&other), gulp.clone()], Some(&cli)),
                 (vec![direct(&gulp), direct(&gulp)], None),
             ] {
                 let reversed = packages.iter().rev().cloned().collect();
@@ -466,6 +491,47 @@ mod tests {
                 }
             }
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_command_of_several_installed_versions_goes_to_the_unaliased_then_newest_one() {
+        // moment installs TypeScript under its own name and under aliases.
+        let root = test_root("aliased-command");
+        let version = |directory: &str, version: &str| {
+            let mut package = shim_package(
+                &root,
+                "typescript",
+                r#"{"tsc":"cli.js"}"#,
+                &format!("node_modules/{directory}"),
+            );
+            package.package_json = package.package_json.replace("1.0.0", version);
+            package.direct = true;
+            package
+        };
+        let own = version("typescript", "3.9.0");
+        let older = version("typescript-old", "1.8.0");
+        let newer = version("typescript-new", "5.9.0");
+        let scoped = version("@alias/typescript", "5.9.0");
+        for (packages, winner) in [
+            (vec![older.clone(), own.clone(), newer.clone()], &own),
+            (vec![own.clone(), scoped], &own),
+            (vec![newer.clone(), older.clone()], &newer),
+        ] {
+            let plan =
+                plan_shims(ManagedRoot::new(&root).unwrap(), packages, Platform::Unix).unwrap();
+            assert_eq!(plan.entries.len(), 1);
+            assert_eq!(plan.entries[0].source, winner.tree_root.join("cli.js"));
+        }
+        // A package given twice is an error, also when another one wins.
+        assert!(matches!(
+            plan_shims(
+                ManagedRoot::new(&root).unwrap(),
+                vec![older.clone(), older, newer],
+                Platform::Unix
+            ),
+            Err(PlanError::ShimCollision(_))
+        ));
         std::fs::remove_dir_all(root).unwrap();
     }
 
