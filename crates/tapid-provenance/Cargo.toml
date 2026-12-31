@@ -2,7 +2,7 @@
 name = "tapid-provenance"
 readme = "README.md"
 description = "Offline Sigstore verification of npm package provenance for Tapid"
-version = "0.0.1"
+version = "0.0.2"
 edition.workspace = true
 license.workspace = true
 license-file.workspace = true
