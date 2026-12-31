@@ -202,6 +202,10 @@ fn a_shared_fix_clears_every_advisory_in_semver_order() {
             .collect::<Vec<_>>(),
         ["1.8.0", "1.11.0"]
     );
+    // The only fix of the installed version is itself covered by a later report.
+    let later = record("GHSA-5", r#"{"introduced":"1.9.0"},{"fixed":"2.0.0"}"#);
+    let (_dir, db) = snapshot(&[("1.json", &first), ("5.json", &later)]);
+    assert_eq!(db.shared_fix("p", "1.0.0").as_deref(), Some("2.0.0"));
     let unfixed = record("GHSA-4", r#"{"introduced":"0"}"#);
     let (_dir, db) = snapshot(&[("1.json", &first), ("4.json", &unfixed)]);
     assert_eq!(db.shared_fix("p", "1.0.0"), None);

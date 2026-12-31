@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::Read,
     path::Path,
@@ -293,22 +293,26 @@ impl OsvSnapshot {
     /// snapshot covers. `None` when there is no such version. A live snapshot
     /// holds only the reports of the queried version, so this is a suggestion.
     pub fn shared_fix(&self, name: &str, version: &str) -> Option<String> {
-        let active = |finding: &SecurityFindingV2| finding.state == ReportState::Active;
-        let mut candidates = self
-            .check(name, version)
-            .findings
-            .into_iter()
-            .filter(active)
-            .flat_map(|finding| finding.fixes)
-            .collect::<Vec<_>>();
-        sort_versions(&mut candidates);
-        candidates
-            .into_iter()
-            .map(|fix| fix.version)
-            .find(|candidate| {
-                let check = self.check(name, candidate);
-                check.limitations.is_empty() && !check.findings.iter().any(active)
-            })
+        let active_fixes = |check: PackageCheck| {
+            check
+                .findings
+                .into_iter()
+                .filter(|finding| finding.state == ReportState::Active)
+                .flat_map(|finding| finding.fixes)
+                .filter_map(|fix| Some((semver::Version::parse(&fix.version).ok()?, fix.version)))
+        };
+        let mut candidates = active_fixes(self.check(name, version)).collect::<BTreeSet<_>>();
+        while let Some((_, candidate)) = candidates.pop_first() {
+            let check = self.check(name, &candidate);
+            let covered = |finding: &SecurityFindingV2| finding.state == ReportState::Active;
+            if check.limitations.is_empty() && !check.findings.iter().any(covered) {
+                return Some(candidate);
+            }
+            // Another report can start at the candidate. Its fixes are always later
+            // versions, so this ends.
+            candidates.extend(active_fixes(check));
+        }
+        None
     }
 
     /// Content digest over every record file name and its bytes.
