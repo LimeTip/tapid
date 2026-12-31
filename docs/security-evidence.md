@@ -2,11 +2,8 @@
 
 This is the public client and service contract for issue #312. The Rust types in
 `tapid-protocol` and verifier in `tapid-attestations` are the executable definition.
-The client and documented wire contract remain open source. Cloud and Web are
-separate closed-source services. Both the client and private Web consume these results.
-Private Cloud owns analysis,
-intelligence, issuance, publication and withdrawal. Web owns sign-in and account
-interaction. One account authority owns users, organizations, memberships and roles.
+The client and documented wire contract remain open source. Evidence providers and
+account systems are separate services outside this repository.
 No private code, account, credential, or live service is needed to build or test this
 repository. [ADR 0011](adr/0011-security-evidence-contract.md) records the decision.
 
@@ -132,13 +129,11 @@ remain limitations; offline evidence must disclose its last trust refresh and ag
 ## Hosted identity and authorization
 
 Account authorization and evidence issuer trust have independent keys and validation.
-Cloud and Web share the same account authority, rather than creating separate user,
-organization, membership or role databases. Hosted identity-provider implementation
-is private and outside this contract.
+The identity-provider implementation is outside this contract.
 
-Use an opaque, short-lived bearer credential obtained through Web's sign-in flow.
+Use an opaque, short-lived bearer credential obtained through the account sign-in flow.
 Send it only to its configured exact service origin over HTTPS, never registry
-origins or redirected hosts. Browser session cookies are not CLI credentials. Cloud
+origins or redirected hosts. Browser session cookies are not CLI credentials. The service
 validates the credential through authenticated authority introspection on every
 private request. Unavailable introspection fails closed. This gives revocation and
 membership changes effect on the next authorization check. Credentials are never
@@ -184,7 +179,7 @@ The service binding uses these operations, under a configured service origin:
   explicit publication decision.
 
 These paths and authorization rules specify conformance, not implemented endpoints.
-Web and CLI must pin the contract version independently of their own release numbers.
+Every consumer must pin the contract version independently of their own release numbers.
 
 Errors use `SecurityErrorResponse` with version, enum code and optional
 `retryAfterSeconds`. Codes and HTTP semantics are authentication_required,
@@ -215,7 +210,7 @@ migration until the previous compatible consumer is retired. Publish conformance
 fixtures alongside every revision. Current readers and the frozen independent v1 consumer
 schema test both read the checked-in artifact and advisory fixtures. The frozen reader covers the full signed envelope, request, result and hosted DTOs,
 using independent types and real signature verification. This is the
-initial v1 baseline, not a claim that a previous production client or Web deployment
+initial v1 baseline, not a claim that a previous production client or service deployment
 already supports this contract. Future compatible consumer revisions must keep these
 fixtures and their accepted meanings. A new version needs separate fixtures and
 explicit cross-version rejection tests.
@@ -233,7 +228,7 @@ unknown version/issuer/key, removed keys, expiry, future issuance, replay/equivo
 incomplete coverage, unsafe integers, contradictory status, duplicates and bounds.
 They make no claim about live scanner quality, hosted authorization enforcement,
 production trust distribution, persistent replay storage, cross-platform networking,
-or a deployed Cloud/Web integration.
+or a deployed service integration.
 
 ## Storage and capability ownership
 
@@ -258,7 +253,7 @@ reusing `tapid-signatures` contextual signing and caller-owned keyrings. Existin
 `AttestationClaims` remains a distinct generic artifact-claim contract; it lacks
 version-only scope and the service/replay model, so it is not relabeled as a security
 result. `tapid-policy` continues to own policy decisions. No new policy or CLI provider
-rules are added. Future CLI and Web adapters compose these capabilities.
+rules are added. Future adapters compose these capabilities.
 
 ## Security report contract v2
 
@@ -313,7 +308,7 @@ privacy/cache policy and transport remain prerequisites for later activation.
 The checked-in [v2 fixture](../crates/tapid-attestations/tests/fixtures/advisory-v2.json)
 and independent v2 consumer agree on report identity/revision, classification and
 fix metadata; the frozen v1 schema rejects it. These fixtures do not prove deployed
-Web compatibility. Run:
+service compatibility. Run:
 
 ```text
 node --experimental-strip-types scripts/dev.ts test -p tapid-attestations --test security_evidence_v2 --locked

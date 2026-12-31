@@ -65,8 +65,8 @@ partial instead of silently clean.
 
 ## Alternatives considered
 
-**Wait for signed Tapid Cloud evidence.** Rejected as the only path: Cloud does
-not exist, and audit is useful now. Signed evidence remains the preferred source
+**Wait for signed provider evidence.** Rejected as the only path: no provider
+exists yet, and audit is useful now. Signed evidence remains the preferred source
 once available, and both sources can run in one audit.
 
 **npm's bulk advisory endpoint.** Rejected: it is registry-specific, has no

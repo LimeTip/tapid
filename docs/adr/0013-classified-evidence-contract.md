@@ -18,5 +18,5 @@ The [v2 contract](../security-evidence.md#security-report-contract-v2) distingui
 registry-version advisory and reported-malware coverage from digest-bound artifact
 analysis. Negotiation cannot silently fall back to v1 and lose those semantics.
 Independent offline consumers establish portable interchange only. They do not
-establish deployed Web/Cloud support or provide production trust roots, transport,
+establish deployed service support or provide production trust roots, transport,
 authorization or an enabled audit command.
