@@ -14,6 +14,7 @@ pub(super) struct Inputs {
     manifests: BTreeMap<PathBuf, PackageManifest>,
     files: BTreeMap<PathBuf, Option<String>>,
     registry: Value,
+    selection_policy: String,
     pub policy: tapid_runner::DependencyLifecyclePolicy,
     pub config: crate::registry::RegistryConfig,
     root: PathBuf,
@@ -87,6 +88,7 @@ impl Inputs {
             manifests,
             files,
             registry: routing(&config),
+            selection_policy: config.selection_policy_digest(),
             config,
             policy,
             root,
@@ -139,6 +141,7 @@ impl Inputs {
                 return Err(changed());
             }
         }
+        let config = crate::registry::RegistryConfig::load(&self.root).map_err(|_| changed())?;
         let mut members = BTreeMap::new();
         let workspace = Workspace::discover_bounded_with_member_source(
             &self.root,
@@ -162,8 +165,8 @@ impl Inputs {
                     .map(|m| m.path())
                     .collect::<BTreeSet<_>>()
             || members.iter().any(|(p, d)| self.files.get(p) != Some(d))
-            || routing(&crate::registry::RegistryConfig::load(&self.root).map_err(|_| changed())?)
-                != self.registry
+            || routing(&config) != self.registry
+            || config.selection_policy_digest() != self.selection_policy
             || super::super::dependency_scripts::load_policy(&self.root)
                 .map_err(|_| changed())?
                 .digest()
@@ -197,6 +200,7 @@ impl Inputs {
         json!({"schema_version":1,"root_manifest":identity(&self.root.join("package.json")),"selected_manifest":identity(target),"workspace":members,
             "lock":match &self.lock { Some(bytes) => json!({"state":"present","digest":digest_bytes(bytes)}),None => json!({"state":"absent"}) },
             "registry":{"identity_kind":"semantic_configuration","routing":self.registry},
+            "selection_policy":{"identity_kind":"semantic_configuration","digest":self.selection_policy},
             "lifecycle_policy":if self.files[&self.root.join("tapid.lifecycle.toml")].is_some() { json!({"state":"present","identity_kind":"exact_source","digest":self.policy.digest()}) } else { json!({"state":"absent_default_deny"}) },
             "operation":{"mode":mode_name,"update":update,"allow_unverified_registry_artifacts":allow_unverified},
             "target":format!("{}/{}/{}",std::env::consts::OS,std::env::consts::ARCH,online::current_libc().unwrap_or("unspecified")),

@@ -98,8 +98,9 @@ fn a_malware_report_stands_when_the_rest_of_the_query_goes_unanswered() {
     });
     let [lodash, react] = <[_; 2]>::try_from(packages()).unwrap();
     assert_eq!(answer.answered[&lodash], ["MAL-2025-1"]);
+    // OSV did answer, so only this one version is left open.
     assert!(!answer.answered.contains_key(&react));
-    assert_eq!(answer.error, Some(OnlineError::InvalidResponse));
+    assert_eq!(answer.error, None);
 
     // A later batch fails after an earlier one named malware.
     let many: Vec<_> = (0..1001)

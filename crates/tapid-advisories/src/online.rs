@@ -119,9 +119,10 @@ fn query_batch(
 /// packages in the same query went unanswered.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct MalwareAnswer {
-    /// `MAL-` record ids per version that OSV answered for; empty means none.
+    /// `MAL-` record ids per version that OSV answered for; empty means none. A
+    /// requested version that is absent has no usable answer, also without an `error`.
     pub answered: BTreeMap<(String, String), Vec<String>>,
-    /// Why the remaining versions have no answer.
+    /// Why the service failed for every version it had not answered yet.
     pub error: Option<OnlineError>,
 }
 
@@ -152,7 +153,6 @@ pub fn query_npm_malware(
                 .collect();
             // A further page could still name malware, so silence is not an answer.
             if ids.is_empty() && result.next_page_token.is_some() {
-                answer.error = Some(OnlineError::InvalidResponse);
                 continue;
             }
             answer.answered.insert(package.clone(), ids);

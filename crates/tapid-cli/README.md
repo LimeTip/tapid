@@ -340,9 +340,10 @@ A malicious version built by the package's own compromised workflow is not detec
 Every install, add, update, `ci` and tool install asks [OSV](https://osv.dev) whether a
 selected version is reported as malware (a `MAL-` record). The rule is on by default.
 A reported version is left out of a new selection, so another version is used or the
-install fails. If a lockfile already selects it, the install stops with
+install fails. Replaying a lockfile that already selects it stops with
 `POLICY_KNOWN_MALWARE` before anything is downloaded; `tapid update` selects other
-versions.
+versions. An install that resolves again because `package.json` changed selects another
+version instead.
 
 ```toml
 [policy.malware]
@@ -425,6 +426,8 @@ may read those credentials. `operation` records mode, update selection/save poli
 and integrity compatibility; `target` records OS, architecture and libc.
 `lifecycle_policy` distinguishes absent/default-deny from a present policy's
 exact-source identity; approvals, environment values and raw policy are not emitted.
+`selection_policy` is one digest of the committed release-age, provenance and
+known-malware rules, including their exceptions.
 
 Covered inputs and workspace membership are rechecked before success; observable
 changes fail with `PROJECT_CHANGED`. This is a non-atomic observation without an

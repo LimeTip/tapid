@@ -541,6 +541,19 @@ impl RegistryConfig {
         })
     }
 
+    /// The committed rules that decide which versions may be selected, so a preview
+    /// notices when they change. Exception reasons stay out of the text it prints.
+    pub(crate) fn selection_policy_digest(&self) -> String {
+        let rules = serde_json::to_vec(&(
+            &self.release_age,
+            &self.provenance,
+            &self.malware,
+            self.organization_required,
+        ))
+        .expect("policy serialization");
+        crate::filesystem::atomic::digest_bytes(&rules)
+    }
+
     /// Return configured origins in route order, retaining repeated origins.
     pub(crate) fn configured_origins(&self) -> Vec<String> {
         self.routes

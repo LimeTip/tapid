@@ -57,6 +57,7 @@ fn render(result: &Result<InstallReport, OperationFailure>, mut edits: Value) ->
         .expect("truncation list")
         .extend(truncated.into_iter().map(Value::String));
     if let Ok(report) = result {
+        super::dependency::policy_rules(&mut output, report);
         super::dependency::candidate_exclusions(&mut output, &report.candidate_exclusions);
     }
     let fields = output["truncated_fields"]

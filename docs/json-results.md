@@ -193,7 +193,7 @@ Each package entry contains `key`, `source`, `name`, `version`, `integrity`, `de
 
 Each reason contains `graph` of `before` or `after`, `relation` of `direct` for a graph root or `dependency` for a parent edge, `parent` as the parent package key or null for roots, `dependency` as the incoming name, and `requirement` as an available requirement or null. These are selection edges in the indicated graph, not API compatibility claims. Existing lockfile transitive edges do not preserve their original dependency kind or declared range; unavailable ranges remain null rather than presenting reconstructed exact pins as declared requirements.
 
-`effects` contains `network_allowed`, `malware_check_requested`, `metadata_source`, `metadata_lookups`, `artifact_requests`, `cache_reads`, `cache_writes`, `project_writes`, `recovery`, and `scripts`. `network_allowed` describes permission to fetch registry metadata, not proof that a request occurred. `malware_check_requested` is true when package names and versions were sent to OSV, which also happens with `--frozen`. `metadata_source` is `registry`, `fixture`, or `lockfile`; `metadata_lookups` counts package metadata retrievals, not individual HTTP requests. Successful metadata is reused by source and actual package name within one graph operation; reuse by another consumer does not increment the count. A matching online lock can produce zero lookups even when network access is allowed. Fixtures and offline/frozen inspection forbid registry access. `artifact_requests` is always 0, and the remaining effect flags are always false. Cache fields refer to the package store, not reading the project's lockfile.
+`effects` contains `network_allowed`, `malware_check_requested`, `metadata_source`, `metadata_lookups`, `artifact_requests`, `cache_reads`, `cache_writes`, `project_writes`, `recovery`, and `scripts`. `network_allowed` describes permission to fetch registry metadata, not proof that a request occurred. `malware_check_requested` is true when a request with package names and versions was made to OSV, whether or not it was answered, which also happens with `--frozen`. `metadata_source` is `registry`, `fixture`, or `lockfile`; `metadata_lookups` counts package metadata retrievals, not individual HTTP requests. Successful metadata is reused by source and actual package name within one graph operation; reuse by another consumer does not increment the count. A matching online lock can produce zero lookups even when network access is allowed. Fixtures and offline/frozen inspection forbid registry access. `artifact_requests` is always 0, and the remaining effect flags are always false. Cache fields refer to the package store, not reading the project's lockfile.
 
 Previews do not create an activation lock, recover transactions, access the package store, fetch artifacts, or run scripts. Pending recovery fails without attempting recovery. `install --dry-run --offline` and `--frozen` inspect a matching validated lock without establishing that its artifacts are cached. Previews requiring copied file/Git resolution or imported npm locks fail explicitly. Artifact availability, archive validity, lifecycle outputs, and later installation success remain unverified. A later command reads current inputs and may resolve different metadata.
 
@@ -831,6 +831,8 @@ remain authoritative, including a failure after commit. Validation errors carry
 `errors[].context.edit_indices` when the offending edit is known; conflicts
 identify both indices. A decoding failure has no accepted edit records.
 
+`data.policy.rules` reports the active rules, as for an install.
+
 `data.graph` compares the actual before/after installation locks without another
 resolution. Its `changes` array contains `kind: "package"` and `kind: "workspace"`
 records with an exact lock `identity` and `action` (`added`, `removed`, or
@@ -910,10 +912,11 @@ for dry runs too. `private_count` counts packages kept from OSV because they may
 `locked` is true when `tapid.lock` had already selected the version, so it may have been
 installed. A held-back candidate can appear under `candidate_exclusions` with reason `known_malware`.
 
-A lockfile that selects a reported version fails with `POLICY_KNOWN_MALWARE`. The error's
+In `enforce` mode, replaying a lockfile that selects a reported version fails with
+`POLICY_KNOWN_MALWARE` unless an unexpired exception allows that version. The error's
 `context.package` names the first one and `context.candidate_exclusions` lists up to 100.
-With `when-unavailable = "stop"`, a missing answer fails with
-`POLICY_SECURITY_EVIDENCE_UNAVAILABLE`.
+In `enforce` mode with `when-unavailable = "stop"`, a missing answer from OSV fails with
+`POLICY_SECURITY_EVIDENCE_UNAVAILABLE`. Offline installs ask nothing, so they do not.
 
 ## Provenance policy report
 

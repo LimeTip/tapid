@@ -372,10 +372,7 @@ fn inspect(
         root_changes,
         effects: Effects {
             network_allowed: !offline && !frozen && fixture.is_none(),
-            malware_check_requested: evidence == super::malware::Evidence::Live
-                && malware
-                    .as_ref()
-                    .is_some_and(|report| report.evaluated + report.unchecked_count > 0),
+            malware_check_requested: config.malware_check().asked(),
             metadata_source,
             metadata_lookups,
             artifact_requests: 0,
@@ -473,6 +470,9 @@ mod tests {
             "routing",
             "valid_routing",
             "valid_policy",
+            "malware_policy",
+            "release_age_policy",
+            "provenance_policy",
             "recovery",
             "policy",
             "unreadable",
@@ -548,6 +548,15 @@ mod tests {
                             .write(
                                 "tapid.toml",
                                 b"[registries.default]\nurl='https://mirror.example'\n",
+                            )
+                            .unwrap();
+                    }
+                    "malware_policy" | "release_age_policy" | "provenance_policy" => {
+                        let rule = mutation.trim_end_matches("_policy").replace('_', "-");
+                        project
+                            .write(
+                                "tapid.toml",
+                                format!("[policy.{rule}]\nmode='off'\n").as_bytes(),
                             )
                             .unwrap();
                     }
