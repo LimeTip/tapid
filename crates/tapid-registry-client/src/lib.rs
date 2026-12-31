@@ -15,7 +15,7 @@ mod transport;
 pub use artifact::download_artifact;
 pub use client::{RegistryClient, RegistryTransport};
 pub use errors::{ClientError, MetadataError, RegistryClientError, TransportError};
-pub use host_program::host_program_directories;
+pub use host_program::{find_host_program, host_program_directories};
 pub use jsr::{JsrRegistry, jsr_dependency_name, validate_jsr_artifact_manifest};
 pub use models::{
     FetchMode, PackageMetadata, RawPackageMetadata, RawRegistrySnapshot, RegistryArtifact,

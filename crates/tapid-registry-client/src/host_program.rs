@@ -22,6 +22,29 @@ pub fn host_program_directories(path: Option<&OsStr>) -> impl Iterator<Item = Pa
         })
 }
 
+/// Finds `name` in [`host_program_directories`], passing over files that cannot be
+/// executed, as a normal `PATH` lookup does.
+pub fn find_host_program(path: Option<&OsStr>, name: &str) -> Option<PathBuf> {
+    let file = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    host_program_directories(path)
+        .map(|directory| directory.join(&file))
+        .find(|candidate| is_executable(candidate))
+}
+
+fn is_executable(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| {
+        #[cfg(unix)]
+        let executable = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111;
+        #[cfg(not(unix))]
+        let executable = 1;
+        metadata.is_file() && executable != 0
+    })
+}
+
 fn in_node_modules(path: &Path) -> bool {
     path.components()
         .any(|part| part.as_os_str().eq_ignore_ascii_case("node_modules"))
@@ -56,6 +79,26 @@ mod tests {
             [system]
         );
         assert_eq!(host_program_directories(None).count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_executed_does_not_hide_a_later_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = tapid_test_support::TempProject::new("host-program-mode").unwrap();
+        let [first, second] = ["first", "second"].map(|name| project.path().join(name));
+        for (directory, mode) in [(&first, 0o644), (&second, 0o755)] {
+            fs::create_dir_all(directory).unwrap();
+            let program = directory.join("tool");
+            fs::write(&program, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        assert_eq!(
+            find_host_program(Some(&path), "tool"),
+            Some(second.join("tool"))
+        );
+        assert_eq!(find_host_program(Some(first.as_os_str()), "tool"), None);
     }
 
     #[cfg(unix)]

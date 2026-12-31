@@ -191,15 +191,9 @@ fn run_with_deadline(
 }
 
 fn git_program() -> Result<PathBuf, String> {
-    for directory in crate::host_program_directories(std::env::var_os("PATH").as_deref()) {
-        let candidate = directory.join(if cfg!(windows) { "git.exe" } else { "git" });
-        if let Ok(path) = fs::canonicalize(candidate)
-            && path.is_file()
-        {
-            return Ok(path);
-        }
-    }
-    Err("git executable is required for HTTPS Git dependencies".into())
+    crate::find_host_program(std::env::var_os("PATH").as_deref(), "git")
+        .and_then(|program| fs::canonicalize(program).ok())
+        .ok_or_else(|| "git executable is required for HTTPS Git dependencies".into())
 }
 
 fn git_command(program: &Path, scratch: &Path, empty_config: &Path) -> Command {

@@ -46,10 +46,7 @@ pub(crate) fn curl_fetch_args(url: &str, max_bytes: usize) -> Vec<String> {
 }
 
 fn curl_program() -> Result<std::path::PathBuf, ReleaseError> {
-    let name = if cfg!(windows) { "curl.exe" } else { "curl" };
-    tapid_registry_client::host_program_directories(std::env::var_os("PATH").as_deref())
-        .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
+    tapid_registry_client::find_host_program(std::env::var_os("PATH").as_deref(), "curl")
         .ok_or_else(|| {
             ReleaseError::Fetch(
                 "HTTPS transport unavailable: PATH has no curl outside node_modules".into(),
