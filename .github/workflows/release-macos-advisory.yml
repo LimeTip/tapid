@@ -128,8 +128,22 @@ jobs:
           test "$("$install_dir/tapid" --version)" = "tapid $version"
           "$install_dir/tapid" --help >/dev/null
           "$install_dir/tapid" __verify-release-record "$assets/tapid-release-v1.tsv" "$assets/tapid-release-v1.tsv.sig"
+      - name: Prepare the check for a newer release
+        # The default commands install the latest release, which can change while the job waits for a Mac.
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/compare-binary.sh" <<'SCRIPT'
+          set -euo pipefail
+          # Succeed when the binary is the selected release's, or when a newer release replaced the selection.
+          if cmp "$1" "$RUNNER_TEMP/archive/tapid"; then exit 0; fi
+          latest="$(gh api repos/LimeTip/tapid/releases/latest --jq .tag_name)"
+          if [ "$SELECTED_BY_HAND" = true ] || [ "$latest" = "$RELEASE_TAG" ]; then exit 1; fi
+          echo "SUPERSEDED=true" >> "$GITHUB_ENV"
+          echo "$latest replaced $RELEASE_TAG during this run, so the rest was skipped. A later run tests $latest." | tee -a "$GITHUB_STEP_SUMMARY"
+          SCRIPT
       - name: Install with the documented command
         env:
+          GH_TOKEN: ${{ github.token }}
           SELECTED_BY_HAND: ${{ inputs.release_tag != '' }}
         shell: bash
         run: |
@@ -148,10 +162,12 @@ jobs:
           fi
           installer "$url" | clean bash -s -- ${options[@]+"${options[@]}"}
           # Identical bytes prove the prebuilt archive was installed rather than a local source build.
-          cmp "$RUNNER_TEMP/home/.local/bin/tapid" "$RUNNER_TEMP/archive/tapid"
+          bash "$RUNNER_TEMP/compare-binary.sh" "$RUNNER_TEMP/home/.local/bin/tapid"
+          if grep -qx SUPERSEDED=true "$GITHUB_ENV"; then exit 0; fi
           # A new terminal must find the command.
           test "$(env -i HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin TERM=dumb /bin/zsh -lic 'tapid --version')" = "tapid ${RELEASE_TAG#v}"
       - name: Run the published quickstart
+        if: ${{ env.SUPERSEDED != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -162,8 +178,10 @@ jobs:
             --expected-version "tapid ${RELEASE_TAG#v}" --release-tag "$RELEASE_TAG" --release-source-sha "$RELEASE_SHA" \
             --report "$RUNNER_TEMP/quickstart.json"
       - name: Create the root-script fixture
+        if: ${{ env.SUPERSEDED != 'true' }}
         run: node tests/fixtures/create_consumer_project.js
       - name: Check install, script blocking and the macOS sandbox
+        if: ${{ env.SUPERSEDED != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -172,7 +190,10 @@ jobs:
       - name: Upgrade from the previous release
         id: upgrade
         # `tapid upgrade` always installs the latest release.
-        if: ${{ needs.select.outputs.previous_tag != '' && inputs.release_tag == '' }}
+        if: ${{ env.SUPERSEDED != 'true' && needs.select.outputs.previous_tag != '' && inputs.release_tag == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELECTED_BY_HAND: false
         shell: bash
         run: |
           set -euo pipefail
@@ -182,8 +203,9 @@ jobs:
             | env -i HOME="$RUNNER_TEMP/previous-home" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/zsh bash -s -- --version "$PREVIOUS_TAG"
           test "$("$previous" --version)" = "tapid ${PREVIOUS_TAG#v}"
           HOME="$RUNNER_TEMP/previous-home" "$previous" upgrade
-          cmp "$previous" "$RUNNER_TEMP/archive/tapid"
+          bash "$RUNNER_TEMP/compare-binary.sh" "$previous"
       - name: Summarize
+        if: ${{ env.SUPERSEDED != 'true' }}
         env:
           UPGRADE_OUTCOME: ${{ steps.upgrade.outcome }}
         shell: bash
@@ -201,7 +223,7 @@ jobs:
       - name: Record that this release passed
         # The scheduled run looks for this artifact and stops once it exists. A run for a release selected by hand
         # skips the upgrade, so it does not count.
-        if: ${{ inputs.release_tag == '' }}
+        if: ${{ env.SUPERSEDED != 'true' && inputs.release_tag == '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: apple-silicon-install-${{ needs.select.outputs.tag }}

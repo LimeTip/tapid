@@ -936,3 +936,35 @@ esac
   // The pass marker is the last step, so a failed check can never record success.
   assert(advisory.lastIndexOf("- name:") === advisory.indexOf("- name: Record that this release passed"));
 });
+
+test("the advisory Apple Silicon run tells a newer release from a wrong binary", async () => {
+  const advisory = await text(".github/workflows/release-macos-advisory.yml");
+  const start = advisory.indexOf("<<'SCRIPT'\n") + "<<'SCRIPT'\n".length;
+  const script = advisory.slice(start, advisory.indexOf("\n          SCRIPT\n", start)).split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  const directory = await mkdtemp(join(tmpdir(), "tapid-advisory-"));
+  /** Run the real comparison with a fixed latest release. */
+  const compare = async (binary: string, latest: string, byHand = false) => {
+    const environment = join(directory, "environment");
+    await writeFile(environment, "");
+    await writeFile(join(directory, "binary"), binary);
+    await writeFile(join(directory, "gh"), `#!/bin/sh\necho ${latest}\n`, { mode: 0o755 });
+    const result = spawnSync("bash", ["-c", script, "compare", join(directory, "binary")], {
+      encoding: "utf8",
+      env: { PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory, GITHUB_ENV: environment, GITHUB_STEP_SUMMARY: join(directory, "summary"), RELEASE_TAG: "v0.0.9", SELECTED_BY_HAND: String(byHand) },
+    });
+    return [result.status, await readFile(environment, "utf8")];
+  };
+  try {
+    await mkdir(join(directory, "archive"));
+    await writeFile(join(directory, "archive", "tapid"), "selected");
+    deepEqual(await compare("selected", "v0.0.10"), [0, ""]);
+    deepEqual(await compare("other", "v0.0.9"), [1, ""]);
+    deepEqual(await compare("other", "v0.0.10"), [0, "SUPERSEDED=true\n"]);
+    deepEqual(await compare("other", "v0.0.10", true), [1, ""]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+  // Everything after a superseded comparison is skipped, the pass marker above all.
+  const later = advisory.slice(advisory.indexOf("- name: Run the published quickstart")).split("- name: ").slice(1);
+  for (const step of later) assert(step.includes("env.SUPERSEDED != 'true'"), step);
+});
