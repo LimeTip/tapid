@@ -9,9 +9,9 @@
 
 Pure parsing, validation, and deterministic serialization for the selected npm-compatible `package.json` fields.
 
-The crate validates required `name` and `version`, optional `private`, `description`, and `license`, string-valued dependency maps, string-valued `scripts`, and package executable metadata. `bin` accepts either a string target or an object of command names to relative targets. Commands and targets are validated and exposed in deterministic order. Absolute, traversal, malformed, and unsupported bin values are rejected.
+The crate validates `name`, `version`, optional `private`, string-valued dependency maps, string-valued `scripts`, and package executable metadata. `bin` accepts either a string target or an object of command names to relative targets. Commands and targets are validated and exposed in deterministic order. Absolute, traversal, malformed, and unsupported bin values are rejected.
 
-`PackageManifest::parse` accepts document text and `to_json` emits stable JSON with sorted map keys. Archive extraction, link creation, and process execution are owned by other crates and the CLI.
+`PackageManifest::parse` reads a project, which may omit `name` and `version`; workspace members need a `name`. `PackageManifest::parse_dependency` reads an installed or copied package, which needs both, and ignores its `overrides`. A `description` or `license` that is not a string, such as the license object of older packages, is preserved but not interpreted. `parse` accepts document text and `to_json` emits stable JSON with sorted map keys. Archive extraction, link creation, and process execution are owned by other crates and the CLI.
 
 `ManifestError::diagnostic` accepts the same input and returns the failed field,
 map key, expected constraint, and observed JSON type. It does not copy arbitrary

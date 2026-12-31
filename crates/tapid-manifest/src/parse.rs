@@ -7,8 +7,13 @@ use std::{
 };
 use tapid_core::PackageName;
 
+/// Stands in for the name of a project that declares none.
+const UNNAMED_PROJECT: &str = "unnamed-project";
+
 impl PackageManifest {
-    /// Parses and validates a UTF-8 `package.json` document.
+    /// Parses and validates a UTF-8 `package.json` document of a project.
+    ///
+    /// npm installs a project that has no name or version, which only publishing needs.
     pub fn parse(input: &str) -> Result<Self, ManifestError> {
         Self::parse_with(input, true)
     }
@@ -25,19 +30,25 @@ impl PackageManifest {
     fn parse_with(input: &str, root_project: bool) -> Result<Self, ManifestError> {
         let value: Value = serde_json::from_str(input).map_err(ManifestError::InvalidJson)?;
         let object = value.as_object().ok_or(ManifestError::RootMustBeObject)?;
-        let name = required_string(object, "name")?;
         let private = optional_bool(object, "private")?;
-        // npm, yarn and pnpm accept a private manifest (typically a workspace
-        // root) with no version. Use a placeholder in memory and omit it again
-        // on serialization. Public manifests still require a version.
-        let declared_version = match object.get("version") {
-            None if private => None,
-            _ => Some(required_string(object, "version")?),
+        // Use placeholders in memory and omit them again on serialization.
+        let declared = |key: &'static str| match object.get(key) {
+            None if root_project => Ok(None),
+            _ => required_string(object, key).map(Some),
         };
-        let mut manifest = Self::new(name, declared_version.unwrap_or("0.0.0"), private)?;
-        manifest.version_declared = declared_version.is_some();
-        manifest.description = optional_string(object, "description")?;
-        manifest.license = optional_string(object, "license")?;
+        let name = declared("name")?;
+        let version = declared("version")?;
+        let mut manifest = Self::new(
+            name.unwrap_or(UNNAMED_PROJECT),
+            version.unwrap_or("0.0.0"),
+            private,
+        )?;
+        manifest.name_declared = name.is_some();
+        manifest.version_declared = version.is_some();
+        // Descriptive only. Older packages publish an object or a list as `license`, so
+        // another type stays in `extra` instead of being an error.
+        manifest.description = descriptive_string(object, "description");
+        manifest.license = descriptive_string(object, "license");
         if let Some(value) = object.get("dependencies") {
             manifest.dependencies = parse_string_map(value, "dependencies", true)?;
         }
@@ -63,8 +74,6 @@ impl PackageManifest {
             "name",
             "version",
             "private",
-            "description",
-            "license",
             "dependencies",
             "devDependencies",
             "optionalDependencies",
@@ -75,7 +84,10 @@ impl PackageManifest {
         ];
         manifest.extra = object
             .iter()
-            .filter(|(key, _)| !known_fields.contains(&key.as_str()))
+            .filter(|(key, value)| match key.as_str() {
+                "description" | "license" => !value.is_string(),
+                key => !known_fields.contains(&key),
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         Ok(manifest)
@@ -181,17 +193,11 @@ fn optional_bool(
         Some(value) => value.as_bool().ok_or(ManifestError::ExpectedBoolean(key)),
     }
 }
-fn optional_string(
+fn descriptive_string(
     object: &serde_json::Map<String, Value>,
     key: &'static str,
-) -> Result<Option<String>, ManifestError> {
-    match object.get(key) {
-        None => Ok(None),
-        Some(value) => value
-            .as_str()
-            .map(|v| Some(v.to_owned()))
-            .ok_or(ManifestError::ExpectedString(key)),
-    }
+) -> Option<String> {
+    object.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 fn parse_string_map(
     value: &Value,

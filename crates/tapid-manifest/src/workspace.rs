@@ -196,6 +196,15 @@ impl Workspace {
                     diagnostic: Box::new(error.diagnostic(&text)),
                     error: Box::new(error),
                 })?;
+            if !manifest.name_declared {
+                // Other members and `--workspace` refer to a member by its name.
+                let error = crate::ManifestError::RequiredString("name");
+                return Err(crate::WorkspaceError::Manifest {
+                    path: canonical,
+                    diagnostic: Box::new(error.diagnostic(&text)),
+                    error: Box::new(error),
+                });
+            }
             if !names.insert(manifest.name().to_string()) {
                 return Err(
                     format!("duplicate workspace package name '{}'", manifest.name()).into(),

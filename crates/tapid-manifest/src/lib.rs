@@ -449,16 +449,55 @@ mod tests {
     }
 
     #[test]
-    fn requires_version_for_non_private_manifests() {
-        assert!(PackageManifest::parse(r#"{"name":"app"}"#).is_err());
-        assert!(PackageManifest::parse(r#"{"name":"app","private":false}"#).is_err());
-        assert!(PackageManifest::parse(r#"{"name":"app","private":true,"version":1}"#).is_err());
+    fn projects_may_omit_name_and_version_but_dependencies_may_not() {
+        for input in [
+            r#"{"name":"app"}"#,
+            r#"{"version":"1.0.0"}"#,
+            r#"{"dependencies":{"react":"19"}}"#,
+        ] {
+            let manifest = PackageManifest::parse(input).unwrap();
+            let updated = manifest.with_dependency("react", "19.1.0").unwrap();
+            let original: serde_json::Value = serde_json::from_str(input).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&updated.to_json()).unwrap();
+            assert_eq!(value.get("name"), original.get("name"));
+            assert_eq!(value.get("version"), original.get("version"));
+            assert!(PackageManifest::parse_dependency(input).is_err());
+        }
+        assert!(PackageManifest::parse(r#"{"name":"app","version":1}"#).is_err());
+        assert!(PackageManifest::parse(r#"{"name":1,"version":"1.0.0"}"#).is_err());
+    }
+
+    #[test]
+    fn legacy_license_and_description_forms_are_preserved_without_interpretation() {
+        let input = r#"{"name":"old","version":"1.0.0","bin":"cli.js","description":["a"],"license":{"type":"MIT","url":"https://example.test"}}"#;
+        for manifest in [
+            PackageManifest::parse(input).unwrap(),
+            PackageManifest::parse_dependency(input).unwrap(),
+        ] {
+            assert_eq!(manifest.license(), None);
+            assert_eq!(manifest.bin().unwrap().targets().len(), 1);
+            let value: serde_json::Value = serde_json::from_str(&manifest.to_json()).unwrap();
+            assert_eq!(value["license"]["type"], "MIT");
+            assert_eq!(value["description"], serde_json::json!(["a"]));
+        }
+    }
+
+    #[test]
+    fn workspace_members_still_need_a_name() {
+        let project = tapid_test_support::TempProject::new("workspace-unnamed").unwrap();
+        project
+            .write("package.json", br#"{"workspaces":["packages/*"]}"#)
+            .unwrap();
+        project
+            .write("packages/a/package.json", br#"{"version":"1.0.0"}"#)
+            .unwrap();
+        let error = Workspace::discover(project.path()).unwrap_err();
+        assert!(error.contains("'name' must be a string"), "{error}");
     }
 
     #[test]
     fn rejects_malformed_and_invalid_documents() {
         assert!(PackageManifest::parse("not json").is_err());
-        assert!(PackageManifest::parse(r#"{"version":"1.0.0"}"#).is_err());
         assert!(PackageManifest::parse(r#"{"name":"app","version":"1"}"#).is_err());
     }
 

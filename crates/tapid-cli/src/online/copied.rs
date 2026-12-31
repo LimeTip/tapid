@@ -164,7 +164,7 @@ fn record(source: PackageSource, bytes: Vec<u8>) -> Result<PackageRecord, Operat
             .map_err(|_| "copied package requires a regular package.json no larger than 1 MiB")?;
     let text =
         std::str::from_utf8(&manifest_bytes).map_err(|_| "copied package.json is not UTF-8")?;
-    let manifest = PackageManifest::parse(text)
+    let manifest = PackageManifest::parse_dependency(text)
         .map_err(|error| OperationalError::from_source(ErrorKind::Manifest, error))?;
     let platform_json: serde_json::Value =
         serde_json::from_str(text).map_err(|_| "invalid copied package.json")?;
