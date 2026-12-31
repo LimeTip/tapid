@@ -28,6 +28,8 @@ mod dependency_edits_tests;
 mod explain_tests;
 #[path = "cli_cases/lifecycle_reporting.rs"]
 mod lifecycle_reporting_tests;
+#[path = "cli_cases/malware.rs"]
+mod malware_tests;
 #[path = "cli_cases/run_permissions.rs"]
 mod run_permission_tests;
 

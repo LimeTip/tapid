@@ -33,6 +33,7 @@ pub(crate) struct ManifestEdit<'a> {
 pub(crate) struct InstallReport {
     pub(crate) release_age: Option<tapid_policy::release_age::ReleaseAgeReport>,
     pub(crate) provenance: Option<Box<tapid_policy::provenance::ProvenanceReport>>,
+    pub(crate) malware: Option<Box<tapid_policy::malware::MalwareReport>>,
     pub(crate) candidate_exclusions: crate::application::outcome::CandidateExclusions,
     pub(crate) package_count: usize,
     pub(crate) replayed: bool,
@@ -389,18 +390,27 @@ pub(crate) fn run_with_execution(
     }
     let release_age_sink = overrides.release_age_sink.clone();
     let provenance_sink = overrides.provenance_sink.clone();
+    let malware_check = overrides.malware_check.clone();
     match perform_install(&mut session, request, overrides, report_replay_progress) {
-        Ok((package_count, replayed)) => Ok(InstallReport {
-            release_age: release_age_sink
-                .report()
-                .map(|report| with_advisory_hints(report, &session.outcome.project_dir)),
-            provenance: provenance_sink.report().map(Box::new),
-            candidate_exclusions: session.candidate_exclusions,
-            package_count,
-            replayed,
-            package_changes: session.package_changes,
-            outcome: session.outcome,
-        }),
+        Ok((package_count, replayed)) => {
+            let malware = malware_check.report();
+            session
+                .outcome
+                .warnings
+                .extend(malware.as_ref().and_then(super::malware::not_checked));
+            Ok(InstallReport {
+                release_age: release_age_sink
+                    .report()
+                    .map(|report| with_advisory_hints(report, &session.outcome.project_dir)),
+                provenance: provenance_sink.report().map(Box::new),
+                malware: malware.map(Box::new),
+                candidate_exclusions: session.candidate_exclusions,
+                package_count,
+                replayed,
+                package_changes: session.package_changes,
+                outcome: session.outcome,
+            })
+        }
         Err(error) => Err(session.fail(error)),
     }
 }
@@ -453,6 +463,7 @@ fn load_reporting_config(
     Ok(crate::registry::RegistryConfig::load(project_dir)?
         .with_release_age_sink(&overrides.release_age_sink)
         .with_provenance_sink(&overrides.provenance_sink)
+        .with_malware_check(&overrides.malware_check)
         .with_fix_index(overrides.fix_index.clone()))
 }
 
@@ -968,7 +979,8 @@ fn perform_install(
                 .context(format!("invalid lockfile {}", lock_path.display()))
         })?;
     let registry_config = crate::registry::RegistryConfig::load(&project_dir)
-        .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
+        .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?
+        .with_malware_check(&overrides.malware_check);
     let workspace = online::workspace_materialization(&project_dir, &registry_config)?;
     if !online::workspace_matches_lock(&workspace, &lock) {
         return Err(
@@ -996,6 +1008,11 @@ fn perform_install(
     if ci {
         online::validate_locked_artifact_sources(&lock, registry_fixture)?;
     }
+    registry_config.malware_check().require_clean_lock(
+        &registry_config,
+        &lock,
+        super::malware::Evidence::of(offline, registry_fixture.is_some()),
+    )?;
     store.recover_transactions().map_err(|error| {
         OperationalError::from(error).context("cannot prepare shared store for recovery")
     })?;

@@ -51,6 +51,7 @@ pub(crate) struct PackageChange {
 #[derive(Debug, Serialize)]
 pub(crate) struct Effects {
     network_allowed: bool,
+    malware_check_requested: bool,
     metadata_source: &'static str,
     metadata_lookups: usize,
     artifact_requests: usize,
@@ -67,6 +68,8 @@ pub(crate) struct PreviewReport {
     pub candidate_exclusions: crate::application::outcome::CandidateExclusions,
     #[serde(skip)]
     pub outcome: OperationOutcome,
+    #[serde(skip)]
+    pub malware: Option<tapid_policy::malware::MalwareReport>,
     starting_state: serde_json::Value,
     preview_kind: &'static str,
     artifacts_prepared: bool,
@@ -226,6 +229,12 @@ fn inspect(
     } else {
         false
     };
+    let evidence = super::malware::Evidence::of(offline, fixture.is_some());
+    let require_clean = |lock: &Lockfile| {
+        config
+            .malware_check()
+            .require_clean_lock(config, lock, evidence)
+    };
     let (next, metadata_lookups, metadata_source) = if offline || frozen {
         let lock = previous.as_ref().ok_or_else(|| {
             OperationalError::new(
@@ -253,13 +262,12 @@ fn inspect(
                 "locked packages target a different platform; regenerate tapid.lock",
             ));
         }
+        require_clean(lock)?;
         (GraphSnapshot::from_lock(lock)?, 0, "lockfile")
     } else if preserve && matching {
-        (
-            GraphSnapshot::from_lock(previous.as_ref().expect("matching lock"))?,
-            0,
-            "lockfile",
-        )
+        let lock = previous.as_ref().expect("matching lock");
+        require_clean(lock)?;
+        (GraphSnapshot::from_lock(lock)?, 0, "lockfile")
     } else {
         // A preview writes nothing, so it reads cached organization rules without refreshing them.
         let config = &super::organization::apply(
@@ -336,6 +344,10 @@ fn inspect(
         .collect();
     let mut outcome = OperationOutcome::unchanged(project);
     outcome.warnings.extend(organization_warnings);
+    let malware = config.malware_check().report();
+    outcome
+        .warnings
+        .extend(malware.as_ref().and_then(super::malware::not_checked));
     if allow_unverified {
         outcome
             .warnings
@@ -360,6 +372,7 @@ fn inspect(
         root_changes,
         effects: Effects {
             network_allowed: !offline && !frozen && fixture.is_none(),
+            malware_check_requested: config.malware_check().asked(),
             metadata_source,
             metadata_lookups,
             artifact_requests: 0,
@@ -369,6 +382,7 @@ fn inspect(
             recovery: false,
             scripts: false,
         },
+        malware,
         limitations: vec![
             "Artifact availability, archive validity, store contents, and lifecycle outputs are not verified.",
             "This observation is not an executable plan; later commands read current inputs and may resolve different metadata.",
@@ -456,6 +470,9 @@ mod tests {
             "routing",
             "valid_routing",
             "valid_policy",
+            "malware_policy",
+            "release_age_policy",
+            "provenance_policy",
             "recovery",
             "policy",
             "unreadable",
@@ -531,6 +548,15 @@ mod tests {
                             .write(
                                 "tapid.toml",
                                 b"[registries.default]\nurl='https://mirror.example'\n",
+                            )
+                            .unwrap();
+                    }
+                    "malware_policy" | "release_age_policy" | "provenance_policy" => {
+                        let rule = mutation.trim_end_matches("_policy").replace('_', "-");
+                        project
+                            .write(
+                                "tapid.toml",
+                                format!("[policy.{rule}]\nmode='off'\n").as_bytes(),
                             )
                             .unwrap();
                     }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::application::lifecycle::UpdateRequest;
+use crate::application::malware::{Candidate, Evidence};
 
 pub(super) struct ResolvedGraph {
     pub candidate_exclusions: crate::application::outcome::CandidateExclusions,
@@ -391,6 +392,11 @@ pub(super) fn resolve_package_graph(
         signer: source_review::registry_signer(registry_config, &configured_origins),
         answers: BTreeMap::new(),
     };
+    let evidence = Evidence::of(false, fixture.is_some());
+    let locked_names = locked_versions
+        .iter()
+        .map(|(source, name, version)| (source.to_string(), name.to_string(), version.to_string()))
+        .collect::<BTreeSet<PackageRecordKey>>();
     let (resolution, records, candidate_exclusions) = resolution::resolve_with_preferences(
         &roots,
         |parent, dependency| registry_config.registry_for_dependency(parent, dependency),
@@ -401,6 +407,25 @@ pub(super) fn resolve_package_graph(
         registry_config.organization_exceptions(),
         |resolution, records| sources.review(resolution, records),
         |fetched| progress(crate::application::install::Progress::Metadata(fetched)),
+        |selected| {
+            let candidates = selected
+                .into_iter()
+                .map(|(source, name, version)| Candidate {
+                    locked: locked_names.contains(&(source.clone(), name.clone(), version.clone())),
+                    source,
+                    name,
+                    version,
+                })
+                .collect();
+            let refused =
+                registry_config
+                    .malware_check()
+                    .refused(registry_config, candidates, evidence)?;
+            Ok(refused
+                .into_iter()
+                .map(|finding| (NPM.to_owned(), finding.package, finding.version))
+                .collect())
+        },
     )
     .map_err(|mut error| {
         if let Some(context) = &mut error.diagnostic {

@@ -7,16 +7,7 @@ pub(crate) fn installed(report: &InstallReport, operation: &str) -> ExitCode {
     let mut result = envelope(operation, "success", Some(&report.outcome));
     result["data"] = json!({"package_count": report.package_count, "replayed": report.replayed});
     candidate_exclusions(&mut result, &report.candidate_exclusions);
-    let mut rules = Vec::new();
-    if let Some(release_age) = &report.release_age {
-        rules.push(json!(release_age));
-    }
-    if let Some(provenance) = &report.provenance {
-        rules.push(json!(provenance));
-    }
-    if !rules.is_empty() {
-        result["data"]["policy"] = json!({ "rules": rules });
-    }
+    policy_rules(&mut result, report);
     if operation == "update" {
         let mut truncated = Vec::new();
         let changes = report
@@ -55,6 +46,32 @@ pub(crate) fn installed(report: &InstallReport, operation: &str) -> ExitCode {
     fields.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
     fields.dedup();
     emit(result, 0)
+}
+
+/// Report what each active rule did. Exception reasons are free text from the
+/// project, so they are sanitized like other recorded text.
+pub(super) fn policy_rules(result: &mut Value, report: &InstallReport) {
+    let mut rules = Vec::new();
+    if let Some(release_age) = &report.release_age {
+        rules.push(json!(release_age));
+    }
+    if let Some(provenance) = &report.provenance {
+        rules.push(json!(provenance));
+    }
+    if let Some(malware) = &report.malware {
+        rules.push(json!(malware));
+    }
+    if rules.is_empty() {
+        return;
+    }
+    let mut policy = json!({ "rules": rules });
+    let mut truncated = Vec::new();
+    super::status_text(&mut policy, "/data/policy", &mut truncated);
+    result["data"]["policy"] = policy;
+    result["truncated_fields"]
+        .as_array_mut()
+        .expect("truncation list")
+        .extend(truncated.into_iter().map(Value::String));
 }
 
 pub(super) fn candidate_exclusions(

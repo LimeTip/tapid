@@ -128,6 +128,7 @@ pub(super) fn with_exclusions(
     // Read the complete state, not the bounded display sample above.
     let (mut release_age, mut times_unavailable, mut provenance) = (false, false, false);
     let mut source_changed = None;
+    let mut malware = false;
     for ((source, package, _), record) in normalized {
         if (source.as_str(), package.as_str()) != (registry, name) {
             continue;
@@ -147,9 +148,15 @@ pub(super) fn with_exclusions(
                 crate::application::outcome::ExclusionReason::ProvenanceSourceChanged => {
                     source_changed = rejection.detail.as_deref();
                 }
+                crate::application::outcome::ExclusionReason::KnownMalware => malware = true,
                 _ => {}
             }
         }
+    }
+    if malware {
+        summary.push_str(
+            "; malware: versions reported as malware on osv.dev are never selected (POLICY_KNOWN_MALWARE). Choose another version or another package",
+        );
     }
     let exception = |from_organization: bool, rule: &str| {
         if from_organization {

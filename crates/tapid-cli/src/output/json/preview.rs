@@ -8,6 +8,9 @@ pub(crate) fn preview(
 ) -> ExitCode {
     let mut result = envelope(operation, "success", Some(&report.outcome));
     let mut data = serde_json::to_value(report).expect("preview serialization");
+    if let Some(malware) = &report.malware {
+        data["policy"] = json!({ "rules": [malware] });
+    }
     let mut truncated = result["truncated_fields"]
         .as_array()
         .expect("truncation list")

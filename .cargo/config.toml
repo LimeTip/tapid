@@ -9,3 +9,7 @@ jobs = 1
 [env]
 # Tests and `cargo run` must not send a developer's real token. Empty means unset.
 TAPID_ORG_TOKEN = { value = "", force = true }
+# Tests never use the network. Debug builds started by Cargo answer the known-malware
+# check from this value instead of asking OSV; release builds ignore it. To try the
+# live check, run the built binary directly.
+TAPID_TEST_OSV_MALWARE = "clean"

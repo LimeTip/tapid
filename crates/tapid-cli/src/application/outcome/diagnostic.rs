@@ -131,6 +131,7 @@ pub(crate) enum ExclusionReason {
     ProvenanceDowngrade,
     ProvenanceSourceChanged,
     ReleaseAgeTimesUnavailable,
+    KnownMalware,
 }
 
 impl ExclusionReason {
@@ -146,6 +147,7 @@ impl ExclusionReason {
             Self::ProvenanceDowngrade => "provenance_downgrade",
             Self::ProvenanceSourceChanged => "provenance_source_changed",
             Self::ReleaseAgeTimesUnavailable => "release_age_times_unavailable",
+            Self::KnownMalware => "known_malware",
         }
     }
 }

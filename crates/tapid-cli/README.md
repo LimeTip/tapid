@@ -335,6 +335,41 @@ flags. If the comparison is not possible, the version is allowed and the output 
 A malicious version built by the package's own compromised workflow is not detected. See
 [ADR 0022](../../docs/adr/0022-provenance-source-comparison.md).
 
+### Known malware
+
+Every install, add, update, `ci` and tool install asks [OSV](https://osv.dev) whether a
+selected version is reported as malware (a `MAL-` record). The rule is on by default.
+A reported version is left out of a new selection, so another version is used or the
+install fails. Replaying a lockfile that already selects it stops with
+`POLICY_KNOWN_MALWARE` before anything is downloaded; `tapid update` selects other
+versions. An install that resolves again because `package.json` changed selects another
+version instead.
+
+```toml
+[policy.malware]
+mode = "enforce"
+when-unavailable = "stop"
+
+[[policy.malware.exceptions]]
+package = "left-pad"
+version = "1.3.0"
+reason = "false report, reviewed in SEC-12"
+expires = "2027-01-15T00:00:00Z"
+```
+
+`mode` is `enforce`, `warn` or `off`; `off` sends nothing. When OSV gives no answer, the
+install goes on and warns that versions were not checked, unless
+`when-unavailable = "stop"`. `--offline` asks nothing and says so. No flag weakens the
+rule; it changes only in `tapid.toml`. Tool installs always use the default.
+
+Tapid sends the exact names and versions selected from `https://registry.npmjs.org` to
+`api.osv.dev`, which Google runs. It never sends packages from other registries,
+workspace packages, credentials or paths, nor scoped packages whose registry route has a
+`token-env`, because those may be private. OSV data is unsigned and a clean answer does
+not prove that a package is safe. Malware that only GitHub has reported is found by
+`tapid audit --advisory-online`, not here. See
+[ADR 0021](../../docs/adr/0021-known-malware-check.md).
+
 ### Organization rules
 
 An organization can set the release-age and provenance rules once, in the Tapid portal,
@@ -375,7 +410,7 @@ Lockfile impact describes selecting the shown direct version. An unchanged direc
 
 `install`, `add`, `remove`, and `update` accept `--dry-run`. They report declaration edits and a resolved dependency graph, including source-qualified package identities, versions, integrity metadata, dependency edges, and the direct roots or parent edges that select each changed package. A version, peer-context, or platform-context change appears as removal of the old identity and addition of the new one. Named update previews preserve unrelated valid pins and report the resolved save requirements, including the default caret policy for `--latest`. Omitting package names refreshes the whole graph.
 
-A dry run never writes project files, creates an activation lock, recovers transactions, reads or writes the package store, downloads package artifacts, or runs lifecycle scripts. Pending recovery stops the preview. Live resolution may request registry metadata; `--registry-fixture` resolves entirely from local fixture metadata. `install --dry-run --offline` and `--frozen` inspect a matching validated lock without checking whether its artifacts are cached. Output states the network permission, package metadata lookup count, and cache/artifact effects explicitly. A resolved graph does not attest artifact availability, archive validity, generated lifecycle outputs, or the success of a later install. Copied file/Git sources and imported npm locks currently require an ordinary install rather than a resolved preview.
+A dry run never writes project files, creates an activation lock, recovers transactions, reads or writes the package store, downloads package artifacts, or runs lifecycle scripts. Pending recovery stops the preview. Live resolution may request registry metadata; `--registry-fixture` resolves entirely from local fixture metadata. `install --dry-run --offline` and `--frozen` inspect a matching validated lock without checking whether its artifacts are cached; `--frozen` still asks OSV about [known malware](#known-malware). Output states the network permission, package metadata lookup count, and cache/artifact effects explicitly. A resolved graph does not attest artifact availability, archive validity, generated lifecycle outputs, or the success of a later install. Copied file/Git sources and imported npm locks currently require an ordinary install rather than a resolved preview.
 
 `tapid --json add PACKAGE --dry-run` uses the version 1 command envelope with unchanged project state. `data.preview_kind` is `resolved_graph`; `data.declarations` lists section/name/before/after edits, `data.packages` lists package changes and reasons, `data.root_changes` lists root binding changes, and `data.effects` describes this preview's effects. This is an inspection result, not a saved executable plan. A later command reads current inputs and may resolve different metadata.
 
@@ -391,6 +426,8 @@ may read those credentials. `operation` records mode, update selection/save poli
 and integrity compatibility; `target` records OS, architecture and libc.
 `lifecycle_policy` distinguishes absent/default-deny from a present policy's
 exact-source identity; approvals, environment values and raw policy are not emitted.
+`selection_policy` is one digest of the committed release-age, provenance and
+known-malware rules, including their exceptions.
 
 Covered inputs and workspace membership are rechecked before success; observable
 changes fail with `PROJECT_CHANGED`. This is a non-atomic observation without an

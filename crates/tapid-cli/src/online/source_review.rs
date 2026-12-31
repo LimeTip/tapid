@@ -242,8 +242,10 @@ mod tests {
         owners: &[(&str, &str)],
         locked: &[&str],
     ) -> Result<String, String> {
-        select_from(config, "pkg", range, owners, locked, |_| packages.to_vec())
-            .map(|selected| selected[0].trim_start_matches("pkg@").to_owned())
+        select_from(config, "pkg", range, owners, locked, &[], |_| {
+            packages.to_vec()
+        })
+        .map(|selected| selected[0].trim_start_matches("pkg@").to_owned())
     }
 
     fn select_from(
@@ -252,6 +254,7 @@ mod tests {
         range: &str,
         owners: &[(&str, &str)],
         locked: &[&str],
+        malware: &[&str],
         packages: impl Fn(&PackageName) -> Vec<PackageRecord>,
     ) -> Result<Vec<String>, String> {
         let source: PackageSource = NPM.parse().unwrap();
@@ -311,6 +314,12 @@ mod tests {
             config.organization_exceptions(),
             |resolution, records| review.review(resolution, records),
             |_| {},
+            |selected| {
+                Ok(selected
+                    .into_iter()
+                    .filter(|(_, _, version)| malware.contains(&version.as_str()))
+                    .collect())
+            },
         )
         .map(|(resolution, _, _)| {
             resolution
@@ -353,6 +362,25 @@ mod tests {
         ] {
             assert!(error.contains(part), "{part}: {error}");
         }
+    }
+
+    #[test]
+    fn a_held_version_stays_out_after_another_one_is_refused_as_malware() {
+        let packages = [
+            release("1.0.0", 90),
+            release("1.0.1", 40),
+            release("1.0.2", 2),
+        ];
+        let owners = [
+            ("1.0.0", "owner"),
+            ("1.0.1", "owner"),
+            ("1.0.2", "stranger"),
+        ];
+        // 1.0.2 is held first. Refusing 1.0.1 then rebuilds the candidate set.
+        let selected = select_from(&built_in(), "pkg", "^1", &owners, &[], &["1.0.1"], |_| {
+            packages.to_vec()
+        });
+        assert_eq!(selected.unwrap(), ["pkg@1.0.0"]);
     }
 
     #[test]
@@ -439,7 +467,7 @@ mod tests {
         let native = [release("1.0.0", 90), release("1.0.1", 2)];
         let owners = [("1.0.0", "owner"), ("1.0.1", "stranger")];
         let install = |parent: PackageRecord| {
-            select_from(&built_in(), "app", "1.0.0", &owners, &[], |name| {
+            select_from(&built_in(), "app", "1.0.0", &owners, &[], &[], |name| {
                 if name.as_str() == "app" {
                     vec![parent.clone()]
                 } else {

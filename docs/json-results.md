@@ -181,6 +181,7 @@ Ordinary install and mutating lifecycle results contain `data.package_count` and
 | `declarations` | Declaration edits with `section`, `name`, `before`, and `after`; absent requirements are null |
 | `packages` | Package records and graph changes described below |
 | `root_changes` | Changed graph root bindings with `name`, `before`, and `after`; absent bindings are null, present bindings are package keys |
+| `policy` | Known-malware rule report in `rules`, as [below](#known-malware-policy-report); absent while that rule is off |
 | `effects` | Network permission, metadata lookups, and side effects described below |
 | `limitations` | Presentation strings describing unavailable evidence and preview limits |
 
@@ -192,7 +193,7 @@ Each package entry contains `key`, `source`, `name`, `version`, `integrity`, `de
 
 Each reason contains `graph` of `before` or `after`, `relation` of `direct` for a graph root or `dependency` for a parent edge, `parent` as the parent package key or null for roots, `dependency` as the incoming name, and `requirement` as an available requirement or null. These are selection edges in the indicated graph, not API compatibility claims. Existing lockfile transitive edges do not preserve their original dependency kind or declared range; unavailable ranges remain null rather than presenting reconstructed exact pins as declared requirements.
 
-`effects` contains `network_allowed`, `metadata_source`, `metadata_lookups`, `artifact_requests`, `cache_reads`, `cache_writes`, `project_writes`, `recovery`, and `scripts`. `network_allowed` describes permission to fetch registry metadata, not proof that a request occurred. `metadata_source` is `registry`, `fixture`, or `lockfile`; `metadata_lookups` counts package metadata retrievals, not individual HTTP requests. Successful metadata is reused by source and actual package name within one graph operation; reuse by another consumer does not increment the count. A matching online lock can produce zero lookups even when network access is allowed. Fixtures and offline/frozen inspection forbid registry access. `artifact_requests` is always 0, and the remaining effect flags are always false. Cache fields refer to the package store, not reading the project's lockfile.
+`effects` contains `network_allowed`, `malware_check_requested`, `metadata_source`, `metadata_lookups`, `artifact_requests`, `cache_reads`, `cache_writes`, `project_writes`, `recovery`, and `scripts`. `network_allowed` describes permission to fetch registry metadata, not proof that a request occurred. `malware_check_requested` is true when a request with package names and versions was made to OSV, whether or not it was answered, which also happens with `--frozen`. `metadata_source` is `registry`, `fixture`, or `lockfile`; `metadata_lookups` counts package metadata retrievals, not individual HTTP requests. Successful metadata is reused by source and actual package name within one graph operation; reuse by another consumer does not increment the count. A matching online lock can produce zero lookups even when network access is allowed. Fixtures and offline/frozen inspection forbid registry access. `artifact_requests` is always 0, and the remaining effect flags are always false. Cache fields refer to the package store, not reading the project's lockfile.
 
 Previews do not create an activation lock, recover transactions, access the package store, fetch artifacts, or run scripts. Pending recovery fails without attempting recovery. `install --dry-run --offline` and `--frozen` inspect a matching validated lock without establishing that its artifacts are cached. Previews requiring copied file/Git resolution or imported npm locks fail explicitly. Artifact availability, archive validity, lifecycle outputs, and later installation success remain unverified. A later command reads current inputs and may resolve different metadata.
 
@@ -336,7 +337,7 @@ An incompatible-provider result identifies the existing provider declaration:
 }
 ```
 
-Operational codes are `INVALID_REQUEST`, `PROJECT_UNAVAILABLE`, `PROJECT_CHANGED`, `MANIFEST_INVALID`, `MANIFEST_ALREADY_EXISTS`, `MANIFEST_WRITE_FAILED`, `LOCKFILE_INVALID`, `LOCKFILE_MISSING`, `LOCK_MANIFEST_MISMATCH`, `REGISTRY_CONFIGURATION_INVALID`, `REGISTRY_AUTH_MISSING`, `REGISTRY_METADATA_INVALID`, `REGISTRY_METADATA_UNAVAILABLE`, `REGISTRY_TRANSPORT_FAILED`, `RESOLUTION_FAILED`, `PEER_DEPENDENCY_UNSATISFIED`, `INTEGRITY_MISMATCH`, `ARCHIVE_INVALID`, `STORE_FAILED`, `STORE_CONTENT_UNAVAILABLE`, `STORE_BUSY`, `PROJECT_BUSY`, `MATERIALIZATION_FAILED`, `TRANSACTION_FAILED`, `RECOVERY_FAILED`, and `INVALID_DATA`. Protocol codes are `ARGUMENT_INVALID` and `JSON_UNSUPPORTED_COMMAND`. Warning codes are `UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED` and `PREVIOUS_TRANSACTION_RECOVERED`.
+Operational codes are `POLICY_KNOWN_MALWARE`, `INVALID_REQUEST`, `PROJECT_UNAVAILABLE`, `PROJECT_CHANGED`, `MANIFEST_INVALID`, `MANIFEST_ALREADY_EXISTS`, `MANIFEST_WRITE_FAILED`, `LOCKFILE_INVALID`, `LOCKFILE_MISSING`, `LOCK_MANIFEST_MISMATCH`, `REGISTRY_CONFIGURATION_INVALID`, `REGISTRY_AUTH_MISSING`, `REGISTRY_METADATA_INVALID`, `REGISTRY_METADATA_UNAVAILABLE`, `REGISTRY_TRANSPORT_FAILED`, `RESOLUTION_FAILED`, `PEER_DEPENDENCY_UNSATISFIED`, `INTEGRITY_MISMATCH`, `ARCHIVE_INVALID`, `STORE_FAILED`, `STORE_CONTENT_UNAVAILABLE`, `STORE_BUSY`, `PROJECT_BUSY`, `MATERIALIZATION_FAILED`, `TRANSACTION_FAILED`, `RECOVERY_FAILED`, and `INVALID_DATA`. Protocol codes are `ARGUMENT_INVALID` and `JSON_UNSUPPORTED_COMMAND`. Warning codes are `UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED` and `PREVIOUS_TRANSACTION_RECOVERED`.
 
 `PROJECT_CHANGED` means the starting manifest changed after dependency planning or while preparing a preview. Lifecycle commands compare the expected semantic manifest with the current manifest under the project lock before writing an override. This failure uses unchanged state and `retry: "after_correction"`; rerun against current inputs. It does not claim protection against uncooperative writers changing files throughout a transaction.
 
@@ -830,6 +831,8 @@ remain authoritative, including a failure after commit. Validation errors carry
 `errors[].context.edit_indices` when the offending edit is known; conflicts
 identify both indices. A decoding failure has no accepted edit records.
 
+`data.policy.rules` reports the active rules, as for an install.
+
 `data.graph` compares the actual before/after installation locks without another
 resolution. Its `changes` array contains `kind: "package"` and `kind: "workspace"`
 records with an exact lock `identity` and `action` (`added`, `removed`, or
@@ -888,6 +891,32 @@ or reconstruct historical ownership or ordering. Optional operation IDs and dura
 completion records are deferred; no historical operation query is provided. The
 [controlled workflow evaluation](testing.md#bounded-wait-and-lost-response-evaluation)
 does not measure production response-loss frequency.
+
+## Known-malware policy report
+
+`data.policy.rules` has an entry for the rule `malware` while it is active, which is the default:
+
+```json
+{"rule":"malware","mode":"enforce","source":"default","service":"osv","authenticated":false,
+ "when_unavailable":"continue","evaluated":120,"unchecked_count":0,"unchecked_reason":null,
+ "private_count":2,"held_back":1,"rejected":[{"package":"left-pad","version":"1.3.1",
+ "code":"POLICY_KNOWN_MALWARE","advisories":["MAL-2025-1"],"locked":false}],"warned":[],
+ "bypasses":[],"omitted":0}
+```
+
+`evaluated` counts versions OSV answered for. Read it with `unchecked_count`: an empty
+`rejected` list says nothing about unchecked versions. `unchecked_reason` is
+`MALWARE_CHECK_UNAVAILABLE` (no answer), `MALWARE_CHECK_RESPONSE_INVALID`,
+`MALWARE_CHECK_OFFLINE` or `MALWARE_CHECK_FIXTURE`. The first two also appear in `warnings`,
+for dry runs too. `private_count` counts packages kept from OSV because they may be private.
+`locked` is true when `tapid.lock` had already selected the version, so it may have been
+installed. A held-back candidate can appear under `candidate_exclusions` with reason `known_malware`.
+
+In `enforce` mode, replaying a lockfile that selects a reported version fails with
+`POLICY_KNOWN_MALWARE` unless an unexpired exception allows that version. The error's
+`context.package` names the first one and `context.candidate_exclusions` lists up to 100.
+In `enforce` mode with `when-unavailable = "stop"`, a missing answer from OSV fails with
+`POLICY_SECURITY_EVIDENCE_UNAVAILABLE`. Offline installs ask nothing, so they do not.
 
 ## Provenance policy report
 

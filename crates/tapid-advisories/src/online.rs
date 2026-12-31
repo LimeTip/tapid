@@ -1,8 +1,8 @@
-//! Opt-in live OSV queries. Sends only exact public npm name/version pairs that
+//! Live OSV queries. Sends only exact public npm name/version pairs that
 //! the caller selected; never credentials, paths or other registry identities.
 use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     time::{Duration, Instant},
 };
@@ -65,28 +65,12 @@ pub fn query_npm(
 ) -> Result<OsvSnapshot, OnlineError> {
     let mut ids = BTreeSet::new();
     for chunk in packages.chunks(BATCH) {
-        let body = serde_json::json!({
-            "queries": chunk.iter().map(|(name, version)| serde_json::json!({
-                "package": {"name": name, "ecosystem": "npm"},
-                "version": version,
-            })).collect::<Vec<_>>()
-        });
-        let body = serde_json::to_vec(&body).map_err(|_| OnlineError::InvalidResponse)?;
-        let bytes = transport(OsvRequest::QueryBatch(body))?;
-        let response: BatchResponse =
-            serde_json::from_slice(&bytes).map_err(|_| OnlineError::InvalidResponse)?;
-        if response.results.len() != chunk.len() {
-            return Err(OnlineError::InvalidResponse);
-        }
-        for result in response.results {
+        for result in query_batch(chunk, transport)? {
             // A further page means advisories this audit did not receive.
             if result.next_page_token.is_some() {
                 return Err(OnlineError::InvalidResponse);
             }
             for vuln in result.vulns {
-                if !valid_id(&vuln.id) {
-                    return Err(OnlineError::InvalidResponse);
-                }
                 ids.insert(vuln.id);
                 if ids.len() > MAX_ADVISORIES {
                     return Err(OnlineError::TooManyAdvisories);
@@ -102,6 +86,79 @@ pub fn query_npm(
             .map_err(OnlineError::Record)?;
     }
     Ok(builder.finish())
+}
+
+/// One batch exchange: results in the order of `chunk`, with every id validated.
+fn query_batch(
+    chunk: &[(String, String)],
+    transport: &mut dyn FnMut(OsvRequest) -> Result<Vec<u8>, OnlineError>,
+) -> Result<Vec<BatchResult>, OnlineError> {
+    let body = serde_json::json!({
+        "queries": chunk.iter().map(|(name, version)| serde_json::json!({
+            "package": {"name": name, "ecosystem": "npm"},
+            "version": version,
+        })).collect::<Vec<_>>()
+    });
+    let body = serde_json::to_vec(&body).map_err(|_| OnlineError::InvalidResponse)?;
+    let bytes = transport(OsvRequest::QueryBatch(body))?;
+    let response: BatchResponse =
+        serde_json::from_slice(&bytes).map_err(|_| OnlineError::InvalidResponse)?;
+    if response.results.len() != chunk.len()
+        || response
+            .results
+            .iter()
+            .flat_map(|result| &result.vulns)
+            .any(|vuln| !valid_id(&vuln.id))
+    {
+        return Err(OnlineError::InvalidResponse);
+    }
+    Ok(response.results)
+}
+
+/// What OSV said about a set of exact versions. A report stands even when other
+/// packages in the same query went unanswered.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct MalwareAnswer {
+    /// `MAL-` record ids per version that OSV answered for; empty means none. A
+    /// requested version that is absent has no usable answer, also without an `error`.
+    pub answered: BTreeMap<(String, String), Vec<String>>,
+    /// Why the service failed for every version it had not answered yet.
+    pub error: Option<OnlineError>,
+}
+
+/// Ask OSV which exact npm versions have a malicious-package report (`MAL-`).
+///
+/// The ids come from the batch response itself, so this makes one request per
+/// `BATCH` versions and fetches no records. GitHub advisories that describe malware
+/// without a `MAL-` record are therefore not seen here; `query_npm` sees them.
+pub fn query_npm_malware(
+    packages: &[(String, String)],
+    transport: &mut dyn FnMut(OsvRequest) -> Result<Vec<u8>, OnlineError>,
+) -> MalwareAnswer {
+    let mut answer = MalwareAnswer::default();
+    for chunk in packages.chunks(BATCH) {
+        let results = match query_batch(chunk, transport) {
+            Ok(results) => results,
+            Err(error) => {
+                answer.error = Some(error);
+                break;
+            }
+        };
+        for (package, result) in chunk.iter().zip(results) {
+            let ids: Vec<String> = result
+                .vulns
+                .into_iter()
+                .map(|vuln| vuln.id)
+                .filter(|id| id.starts_with("MAL-"))
+                .collect();
+            // A further page could still name malware, so silence is not an answer.
+            if ids.is_empty() && result.next_page_token.is_some() {
+                continue;
+            }
+            answer.answered.insert(package.clone(), ids);
+        }
+    }
+    answer
 }
 
 fn valid_id(id: &str) -> bool {

@@ -57,6 +57,7 @@ fn render(result: &Result<InstallReport, OperationFailure>, mut edits: Value) ->
         .expect("truncation list")
         .extend(truncated.into_iter().map(Value::String));
     if let Ok(report) = result {
+        super::dependency::policy_rules(&mut output, report);
         super::dependency::candidate_exclusions(&mut output, &report.candidate_exclusions);
     }
     let fields = output["truncated_fields"]
@@ -95,6 +96,7 @@ mod tests {
         let report = Ok(InstallReport {
             release_age: None,
             provenance: None,
+            malware: None,
             candidate_exclusions: CandidateExclusions {
                 total_packages: 11,
                 total_candidates: 11,
@@ -211,6 +213,7 @@ mod tests {
             let report = Ok(InstallReport {
                 release_age: None,
                 provenance: None,
+                malware: None,
                 candidate_exclusions: Default::default(),
                 package_count: 1,
                 replayed: false,

@@ -21,7 +21,8 @@ fn isolated_process(project: &TempProject, home: &TempHome, program: &str) -> Co
         .env("USERPROFILE", home.path())
         .env("LOCALAPPDATA", home.path())
         .env("XDG_DATA_HOME", home.path())
-        .env("XDG_CACHE_HOME", home.path());
+        .env("XDG_CACHE_HOME", home.path())
+        .env("TAPID_TEST_OSV_MALWARE", "clean");
     for key in ["PATH", "SystemRoot", "LLVM_PROFILE_FILE"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);

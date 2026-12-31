@@ -242,6 +242,7 @@ fn insert_records<F>(
     normalized: &mut NormalizedRecords,
     metadata: &mut Vec<RegistryMetadata>,
     overrides: &BTreeMap<PackageName, Requirement>,
+    malware: &BTreeSet<PackageRecordKey>,
     packages: Vec<PackageRecord>,
     registry_for_dependency: &mut F,
 ) -> Result<(), String>
@@ -271,7 +272,12 @@ where
             .entry(registry)
             .or_default()
             .insert(package.name.clone());
-        normalized.insert(key.clone(), normalize_record(&package));
+        let record = if malware.contains(&key) {
+            Err(CandidateRejection::new(ExclusionReason::KnownMalware, None))
+        } else {
+            normalize_record(&package)
+        };
+        normalized.insert(key.clone(), record);
         records.insert(key.clone(), package);
         inserted_keys.insert(key);
     }
@@ -573,6 +579,7 @@ where
         Default::default(),
         |_, _| Default::default(),
         progress,
+        |_| Ok(BTreeSet::new()),
     )
 }
 
@@ -607,6 +614,9 @@ pub(super) fn resolve_with_preferences<R, F>(
     organization: crate::registry::OrganizationExceptions,
     mut review: impl FnMut(&Resolution, &source_review::Records) -> source_review::HeldSources,
     mut progress: impl FnMut(usize),
+    mut refuse_malware: impl FnMut(
+        Vec<PackageRecordKey>,
+    ) -> Result<BTreeSet<PackageRecordKey>, OperationalError>,
 ) -> Result<ResolvedRecords, OperationalError>
 where
     R: FnMut(&PackageSource, &PackageName) -> Result<PackageSource, String>,
@@ -616,6 +626,8 @@ where
     let mut fetched = BTreeSet::<(String, String)>::new();
     let mut records = BTreeMap::<PackageRecordKey, PackageRecord>::new();
     let mut normalized = NormalizedRecords::new();
+    // Versions refused as malware stay out even when their metadata arrives again.
+    let mut malware = BTreeSet::<PackageRecordKey>::new();
     let mut metadata = Vec::<RegistryMetadata>::new();
     let mut preferred = preferred.clone();
     let pinned_records = seed
@@ -655,6 +667,7 @@ where
         &mut normalized,
         &mut metadata,
         overrides,
+        &malware,
         seed,
         &mut registry_for_dependency,
     )?;
@@ -716,7 +729,57 @@ where
                         &mut normalized,
                         &mut metadata,
                         overrides,
+                        &malware,
                         wave,
+                        &mut registry_for_dependency,
+                    )?;
+                    continue;
+                }
+                let selected = resolution
+                    .selected
+                    .iter()
+                    .map(|id| {
+                        (
+                            id.registry.to_string(),
+                            id.name.to_string(),
+                            id.version.to_string(),
+                        )
+                    })
+                    .collect();
+                let mut refused = refuse_malware(selected)?;
+                if !refused.is_empty() {
+                    // Reports often cover many versions of a package. Asking about all of
+                    // them now avoids resolving again for each one.
+                    let siblings = records
+                        .keys()
+                        .filter(|key| {
+                            refused
+                                .iter()
+                                .any(|hit| (&hit.0, &hit.1) == (&key.0, &key.1))
+                        })
+                        .cloned()
+                        .collect();
+                    refused.extend(refuse_malware(siblings)?);
+                    let known = malware.len();
+                    malware.extend(refused.iter().cloned());
+                    if malware.len() == known {
+                        return Err(OperationalError::new(
+                            ErrorKind::KnownMalware,
+                            "resolution keeps selecting a version reported as malware",
+                        ));
+                    }
+                    // Start the candidate set over: an optional dependency that only a
+                    // refused version satisfied must stop being an edge of its parent.
+                    let known_records = std::mem::take(&mut records).into_values().collect();
+                    normalized.clear();
+                    metadata.clear();
+                    insert_records(
+                        &mut records,
+                        &mut normalized,
+                        &mut metadata,
+                        overrides,
+                        &malware,
+                        known_records,
                         &mut registry_for_dependency,
                     )?;
                     continue;
@@ -737,6 +800,7 @@ where
                         &mut normalized,
                         &mut metadata,
                         overrides,
+                        &malware,
                         held,
                         &mut registry_for_dependency,
                     )?;
@@ -780,6 +844,7 @@ where
                     &mut normalized,
                     &mut metadata,
                     overrides,
+                    &malware,
                     wave,
                     &mut registry_for_dependency,
                 )?;
@@ -817,6 +882,7 @@ where
                     &mut normalized,
                     &mut metadata,
                     overrides,
+                    &malware,
                     fetch(&registry, &name)?,
                     &mut registry_for_dependency,
                 )?;
@@ -846,6 +912,7 @@ where
                             &mut normalized,
                             &mut metadata,
                             overrides,
+                            &malware,
                             fetch(&provider.registry, actual_name)?,
                             &mut registry_for_dependency,
                         )?;
@@ -882,6 +949,7 @@ where
                         &mut normalized,
                         &mut metadata,
                         overrides,
+                        &malware,
                         fetch(&registry, &name)?,
                         &mut registry_for_dependency,
                     )?;

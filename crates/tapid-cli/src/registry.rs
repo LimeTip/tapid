@@ -24,6 +24,7 @@ struct PolicyDocument {
     #[serde(rename = "release-age")]
     release_age: Option<tapid_policy::release_age::ReleaseAgePolicy>,
     provenance: Option<tapid_policy::provenance::ProvenancePolicy>,
+    malware: Option<tapid_policy::malware::MalwarePolicy>,
     organization: Option<OrganizationRequirement>,
 }
 
@@ -66,6 +67,8 @@ pub(crate) struct RegistryConfig {
     release_age_sink: ReleaseAgeSink,
     provenance: Option<tapid_policy::provenance::ProvenancePolicy>,
     provenance_sink: ProvenanceSink,
+    malware: Option<tapid_policy::malware::MalwarePolicy>,
+    malware_check: crate::application::malware::MalwareCheck,
     organization_required: bool,
     fix_index: std::sync::Arc<tapid_policy::release_age::FixIndex>,
 }
@@ -247,6 +250,35 @@ impl RegistryConfig {
             .record_source(candidate, check, verdict);
     }
 
+    pub(crate) fn with_malware_check(
+        mut self,
+        check: &crate::application::malware::MalwareCheck,
+    ) -> Self {
+        self.malware_check = check.clone();
+        self.malware_check.set_policy(self.malware.clone());
+        self
+    }
+
+    pub(crate) fn malware_check(&self) -> &crate::application::malware::MalwareCheck {
+        &self.malware_check
+    }
+
+    /// The rule that applies, or `None` when the project turned it off.
+    pub(crate) fn malware(&self) -> Option<&tapid_policy::malware::MalwarePolicy> {
+        self.malware.as_ref().filter(|policy| policy.runs())
+    }
+
+    /// Whether a package on the public npm registry may be a private one: only
+    /// scoped packages can be private there, and reading one needs a credential.
+    pub(crate) fn may_be_private(&self, name: &str) -> bool {
+        name.starts_with('@')
+            && name.parse().map_or(true, |name| {
+                self.selected_entry(&name)
+                    .0
+                    .is_some_and(|entry| entry.token_env.is_some())
+            })
+    }
+
     pub(crate) fn with_release_age_sink(mut self, sink: &ReleaseAgeSink) -> Self {
         self.release_age_sink = sink.clone();
         self.sync_sink();
@@ -375,16 +407,22 @@ impl RegistryConfig {
             .provenance
             .unwrap_or_else(tapid_policy::provenance::ProvenancePolicy::built_in);
         provenance.validate().map_err(str::to_owned)?;
+        let malware = policies
+            .malware
+            .unwrap_or_else(tapid_policy::malware::MalwarePolicy::built_in);
+        malware.validate().map_err(str::to_owned)?;
         let config = Self {
             routes,
             security: document.security,
             release_age: Some(release_age),
             provenance: Some(provenance),
+            malware: Some(malware),
             organization_required: policies.organization.is_some(),
             ..Self::default()
         };
         config.sync_sink();
         config.sync_provenance_sink();
+        config.malware_check.set_policy(config.malware.clone());
         Ok(config)
     }
 
@@ -501,6 +539,19 @@ impl RegistryConfig {
             "credential_environment_names": self.credential_environment_names(),
             "credentials": "not_read"
         })
+    }
+
+    /// The committed rules that decide which versions may be selected, so a preview
+    /// notices when they change. Exception reasons stay out of the text it prints.
+    pub(crate) fn selection_policy_digest(&self) -> String {
+        let rules = serde_json::to_vec(&(
+            &self.release_age,
+            &self.provenance,
+            &self.malware,
+            self.organization_required,
+        ))
+        .expect("policy serialization");
+        crate::filesystem::atomic::digest_bytes(&rules)
     }
 
     /// Return configured origins in route order, retaining repeated origins.
