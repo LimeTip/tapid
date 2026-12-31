@@ -141,7 +141,9 @@ impl Reporter {
 
     /// Names versions refused or warned about as malware, and an install that did
     /// not ask because it was offline.
-    fn malware_lines(report: Option<&tapid_policy::malware::MalwareReport>) -> Vec<String> {
+    pub(crate) fn malware_lines(
+        report: Option<&tapid_policy::malware::MalwareReport>,
+    ) -> Vec<String> {
         let Some(report) = report else {
             return Vec::new();
         };

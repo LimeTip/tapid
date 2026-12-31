@@ -7,6 +7,9 @@ pub(crate) fn report(report: &PreviewReport, operation: &str, json: bool) -> Exi
     }
     super::report_warnings(&report.outcome.warnings);
     println!("Dry run: resolved dependency graph. Artifacts are not prepared.");
+    for line in super::install::Reporter::malware_lines(report.malware.as_ref()) {
+        println!("{line}");
+    }
     let data = serde_json::to_value(report).expect("preview serialization");
     let value = |value: &serde_json::Value| value.as_str().unwrap_or("absent").to_owned();
     println!("Starting state (source identities; rechecked, non-atomic observation):");

@@ -68,6 +68,8 @@ pub(crate) struct PreviewReport {
     pub candidate_exclusions: crate::application::outcome::CandidateExclusions,
     #[serde(skip)]
     pub outcome: OperationOutcome,
+    #[serde(skip)]
+    pub malware: Option<tapid_policy::malware::MalwareReport>,
     starting_state: serde_json::Value,
     preview_kind: &'static str,
     artifacts_prepared: bool,
@@ -383,6 +385,7 @@ fn inspect(
             recovery: false,
             scripts: false,
         },
+        malware,
         limitations: vec![
             "Artifact availability, archive validity, store contents, and lifecycle outputs are not verified.",
             "This observation is not an executable plan; later commands read current inputs and may resolve different metadata.",

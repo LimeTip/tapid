@@ -181,6 +181,7 @@ Ordinary install and mutating lifecycle results contain `data.package_count` and
 | `declarations` | Declaration edits with `section`, `name`, `before`, and `after`; absent requirements are null |
 | `packages` | Package records and graph changes described below |
 | `root_changes` | Changed graph root bindings with `name`, `before`, and `after`; absent bindings are null, present bindings are package keys |
+| `policy` | Known-malware rule report in `rules`, as [below](#known-malware-policy-report); absent while that rule is off |
 | `effects` | Network permission, metadata lookups, and side effects described below |
 | `limitations` | Presentation strings describing unavailable evidence and preview limits |
 
