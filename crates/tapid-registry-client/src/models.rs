@@ -143,6 +143,9 @@ pub struct RegistryArtifact {
     /// The registry reports SLSA provenance for this version. Unverified: a
     /// claim in metadata, not evidence; `tapid-provenance` verifies the document.
     pub has_attestation: bool,
+    /// Where the registry says the attestation document is, when it reports SLSA
+    /// provenance. Unverified; `NpmRegistry::fetch_attestation_document` checks the origin.
+    pub attestation_url: Option<String>,
 
     /// Times exist for this package but could not be fetched, because the full
     /// document exceeded the response bound. Distinct from a registry that sends none.

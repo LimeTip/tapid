@@ -61,6 +61,7 @@ fn fetched_locked_versions_fill_missing_registry_urls_without_changing_pins() {
             &tapid_resolver::ResolutionPreferences::default(),
             vec![pinned.clone(), named_record("dep", "1.0.0", &[])],
             Default::default(),
+            |_, _| Default::default(),
             |_| {},
         )
         .unwrap();
@@ -121,6 +122,7 @@ fn fetched_locked_versions_refresh_only_peer_metadata() {
             named_record("react", "18.3.0", &[]),
         ],
         Default::default(),
+        |_, _| Default::default(),
         |_| {},
     )
     .unwrap();
@@ -703,7 +705,8 @@ fn named_record(name: &str, version: &str, dependencies: &[(&str, &str)]) -> Pac
         release_age_hold: ReleaseAgeHold::None,
         publication_times_unavailable: false,
         has_attestation: false,
-        provenance_hold: false,
+        attestation_url: None,
+        provenance_hold: ProvenanceHold::None,
     }
 }
 
@@ -1209,6 +1212,7 @@ fn dist_tag_peers_fetch_metadata_for_locked_root_providers() {
         &tapid_resolver::ResolutionPreferences::default(),
         seed,
         Default::default(),
+        |_, _| Default::default(),
         |_| {},
     )
     .unwrap();
@@ -1553,6 +1557,7 @@ fn candidate_exclusions_count_without_retaining_unbounded_history() {
                 &Default::default(),
                 seed,
                 Default::default(),
+                |_, _| Default::default(),
                 |_| {},
             )
             .unwrap();
@@ -1628,6 +1633,7 @@ fn terminal_conflict_exclusions_ignore_unrelated_history_and_other_origins() {
             &Default::default(),
             seed.clone(),
             Default::default(),
+            |_, _| Default::default(),
             |_| {},
         )
         .err()
@@ -1697,6 +1703,7 @@ fn candidate_exclusions_keep_primary_reason_and_dependency_category() {
             peer,
         ],
         Default::default(),
+        |_, _| Default::default(),
         |_| {},
     )
     .unwrap();
@@ -2092,7 +2099,11 @@ fn release_age_configuration_rejects_unknown_fields_and_bad_values() {
     }
 }
 
-fn provenance_record(version: &str, published_at: Option<i64>, attested: bool) -> PackageRecord {
+pub(super) fn provenance_record(
+    version: &str,
+    published_at: Option<i64>,
+    attested: bool,
+) -> PackageRecord {
     let mut record = timed("pkg", version, published_at);
     record.has_attestation = attested;
     record
@@ -2464,14 +2475,14 @@ fn a_possible_new_highest_without_a_publication_time_is_reported_unchecked() {
 fn a_version_held_by_both_rules_still_reports_the_provenance_hold() {
     let mut record = provenance_record("2.0.0", Some(NOW - 3600), false);
     record.release_age_hold = ReleaseAgeHold::Cooldown;
-    record.provenance_hold = true;
+    record.provenance_hold = ProvenanceHold::Downgrade;
     let rejection = normalize_record(&record).err().unwrap();
     assert_eq!(
         rejection.reason,
         crate::application::outcome::ExclusionReason::ReleaseAgeCooldown
     );
     assert!(rejection.also_provenance);
-    record.provenance_hold = false;
+    record.provenance_hold = ProvenanceHold::None;
     assert!(!normalize_record(&record).err().unwrap().also_provenance);
 }
 
@@ -2486,7 +2497,7 @@ fn a_failed_resolution_names_who_can_allow_a_held_back_version() {
     let error = |config: &crate::registry::RegistryConfig| {
         let mut record = provenance_record("2.0.0", Some(NOW - 3600), false);
         record.release_age_hold = ReleaseAgeHold::Cooldown;
-        record.provenance_hold = true;
+        record.provenance_hold = ProvenanceHold::Downgrade;
         let root = Dependency::new(
             NPM.parse().unwrap(),
             "pkg".parse().unwrap(),
@@ -2500,6 +2511,7 @@ fn a_failed_resolution_names_who_can_allow_a_held_back_version() {
             &Default::default(),
             Vec::new(),
             config.organization_exceptions(),
+            |_, _| Default::default(),
             |_| {},
         )
         .err()

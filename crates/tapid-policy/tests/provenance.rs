@@ -1,6 +1,6 @@
 use tapid_policy::RuleMode;
 use tapid_policy::provenance::{
-    Candidate, Overlay, Prior, ProvenancePolicy, Tally, Verdict, Window,
+    Candidate, Overlay, Prior, ProvenancePolicy, SourceCheck, Tally, Verdict, Window,
 };
 use tapid_policy::release_age::{BypassSource, Invocation};
 
@@ -281,4 +281,131 @@ fn a_version_past_the_window_is_aged_even_with_an_exception() {
         ..downgraded()
     };
     assert_eq!(policy.evaluate(&older, NOW), Verdict::Aged);
+}
+
+fn attested() -> Candidate<'static> {
+    Candidate {
+        attested: true,
+        published_at: Some(NOW - DAY),
+        ..downgraded()
+    }
+}
+
+const STRANGER: SourceCheck<'static> = SourceCheck::Unrelated {
+    source: "https://github.com/stranger/left-pad",
+    source_before: "https://github.com/owner/left-pad",
+};
+
+#[test]
+fn a_recent_version_built_from_an_unrelated_source_is_held_back() {
+    let built_in = ProvenancePolicy::built_in();
+    assert_eq!(
+        built_in.evaluate_source(&attested(), STRANGER, NOW),
+        Verdict::Rejected
+    );
+    let warn = policy(serde_json::json!({"mode": "warn"}));
+    assert_eq!(
+        warn.evaluate_source(&attested(), STRANGER, NOW),
+        Verdict::Warned
+    );
+    let excepted = policy(serde_json::json!({"mode": "enforce", "exceptions": [
+        {"package": "left-pad", "version": "1.3.1", "reason": "moved", "expires": NOW + DAY}
+    ]}));
+    assert!(matches!(
+        excepted.evaluate_source(&attested(), STRANGER, NOW),
+        Verdict::Allowed { bypass: Some(_) }
+    ));
+    assert_eq!(
+        built_in.evaluate_source(&attested(), SourceCheck::Related, NOW),
+        Verdict::Allowed { bypass: None }
+    );
+    // An outage is reported; it does not stop the install.
+    assert_eq!(
+        built_in.evaluate_source(&attested(), SourceCheck::Unavailable("offline"), NOW),
+        Verdict::Unchecked
+    );
+}
+
+#[test]
+fn sources_are_compared_only_where_the_rule_applies() {
+    let built_in = ProvenancePolicy::built_in();
+    assert!(built_in.compares_source(&attested(), NOW));
+    for candidate in [
+        downgraded(),
+        Candidate {
+            prior: Prior::None,
+            ..attested()
+        },
+        Candidate {
+            published_at: None,
+            ..attested()
+        },
+        Candidate {
+            published_at: Some(NOW - 31 * DAY),
+            ..attested()
+        },
+    ] {
+        assert!(!built_in.compares_source(&candidate, NOW), "{candidate:?}");
+        assert_eq!(
+            built_in.evaluate_source(&candidate, STRANGER, NOW),
+            Verdict::Skipped
+        );
+    }
+    let off = policy(serde_json::json!({"mode": "off"}));
+    assert!(!off.compares_source(&attested(), NOW));
+}
+
+#[test]
+fn a_source_finding_names_both_repositories_or_why_they_were_not_compared() {
+    let policy = ProvenancePolicy::built_in();
+    let mut tally = Tally::default();
+    tally.record_source(&attested(), STRANGER, &Verdict::Rejected);
+    tally.record_source(
+        &attested(),
+        SourceCheck::Unavailable("offline"),
+        &Verdict::Unchecked,
+    );
+    tally.record_source(
+        &attested(),
+        SourceCheck::Related,
+        &Verdict::Allowed { bypass: None },
+    );
+    let report = serde_json::to_value(policy.report(&tally)).unwrap();
+    assert_eq!(report["held_back"], 1);
+    assert_eq!(report["evaluated"], 0);
+    let rejected = &report["rejected"][0];
+    assert_eq!(rejected["code"], "PROVENANCE_SOURCE_CHANGED");
+    assert_eq!(rejected["attested_before"], "1.3.0");
+    assert_eq!(rejected["source"], "https://github.com/stranger/left-pad");
+    assert_eq!(
+        rejected["source_before"],
+        "https://github.com/owner/left-pad"
+    );
+    assert_eq!(
+        report["unchecked"][0]["code"],
+        "PROVENANCE_SOURCE_UNCHECKED"
+    );
+    assert_eq!(report["unchecked"][0]["detail"], "offline");
+}
+
+#[test]
+fn source_counts_stay_exact_beyond_the_listing_bound() {
+    let policy = ProvenancePolicy::built_in();
+    let mut tally = Tally::default();
+    for _ in 0..150 {
+        tally.record_source(&attested(), STRANGER, &Verdict::Rejected);
+        tally.record_source(
+            &attested(),
+            SourceCheck::Unavailable("offline"),
+            &Verdict::Unchecked,
+        );
+    }
+    tally.record(&attested(), &Verdict::Rejected);
+    let report = policy.report(&tally);
+    assert_eq!(report.rejected.len(), 100);
+    assert_eq!((report.held_back, report.source_held_back), (151, 150));
+    assert_eq!(
+        (report.unchecked_count, report.source_unchecked_count),
+        (150, 150)
+    );
 }

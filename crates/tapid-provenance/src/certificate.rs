@@ -19,6 +19,9 @@ const BUILD_CONFIG_URI: &str = "1.3.6.1.4.1.57264.1.18";
 const SOURCE_REPOSITORY: &str = "1.3.6.1.4.1.57264.1.12";
 const SOURCE_DIGEST: &str = "1.3.6.1.4.1.57264.1.13";
 const SOURCE_REF: &str = "1.3.6.1.4.1.57264.1.14";
+/// Numbers the host gives a repository and its owner; a rename keeps them.
+const SOURCE_REPOSITORY_ID: &str = "1.3.6.1.4.1.57264.1.15";
+const SOURCE_OWNER_ID: &str = "1.3.6.1.4.1.57264.1.17";
 const BUILD_TRIGGER: &str = "1.3.6.1.4.1.57264.1.20";
 const RUN_INVOCATION: &str = "1.3.6.1.4.1.57264.1.21";
 
@@ -29,11 +32,42 @@ pub struct SignerIdentity {
     pub subject: String,
     pub oidc_issuer: String,
     pub source_repository: String,
+    /// The host's permanent number for the repository, unchanged by a rename or transfer.
+    pub source_repository_id: Option<String>,
+    /// The host's permanent number for the account that owns the repository.
+    pub source_owner_id: Option<String>,
     pub source_commit: Option<String>,
     pub source_ref: Option<String>,
     pub build_config_uri: Option<String>,
     pub build_trigger: Option<String>,
     pub run_invocation: Option<String>,
+}
+
+impl SignerIdentity {
+    /// Whether both builds came from the same repository or the same owner's account.
+    ///
+    /// Names are not compared: a renamed or transferred repository keeps its number,
+    /// and a new repository under a released name does not get the old one. Numbers
+    /// mean something only within one host. `None` when either side lacks them.
+    pub fn same_source(&self, other: &Self) -> Option<bool> {
+        let numbers = |identity: &Self| {
+            Some((
+                identity.source_repository_id.clone()?,
+                identity.source_owner_id.clone()?,
+            ))
+        };
+        let (repository, owner) = numbers(self)?;
+        let (other_repository, other_owner) = numbers(other)?;
+        Some(
+            issuer_host(&self.oidc_issuer) == issuer_host(&other.oidc_issuer)
+                && (repository == other_repository || owner == other_owner),
+        )
+    }
+}
+
+/// An enterprise can add its own path to the issuer, so only the host counts.
+fn issuer_host(issuer: &str) -> &str {
+    issuer.split('/').nth(2).unwrap_or(issuer)
 }
 
 /// Validate the leaf against the trust root as of `time` (the log's integrated time).
@@ -198,10 +232,55 @@ fn identity(leaf: &Certificate) -> Result<SignerIdentity, ProvenanceError> {
         subject,
         oidc_issuer,
         source_repository,
+        source_repository_id: der_string(SOURCE_REPOSITORY_ID),
+        source_owner_id: der_string(SOURCE_OWNER_ID),
         source_commit: der_string(SOURCE_DIGEST).or_else(|| legacy_string(SOURCE_COMMIT_V1)),
         source_ref: der_string(SOURCE_REF),
         build_config_uri: der_string(BUILD_CONFIG_URI),
         build_trigger: der_string(BUILD_TRIGGER),
         run_invocation: der_string(RUN_INVOCATION),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn built_from(host: &str, repository: Option<&str>, owner: Option<&str>) -> SignerIdentity {
+        SignerIdentity {
+            subject: "workflow".into(),
+            oidc_issuer: format!("https://{host}"),
+            source_repository: "https://example.test/o/r".into(),
+            source_repository_id: repository.map(str::to_owned),
+            source_owner_id: owner.map(str::to_owned),
+            source_commit: None,
+            source_ref: None,
+            build_config_uri: None,
+            build_trigger: None,
+            run_invocation: None,
+        }
+    }
+
+    #[test]
+    fn a_source_is_the_same_by_repository_or_owner_number_on_one_host() {
+        let github = "token.actions.githubusercontent.com";
+        let known = built_from(github, Some("1"), Some("10"));
+        for (other, same) in [
+            // Transferred to another account, or another repository of the same account.
+            (built_from(github, Some("1"), Some("11")), Some(true)),
+            (built_from(github, Some("2"), Some("10")), Some(true)),
+            // The name is equal in every case, so a re-registered name does not pass.
+            (built_from(github, Some("2"), Some("11")), Some(false)),
+            (built_from("gitlab.com", Some("1"), Some("10")), Some(false)),
+            (
+                built_from(&format!("{github}/acme"), Some("1"), Some("10")),
+                Some(true),
+            ),
+            (built_from(github, None, Some("10")), None),
+            (built_from(github, Some("1"), None), None),
+        ] {
+            assert_eq!(known.same_source(&other), same, "{other:?}");
+            assert_eq!(other.same_source(&known), same, "{other:?}");
+        }
+    }
 }

@@ -87,9 +87,9 @@ and an exception snippet.
   no new network failure.
 - An attack that stays undetected for longer than the window passes, as does a malicious
   release that a maintainer's compromised pipeline publishes with provenance.
-- An attacker who publishes with valid provenance from their own repository passes. So does
-  a release on an older line that never had provenance. Tying the verified source
-  repository to earlier versions covers the first and is planned.
+- An attacker who publishes with valid provenance from their own repository passes this
+  check; [ADR 0022](0022-provenance-source-comparison.md) adds one for it. A release on an
+  older line that never had provenance passes too.
 - A maintainer who stops publishing with provenance is held back until the window ends or
   an exception is added. With `window = "always"` only an exception releases it. That is
   the intended cost; exceptions are exact, expiring and reported.

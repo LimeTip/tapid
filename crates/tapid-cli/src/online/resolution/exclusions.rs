@@ -127,6 +127,7 @@ pub(super) fn with_exclusions(
     summary.push_str(&format!("; {} omitted", group.total_candidates - shown));
     // Read the complete state, not the bounded display sample above.
     let (mut release_age, mut times_unavailable, mut provenance) = (false, false, false);
+    let mut source_changed = None;
     for ((source, package, _), record) in normalized {
         if (source.as_str(), package.as_str()) != (registry, name) {
             continue;
@@ -142,6 +143,9 @@ pub(super) fn with_exclusions(
                 }
                 crate::application::outcome::ExclusionReason::ProvenanceDowngrade => {
                     provenance = true;
+                }
+                crate::application::outcome::ExclusionReason::ProvenanceSourceChanged => {
+                    source_changed = rejection.detail.as_deref();
                 }
                 _ => {}
             }
@@ -169,6 +173,13 @@ pub(super) fn with_exclusions(
     if provenance {
         summary.push_str(&format!(
             "; provenance: versions without provenance are held back because an earlier version had it (PROVENANCE_DOWNGRADE). Check the release, or {}",
+            exception(organization.provenance, "provenance")
+        ));
+    }
+    if let Some(detail) = source_changed {
+        summary.push_str(&format!(
+            "; provenance: {} (PROVENANCE_SOURCE_CHANGED). This can mean a stolen publishing account. Check with the maintainers, or {}",
+            display_identity(detail).0,
             exception(organization.provenance, "provenance")
         ));
     }

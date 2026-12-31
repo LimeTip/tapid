@@ -121,7 +121,8 @@ pub(super) fn resolve_package_graph(
                     release_age_hold: ReleaseAgeHold::None,
                     publication_times_unavailable: false,
                     has_attestation: false,
-                    provenance_hold: false,
+                    attestation_url: None,
+                    provenance_hold: ProvenanceHold::None,
                 },
             );
         }
@@ -383,6 +384,13 @@ pub(super) fn resolve_package_graph(
         }
     }
     resolving.set(true);
+    let mut sources = source_review::SourceReview {
+        config: registry_config,
+        locked: &locked_versions,
+        now: time::OffsetDateTime::now_utc().unix_timestamp(),
+        signer: source_review::registry_signer(registry_config, &configured_origins),
+        answers: BTreeMap::new(),
+    };
     let (resolution, records, candidate_exclusions) = resolution::resolve_with_preferences(
         &roots,
         |parent, dependency| registry_config.registry_for_dependency(parent, dependency),
@@ -391,6 +399,7 @@ pub(super) fn resolve_package_graph(
         &preferred,
         seed,
         registry_config.organization_exceptions(),
+        |resolution, records| sources.review(resolution, records),
         |fetched| progress(crate::application::install::Progress::Metadata(fetched)),
     )
     .map_err(|mut error| {

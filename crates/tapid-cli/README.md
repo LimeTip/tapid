@@ -324,9 +324,16 @@ packages that never had provenance are unaffected. `tapid install` accepts
 a shorter window, like any weakening, needs a terminal. After the window a version without
 provenance is allowed and reported as `aged`, so a security fix that shipped without
 provenance is not held back for good. A held-back version can mean an older version is used,
-and the output and report say so. The rule reads the registry's claim that an attestation exists;
-`tapid explain --provenance` verifies one. See
-[ADR 0019](../../docs/adr/0019-provenance-downgrade-policy.md).
+and the output and report say so. This part of the rule reads the registry's claim that an
+attestation exists. See [ADR 0019](../../docs/adr/0019-provenance-downgrade-policy.md).
+
+The rule also compares where versions were built. For each selected npm version that has
+provenance, is within `window` and is not in `tapid.lock`, Tapid fetches and verifies its
+attestation and that of an earlier version. A version built from another repository of
+another owner is held back (`PROVENANCE_SOURCE_CHANGED`), with the same exceptions and
+flags. If the comparison is not possible, the version is allowed and the output says so.
+A malicious version built by the package's own compromised workflow is not detected. See
+[ADR 0022](../../docs/adr/0022-provenance-source-comparison.md).
 
 ### Organization rules
 

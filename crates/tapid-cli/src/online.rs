@@ -30,6 +30,7 @@ pub(crate) use resolution::{manifest_overrides, manifest_roots};
 
 mod prefetch;
 mod routing;
+mod source_review;
 pub(crate) use routing::metadata_transport_for_package;
 #[cfg(test)]
 use routing::transport_for_route;
@@ -440,8 +441,20 @@ struct PackageRecord {
     publication_times_unavailable: bool,
     /// The registry reports SLSA provenance for this version; unverified.
     has_attestation: bool,
+    /// Registry-reported address of the attestation document; unverified.
+    attestation_url: Option<String>,
     /// Set when the provenance rule holds this candidate back from resolution.
-    provenance_hold: bool,
+    provenance_hold: ProvenanceHold,
+}
+
+/// Why the provenance rule kept a candidate out of resolution.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ProvenanceHold {
+    None,
+    /// It has no provenance and an earlier version had it.
+    Downgrade,
+    /// It was built from a source unrelated to an earlier version's. Names both.
+    SourceChanged(String),
 }
 
 fn digest(data: &[u8]) -> ArtifactDigest {
@@ -974,7 +987,7 @@ fn apply_provenance(
             record.name.clone(),
             record.version.clone(),
         )) {
-            record.provenance_hold = false;
+            record.provenance_hold = ProvenanceHold::None;
             config.record_locked_provenance();
             continue;
         }
@@ -1001,8 +1014,13 @@ fn apply_provenance(
             prior,
         };
         let verdict = policy.evaluate(&candidate, now);
-        record.provenance_hold = matches!(verdict, tapid_policy::provenance::Verdict::Rejected);
-        history[index].held = record.provenance_hold;
+        let held = matches!(verdict, tapid_policy::provenance::Verdict::Rejected);
+        record.provenance_hold = if held {
+            ProvenanceHold::Downgrade
+        } else {
+            ProvenanceHold::None
+        };
+        history[index].held = held;
         config.record_provenance(&candidate, &verdict);
     }
 }
@@ -1148,7 +1166,8 @@ fn registry_record(a: RegistryArtifact) -> PackageRecord {
         publication_times_unavailable: a.publication_times_unavailable,
         release_age_hold: ReleaseAgeHold::None,
         has_attestation: a.has_attestation,
-        provenance_hold: false,
+        attestation_url: a.attestation_url,
+        provenance_hold: ProvenanceHold::None,
     }
 }
 

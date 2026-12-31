@@ -233,6 +233,20 @@ impl RegistryConfig {
             .record(candidate, verdict);
     }
 
+    pub(crate) fn record_source(
+        &self,
+        candidate: &tapid_policy::provenance::Candidate<'_>,
+        check: tapid_policy::provenance::SourceCheck<'_>,
+        verdict: &tapid_policy::provenance::Verdict,
+    ) {
+        self.provenance_sink
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .record_source(candidate, check, verdict);
+    }
+
     pub(crate) fn with_release_age_sink(mut self, sink: &ReleaseAgeSink) -> Self {
         self.release_age_sink = sink.clone();
         self.sync_sink();

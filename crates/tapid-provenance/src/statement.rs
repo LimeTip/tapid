@@ -112,6 +112,8 @@ mod tests {
             subject: "https://github.com/o/r/.github/workflows/release.yml@refs/heads/main".into(),
             oidc_issuer: "https://token.actions.githubusercontent.com".into(),
             source_repository: repository.into(),
+            source_repository_id: None,
+            source_owner_id: None,
             source_commit: None,
             source_ref: reference.map(str::to_owned),
             build_config_uri: None,

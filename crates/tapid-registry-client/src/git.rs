@@ -412,6 +412,25 @@ mod transport_tests {
         assert_eq!(bytes, b"archive bytes");
     }
 
+    /// Runs one test of this module again in its own process, to give it an environment.
+    fn probe(test: &str) -> Command {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", &format!("{module}::{test}"), "--nocapture"]);
+        command
+    }
+
+    /// A name that matches no test also exits with success, so the count is checked.
+    fn assert_probe_passes(probe: &mut Command) {
+        let output = probe.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn git_program_ignores_a_package_command_named_git() {
@@ -433,21 +452,9 @@ mod transport_tests {
             project.path().join("system"),
         ])
         .unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "git::transport_tests::git_program_ignores_a_package_command_named_git",
-                "--nocapture",
-            ])
-            .env("TAPID_GIT_PATH_PROBE", "1")
-            .env("PATH", path)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let mut probe = probe("git_program_ignores_a_package_command_named_git");
+        probe.env("TAPID_GIT_PATH_PROBE", "1").env("PATH", path);
+        assert_probe_passes(&mut probe);
     }
 
     #[test]
@@ -462,17 +469,12 @@ mod transport_tests {
             assert!(output.stdout.is_empty());
             return;
         }
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "git::transport_tests::git_transport_clears_inherited_configuration_and_credentials", "--nocapture"])
+        let mut probe = probe("git_transport_clears_inherited_configuration_and_credentials");
+        probe
             .env("TAPID_GIT_ENV_PROBE", "1")
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-            .env("GIT_CONFIG_VALUE_0", "Authorization: dummy-test-credential")
-            .output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
+            .env("GIT_CONFIG_VALUE_0", "Authorization: dummy-test-credential");
+        assert_probe_passes(&mut probe);
     }
 }

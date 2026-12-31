@@ -129,6 +129,7 @@ pub(crate) enum ExclusionReason {
     UnsupportedJsrAlias,
     ReleaseAgeCooldown,
     ProvenanceDowngrade,
+    ProvenanceSourceChanged,
     ReleaseAgeTimesUnavailable,
 }
 
@@ -143,6 +144,7 @@ impl ExclusionReason {
             Self::UnsupportedJsrAlias => "unsupported_jsr_alias",
             Self::ReleaseAgeCooldown => "release_age_cooldown",
             Self::ProvenanceDowngrade => "provenance_downgrade",
+            Self::ProvenanceSourceChanged => "provenance_source_changed",
             Self::ReleaseAgeTimesUnavailable => "release_age_times_unavailable",
         }
     }

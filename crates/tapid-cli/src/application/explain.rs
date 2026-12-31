@@ -205,7 +205,6 @@ fn verify_provenance(
     local_digest: Option<&tapid_core::PackageIntegrity>,
     document: &[u8],
 ) -> ProvenanceReport {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
     let (integrity, bound_to) = match (local_digest, &evidence.integrity) {
         (Some(local), _) => (local, "local_artifact"),
         (None, Some(registry)) => (registry, "registry_integrity"),
@@ -216,21 +215,11 @@ fn verify_provenance(
             };
         }
     };
-    let digest = integrity
-        .as_str()
-        .strip_prefix("sha512-")
-        .and_then(|encoded| STANDARD.decode(encoded).ok())
-        .unwrap_or_default();
-    let version = evidence.identity.version.to_string();
-    let expected = tapid_provenance::ExpectedPackage {
-        name: evidence.identity.name.as_str(),
-        version: &version,
-        sha512: &digest,
-    };
-    match tapid_provenance::verify_npm_provenance(
+    match verify_attestation(
+        evidence.identity.name.as_str(),
+        &evidence.identity.version.to_string(),
+        integrity,
         document,
-        &expected,
-        &tapid_provenance::TrustRoot::sigstore_public_good(),
     ) {
         Ok(claims) => ProvenanceReport::Verified {
             claims: Box::new(claims),
@@ -241,6 +230,30 @@ fn verify_provenance(
             message: error.to_string(),
         },
     }
+}
+
+/// Verify an attestation document for one exact package version and archive digest.
+pub(crate) fn verify_attestation(
+    name: &str,
+    version: &str,
+    integrity: &tapid_core::PackageIntegrity,
+    document: &[u8],
+) -> Result<tapid_provenance::VerifiedProvenance, tapid_provenance::ProvenanceError> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let digest = integrity
+        .as_str()
+        .strip_prefix("sha512-")
+        .and_then(|encoded| STANDARD.decode(encoded).ok())
+        .unwrap_or_default();
+    tapid_provenance::verify_npm_provenance(
+        document,
+        &tapid_provenance::ExpectedPackage {
+            name,
+            version,
+            sha512: &digest,
+        },
+        &tapid_provenance::TrustRoot::sigstore_public_good(),
+    )
 }
 
 fn observed_at() -> Result<String, OperationalError> {

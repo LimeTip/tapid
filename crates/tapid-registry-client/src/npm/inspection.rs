@@ -52,10 +52,19 @@ impl<T: HttpTransport> NpmRegistry<T> {
         &self,
         evidence: &NpmPackageEvidence,
     ) -> Result<Option<Vec<u8>>, RegistryClientError> {
-        let Some(url) = &evidence.attestation_url else {
-            return Ok(None);
-        };
-        let invalid = || RegistryClientError::Metadata(MetadataError::InvalidArtifact(url.clone()));
+        evidence
+            .attestation_url
+            .as_deref()
+            .map(|url| self.fetch_attestation_document(url))
+            .transpose()
+    }
+
+    /// Fetch an attestation document from the URL this registry reported, under the
+    /// same origin rule and bound as [`Self::fetch_attestations`].
+    pub fn fetch_attestation_document(&self, url: &str) -> Result<Vec<u8>, RegistryClientError> {
+        let url = &plain_scope_separator(url);
+        let invalid =
+            || RegistryClientError::Metadata(MetadataError::InvalidArtifact(url.to_owned()));
         let parsed = Url::parse(url).map_err(|_| invalid())?;
         let origin = Url::parse(&self.origin.to_string()).map_err(|_| invalid())?;
         if parsed.origin() != origin.origin() {
@@ -71,7 +80,24 @@ impl<T: HttpTransport> NpmRegistry<T> {
                 limit: NPM_ATTESTATION_MAX_BYTES,
             }));
         }
-        Ok(Some(body.to_vec()))
+        Ok(body.to_vec())
+    }
+}
+
+/// npm writes a scoped name as `@scope%2fname` in attestation URLs. Requests refuse an
+/// encoded path separator, and the registry serves the same document for a plain one.
+/// Every other encoded separator stays as the registry reported it.
+fn plain_scope_separator(url: &str) -> String {
+    const SCOPED: &str = "/attestations/@";
+    let Some(start) = url.find(SCOPED).map(|index| index + SCOPED.len()) else {
+        return url.to_owned();
+    };
+    let (before, scoped) = url.split_at(start);
+    let scope = scoped.find(['%', '/']).unwrap_or(scoped.len());
+    let (scope, rest) = scoped.split_at(scope);
+    match rest.strip_prefix("%2f").or(rest.strip_prefix("%2F")) {
+        Some(name) => format!("{before}{scope}/{name}"),
+        None => url.to_owned(),
     }
 }
 
@@ -151,7 +177,10 @@ impl NpmPackageEvidence {
             let attestations = attestations.as_object().ok_or_else(|| {
                 MetadataError::InvalidJson("attestations must be an object".into())
             })?;
-            evidence.attestation_url = Some(evidence_url(required_str(attestations, "url")?)?);
+            evidence.attestation_url = Some(evidence_url(&plain_scope_separator(required_str(
+                attestations,
+                "url",
+            )?))?);
         }
         Ok(evidence)
     }
@@ -271,6 +300,13 @@ mod tests {
         assert!(evidence.integrity.is_some());
         assert_eq!(evidence.signature_count, Some(1));
         assert!(evidence.attestation_url.is_some());
+
+        let scoped = inspect(
+            serde_json::json!({"name":"foo", "version":"1.2.3", "dist": {
+                "attestations":{"url":"https://registry.npmjs.org/-/npm/v1/attestations/@scope%2ffoo@1.2.3"}
+            }}),
+        );
+        assert!(scoped.unwrap().attestation_url.is_some());
     }
 
     fn evidence_with_attestation(url: &str) -> NpmPackageEvidence {
@@ -288,6 +324,24 @@ mod tests {
                 "https://registry.npmjs.org".parse().unwrap(),
             )
         };
+        // npm encodes the slash of a scoped name, which the transport's URL rule refuses.
+        for slash in ["%2f", "%2F", "/"] {
+            let base = "https://registry.npmjs.org/-/npm/v1/attestations/@scope";
+            assert!(
+                registry(&format!("{base}/foo@1.2.3"))
+                    .fetch_attestation_document(&format!("{base}{slash}foo@1.2.3"))
+                    .is_ok(),
+                "{slash}"
+            );
+        }
+        // Any other encoded separator is part of the address and stays as reported.
+        let blob = "https://registry.npmjs.org/attestations/blob%2F123";
+        assert_eq!(plain_scope_separator(blob), blob);
+        let nested = "https://registry.npmjs.org/a%2fb/attestations/@scope%2ffoo@1.2.3%2f4";
+        assert_eq!(
+            plain_scope_separator(nested),
+            "https://registry.npmjs.org/a%2fb/attestations/@scope/foo@1.2.3%2f4"
+        );
         let bytes = registry(url)
             .fetch_attestations(&evidence_with_attestation(url))
             .unwrap();
