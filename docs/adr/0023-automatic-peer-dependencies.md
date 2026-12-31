@@ -15,11 +15,13 @@ Tapid adds a required peer when no direct dependency and no surrounding package 
 it.
 
 - **One version for everyone.** All packages that miss the same peer share one version
-  that satisfies every range. A version already in the graph is preferred. npm can nest
-  several versions instead, but a peer is normally a package that must exist once, and a
-  package version in Tapid has one set of peers.
-- **Only when missing.** A provider that does not match the range is an error. Adding a
-  second version beside the one that the project chose would hide the conflict.
+  that satisfies every range. A version already in the graph is preferred, because a peer
+  is normally a package that must exist once. Only when no version satisfies every range
+  does each range get its own, as npm nests them.
+- **Errors only where the project can act.** A direct dependency that does not accept the
+  version that the project chose is an error, as npm's `ERESOLVE` is. A mismatch further
+  down belongs to someone else's package. npm installs it, and most large projects contain
+  some, so Tapid installs it too and reports `PEER_DEPENDENCY_MISMATCH`.
 - **No separate path.** The resolver reports the peer as missing metadata, so the CLI
   fetches and judges it like any other package. No rule has an exception for added peers.
 - **Local names stay local.** A peer with the name of a workspace package is an error.

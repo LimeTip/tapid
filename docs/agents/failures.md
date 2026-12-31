@@ -44,6 +44,8 @@ Each result's own `retry` field decides repeat behavior (see the [decision loop]
 Warning codes (in `warnings`): `UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED` means the
 unsafe flag was in effect, and `PREVIOUS_TRANSACTION_RECOVERED` means this call
 finished an earlier interrupted transaction first. Review the diff in both cases.
+`PEER_DEPENDENCY_MISMATCH` means that an indirect dependency runs with a peer version
+outside the range it declares, which npm also allows; `warning_details` names both.
 
 ### Transaction state decides what you may do next
 

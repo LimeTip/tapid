@@ -703,7 +703,9 @@ these bounds do not limit the existing metadata cache itself.
 Schema version 1 adds envelope fields on success and failure:
 
 - `warning_details`: ordered typed warning occurrences. Lifecycle warnings contain
-  `code`, `package` identity, and `hook` for skipped hooks. Legacy `warnings` remains
+  `code`, `package` identity, and `hook` for skipped hooks. `PEER_DEPENDENCY_MISMATCH`
+  contains `code`, `package`, `peer`, `requirement`, and the identity of the installed
+  `provider` that is outside that range. Legacy `warnings` remains
   the sorted, deduplicated array of codes. `warning_details_omitted` counts omitted
   occurrences; `warning_details_complete` is false after omission or scalar truncation.
 - `lifecycle`: null outside installation processing, otherwise the observations
