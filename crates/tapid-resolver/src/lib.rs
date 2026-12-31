@@ -1341,7 +1341,11 @@ where
                             .peer_dependencies
                             .contains_key(peer)
                 });
-                if let Some(host) = incompatible_nearby.or(root_provider)
+                // Only the version may differ: an alias asks for one particular package.
+                let same_package = |root: &&RegistryPackageId| {
+                    optional || provider_target.as_ref() == Some(&root.name)
+                };
+                if let Some(host) = incompatible_nearby.or(root_provider.filter(same_package))
                     && (optional || host_is_fixed)
                 {
                     peer_conflicts.push(PeerConflict {

@@ -105,9 +105,16 @@ pub(super) fn settle<T>(
             for (key, overrides) in &active.packages {
                 let entry = next.packages.entry(key.clone()).or_default();
                 for (name, requirement) in overrides {
-                    entry
+                    let kept = entry
                         .entry(name.clone())
                         .or_insert_with(|| requirement.clone());
+                    if kept != requirement {
+                        // Each version selects the graph in which the other one applies.
+                        return Err(OperationalError::from(format!(
+                            "overrides for '{name}' contradict each other below '{}@{}': '{}' and '{}'",
+                            key.1, key.2, kept.raw, requirement.raw
+                        )));
+                    }
                 }
             }
         }
@@ -249,6 +256,10 @@ mod tests {
 
     /// Returns the selected version of each `parent>dependency` edge.
     fn edges(manifest: &str, packages: &[Package]) -> Vec<String> {
+        try_edges(manifest, packages).unwrap()
+    }
+
+    fn try_edges(manifest: &str, packages: &[Package]) -> Result<Vec<String>, OperationalError> {
         let manifest = PackageManifest::parse(manifest).unwrap();
         let rules = manifest_nested_overrides(&manifest).unwrap();
         let everywhere = manifest_overrides(&manifest).unwrap();
@@ -268,8 +279,7 @@ mod tests {
             })
             .map(|(resolution, ..)| (resolution, ()))
             .map_err(OperationalError::from)
-        })
-        .unwrap();
+        })?;
         let mut edges = resolution
             .dependencies
             .iter()
@@ -281,7 +291,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         edges.sort();
-        edges
+        Ok(edges)
     }
 
     const GLOB: [Package; 7] = [
@@ -399,6 +409,21 @@ mod tests {
             edges(&project(r#"{"mocha":{"glob":"^9"}}"#), &packages),
             ["mocha@11.0.0>glob@9.0.0", "other@1.0.0>glob@7.0.0"]
         );
+    }
+
+    #[test]
+    fn overrides_that_undo_each_other_are_an_error() {
+        let packages: [Package; 5] = [
+            ("p", "1.0.0", &[("dep", "1")]),
+            ("dep", "1.0.0", &[("b", "*")]),
+            ("dep", "2.0.0", &[("c", "*")]),
+            ("b", "1.0.0", &[("p", "*")]),
+            ("c", "1.0.0", &[("p", "*")]),
+        ];
+        let manifest =
+            r#"{"dependencies":{"p":"1"},"overrides":{"b":{"dep":"2"},"c":{"dep":"1"}}}"#;
+        let error = try_edges(manifest, &packages).unwrap_err().to_string();
+        assert!(error.contains("contradict each other"), "{error}");
     }
 
     #[test]

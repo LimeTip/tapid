@@ -2192,3 +2192,27 @@ fn one_scope_still_rejects_incompatible_requirements() {
 
     assert!(matches!(error, ResolveError::Conflict { .. }), "{error}");
 }
+
+#[test]
+fn an_aliased_peer_is_never_served_by_another_package_of_the_same_local_name() {
+    let result = resolve_npm(
+        &[("host", "npm:actual-host@1"), ("tool", "1.0.0")],
+        vec![
+            package(
+                "tool",
+                "1.0.0",
+                &[("host", "npm:actual-host@1"), ("plugin", "1.0.0")],
+            ),
+            with_peers(
+                package("plugin", "1.0.0", &[]),
+                &[("host", "npm:other-host@1")],
+            ),
+            package("actual-host", "1.0.0", &[]),
+            package("other-host", "1.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    let plugin = npm_id("plugin", "1.0.0");
+    assert!(has_edge(&result, &plugin, &npm_id("other-host", "1.0.0")));
+    assert!(!has_edge(&result, &plugin, &npm_id("actual-host", "1.0.0")));
+}

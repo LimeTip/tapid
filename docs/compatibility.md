@@ -17,10 +17,12 @@ manifest does not change; the package appears in `tapid.lock` and in install pre
   from another source is an error.
 - A local workspace package or linked folder satisfies a peer of the same name when its
   version is in the range. Otherwise the install fails: a registry package never replaces
-  a local one.
+  a local one. It also fails when a parent of the package depends on a registry package
+  of that name.
 - When only some of a package's parents supply the peer, that provider is used for all
   of them. When parents supply different providers, an optional peer uses the newest one
-  in its range. A required peer still fails.
+  in its range. A required peer uses the one provider in its range, and fails when
+  several are.
 
 ### Providers outside the declared range
 
@@ -243,8 +245,8 @@ npm can install one version twice, with and without an override. A Tapid graph h
 version once, so a version that is used both inside and outside the named package follows
 the override in both places.
 
-Overrides below a workspace package, and overrides of a direct dependency that do not
-repeat its range, are errors.
+Overrides that undo each other, overrides below a workspace package, and overrides of a
+direct dependency that do not repeat its range are errors.
 
 ## Registry dist-tags
 

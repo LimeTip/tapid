@@ -3220,6 +3220,47 @@ fn legacy_peer_deps_in_npmrc_ignores_peers_of_installed_packages() {
 }
 
 #[test]
+fn a_local_peer_provider_behind_a_registry_package_is_an_error() {
+    let dir = temp_dir("shadowed-local-peer");
+    fs::create_dir_all(dir.join("packages/host")).unwrap();
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"demo","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"app":"1.0.0"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("packages/host/package.json"),
+        r#"{"name":"host","version":"2.0.0"}"#,
+    )
+    .unwrap();
+    let fixture = dir.join("registry.json");
+    fs::write(
+        &fixture,
+        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"app","version":"1.0.0","artifact":"unused","dependencies":{"host":"^1","plugin":"1.0.0"}},{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"^2"}},{"registry":"https://registry.npmjs.org","name":"host","version":"1.0.0","artifact":"unused"}]}"#,
+    )
+    .unwrap();
+    let output = run(
+        &dir,
+        &[
+            "install",
+            "--allow-unverified-registry-artifacts",
+            "--store-dir",
+            dir.join("store").to_str().unwrap(),
+            "--registry-fixture",
+            fixture.to_str().unwrap(),
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("'plugin@1.0.0' requires the peer 'host' from the local workspace package"),
+        "{stderr}"
+    );
+    assert!(!dir.join("tapid.lock").exists());
+    cleanup(dir);
+}
+
+#[test]
 fn local_packages_satisfy_registry_packages() {
     let dir = temp_dir("local-providers");
     let write = |path: &str, text: &str| {

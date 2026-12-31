@@ -421,6 +421,7 @@ pub(super) fn resolve_package_graph(
     let (shared_overrides, overrides_everywhere) =
         nested_overrides::split_shared(&nested, &overrides);
     let ignore_peers = super::npmrc::legacy_peer_deps(project);
+    let local_peers = std::cell::RefCell::new(BTreeSet::new());
     let folder_overrides = resolution::folder_overrides(manifest)?;
     let prepare = |record: &mut PackageRecord, active: &nested_overrides::Active| {
         nested_overrides::apply(record, &shared_overrides, active);
@@ -432,11 +433,20 @@ pub(super) fn resolve_package_graph(
             record.peer_dependencies.remove(*name);
         }
         record.peer_dependencies.retain(|name, range| {
-            workspace_members.get(name).is_none_or(|(_, version)| {
-                !range
+            let local = workspace_members.get(name).is_some_and(|(_, version)| {
+                range
                     .parse::<Requirement>()
                     .is_ok_and(|requirement| requirement.matches(version))
-            })
+            });
+            if local {
+                local_peers.borrow_mut().insert((
+                    record.registry.clone(),
+                    record.name.clone(),
+                    record.version.clone(),
+                    name.clone(),
+                ));
+            }
+            !local
         });
         if ignore_peers {
             record.peer_dependencies.clear();
@@ -531,6 +541,16 @@ pub(super) fn resolve_package_graph(
         ));
     }
 
+    if let Some((package, peer)) = shadowed_local_peer(&resolution, &local_peers.borrow()) {
+        return Err(OperationalError::new(
+            ErrorKind::PeerDependency,
+            format!(
+                "'{}@{}' requires the peer '{peer}' from the local workspace package, but it is installed below a package that uses '{peer}' from the registry",
+                package.name, package.version
+            ),
+        ));
+    }
+
     let updated_manifest = update
         .map(|request| {
             update::saved_manifest(
@@ -555,6 +575,47 @@ pub(super) fn resolve_package_graph(
         root_registry_identities,
         workspace_root_keys,
         direct_local_names,
+    })
+}
+
+/// Finds a package whose peer a local package should provide, although one of its parents
+/// brings a registry package of that name. Node.js could then load the registry package.
+fn shadowed_local_peer<'a>(
+    resolution: &'a Resolution,
+    local_peers: &'a BTreeSet<(PackageSource, PackageName, PackageVersion, String)>,
+) -> Option<(&'a tapid_registry_client::RegistryPackageId, &'a str)> {
+    let mut children = BTreeMap::<_, Vec<_>>::new();
+    for edge in &resolution.dependencies {
+        children.entry(&edge.parent).or_default().push(&edge.child);
+    }
+    let names = local_peers
+        .iter()
+        .map(|(.., peer)| peer.as_str())
+        .collect::<BTreeSet<_>>();
+    names.into_iter().find_map(|peer| {
+        let mut pending = resolution
+            .dependencies
+            .iter()
+            .filter(|edge| edge.dependency.as_str() == peer)
+            .map(|edge| &edge.parent)
+            .collect::<Vec<_>>();
+        let mut below = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if below.insert(id) {
+                pending.extend(children.get(id).into_iter().flatten());
+            }
+        }
+        below
+            .into_iter()
+            .find(|id| {
+                local_peers.contains(&(
+                    id.registry.clone(),
+                    id.name.clone(),
+                    id.version.clone(),
+                    peer.to_owned(),
+                ))
+            })
+            .map(|id| (id, peer))
     })
 }
 
