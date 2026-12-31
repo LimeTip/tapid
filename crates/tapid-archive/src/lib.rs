@@ -9,9 +9,9 @@ pub use tree_validation::validate_tree;
 
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read};
 use std::path::{Component, Path};
 
@@ -31,12 +31,17 @@ pub enum ArchiveFormat {
 pub struct ArchiveLimits {
     pub validation: ValidationLimits,
     pub max_archive_bytes: usize,
+    /// Accept a regular file that the archive lists more than once with identical
+    /// contents and executable mode, as some npm versions pack a package's main file.
+    /// Every listing counts toward the validation limits.
+    pub identical_repeats: bool,
 }
 impl Default for ArchiveLimits {
     fn default() -> Self {
         Self {
             validation: ValidationLimits::default(),
             max_archive_bytes: 512 * 1024 * 1024,
+            identical_repeats: true,
         }
     }
 }
@@ -99,7 +104,7 @@ fn extract_inner(
     limits: ArchiveLimits,
 ) -> Result<(), ExtractError> {
     validate_initial_metadata(bytes, format, limits.validation)?;
-    validate_archive(bytes, format, limits.validation)?;
+    validate_archive(bytes, format, limits)?;
     let executable_paths = extract_entries(bytes, format, destination)?;
     write_executable_manifest(destination, &executable_paths)?;
     Ok(())
@@ -161,7 +166,7 @@ fn validate_initial_metadata_reader(
 fn validate_archive(
     bytes: &[u8],
     format: ArchiveFormat,
-    limits: ValidationLimits,
+    limits: ArchiveLimits,
 ) -> Result<(), ExtractError> {
     let reader: Box<dyn Read + '_> = match format {
         ArchiveFormat::Tar => Box::new(Cursor::new(bytes)),
@@ -170,16 +175,16 @@ fn validate_archive(
     validate_archive_reader(reader, limits)
 }
 
-fn validate_archive_reader(
-    reader: impl Read,
-    limits: ValidationLimits,
-) -> Result<(), ExtractError> {
+fn validate_archive_reader(reader: impl Read, limits: ArchiveLimits) -> Result<(), ExtractError> {
     let remaining = Cell::new(PARSER_METADATA_LIMIT);
     let mut archive = tar::Archive::new(ParserBudgetReader {
         reader,
         remaining: &remaining,
     });
-    let mut validator = EntryValidator::new(limits);
+    let mut validator = EntryValidator {
+        repeated_files: limits.identical_repeats,
+        ..EntryValidator::new(limits.validation)
+    };
     let mut global_comment_seen = false;
     let mut entries = archive.entries().map_err(ExtractError::Io)?;
     let mut previous_payload = 0u64;
@@ -310,7 +315,8 @@ fn extract_entries(
         ArchiveFormat::TarGz => Box::new(flate2::read::GzDecoder::new(Cursor::new(bytes))),
     };
     let mut archive = tar::Archive::new(reader);
-    let mut executable_paths = Vec::new();
+    // Extracted files and whether each is executable.
+    let mut files = BTreeMap::<String, bool>::new();
     for item in archive.entries().map_err(ExtractError::Io)? {
         let mut entry = item.map_err(ExtractError::Io)?;
         if git_commit_comment(&mut entry)? {
@@ -328,8 +334,8 @@ fn extract_entries(
             ));
         }
         let archive_mode = entry.header().mode()?;
-        if archive_mode & 0o111 != 0 && normalized.bytes().any(|byte| matches!(byte, b'\n' | b'\r'))
-        {
+        let executable = archive_mode & 0o111 != 0;
+        if executable && normalized.bytes().any(|byte| matches!(byte, b'\n' | b'\r')) {
             return Err(ExtractError::InvalidArchive(
                 "executable entry path contains a line break".into(),
             ));
@@ -344,6 +350,14 @@ fn extract_entries(
                 "non-regular entry after validation".into(),
             ));
         }
+        // Some npm versions pack the `main` file twice. Which copy other tools keep
+        // depends on the tool, so only an identical copy is safe to skip.
+        if let Some(previous) = files.get(&normalized) {
+            if *previous != executable || !same_contents(&mut entry, &target)? {
+                return Err(ExtractError::Invalid(ValidationError::DuplicatePath(raw)));
+            }
+            continue;
+        }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -353,13 +367,31 @@ fn extract_entries(
             .open(&target)?;
         io::copy(&mut entry, &mut out)?;
         apply_portable_file_mode(archive_mode, &target)?;
-        if archive_mode & 0o111 != 0 {
-            executable_paths.push(normalized);
-        }
+        files.insert(normalized, executable);
         out.sync_all()?;
     }
-    executable_paths.sort();
-    Ok(executable_paths)
+    Ok(files
+        .into_iter()
+        .filter_map(|(path, executable)| executable.then_some(path))
+        .collect())
+}
+
+fn same_contents(entry: &mut impl Read, file: &Path) -> io::Result<bool> {
+    let mut file = File::open(file)?;
+    let mut left = vec![0; 64 * 1024];
+    let mut right = vec![0; 64 * 1024];
+    loop {
+        let read = entry.read(&mut left)?;
+        if read == 0 {
+            return Ok(file.read(&mut right)? == 0);
+        }
+        match file.read_exact(&mut right[..read]) {
+            Ok(()) if left[..read] == right[..read] => {}
+            Ok(()) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn write_executable_manifest(destination: &Path, executable_paths: &[String]) -> io::Result<()> {
@@ -723,8 +755,12 @@ struct EntryValidator {
     limits: ValidationLimits,
     count: usize,
     total: u64,
-    exact: HashSet<String>,
+    /// Accepted paths, with the size of each regular file.
+    exact: HashMap<String, Option<u64>>,
     folded: HashSet<String>,
+    /// Accept a regular file listed again with the same size. Every listing counts
+    /// toward the limits, and extraction must reject a copy that is not identical.
+    repeated_files: bool,
 }
 
 impl EntryValidator {
@@ -734,8 +770,9 @@ impl EntryValidator {
             limits,
             count: 0,
             total: 0,
-            exact: HashSet::new(),
+            exact: HashMap::new(),
             folded: HashSet::new(),
+            repeated_files: false,
         }
     }
 
@@ -755,11 +792,16 @@ impl EntryValidator {
             return Err(ValidationError::PathTooLong);
         }
         let normalized = normalized_path(&entry.path)?;
-        if !self.exact.insert(normalized.clone()) {
-            return Err(ValidationError::DuplicatePath(entry.path));
-        }
-        if !self.folded.insert(normalized.to_ascii_lowercase()) {
-            return Err(ValidationError::CaseCollision(entry.path));
+        let file_size = (entry.kind == EntryKind::File).then_some(entry.size);
+        if let Some(previous) = self.exact.get(&normalized) {
+            if !self.repeated_files || file_size.is_none() || *previous != file_size {
+                return Err(ValidationError::DuplicatePath(entry.path));
+            }
+        } else {
+            self.exact.insert(normalized.clone(), file_size);
+            if !self.folded.insert(normalized.to_ascii_lowercase()) {
+                return Err(ValidationError::CaseCollision(entry.path));
+            }
         }
         match entry.kind {
             EntryKind::File => {
@@ -1517,6 +1559,120 @@ mod tests {
             "sha256-011c8f7a278748278e741f3bb6d54af8cdaa14ee84b263bcd68f555fc41e2393"
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn extraction_accepts_only_identical_repeated_files() {
+        const MAIN: &str = "package/dist/index.js";
+        const DOTTED: &str = "package/./dist/index.js";
+        for (case, entries, accepted) in [
+            (
+                "identical",
+                vec![(DOTTED, "main", 0o644), (MAIN, "main", 0o644)],
+                true,
+            ),
+            (
+                "same path",
+                vec![(MAIN, "main", 0o755), (MAIN, "main", 0o755)],
+                true,
+            ),
+            (
+                "same size",
+                vec![(MAIN, "main", 0o644), (DOTTED, "evil", 0o644)],
+                false,
+            ),
+            (
+                "other size",
+                vec![(MAIN, "main", 0o644), (DOTTED, "longer", 0o644)],
+                false,
+            ),
+            (
+                "executable",
+                vec![(MAIN, "main", 0o644), (DOTTED, "main", 0o755)],
+                false,
+            ),
+            (
+                "case",
+                vec![
+                    (MAIN, "main", 0o644),
+                    ("package/dist/Index.js", "main", 0o644),
+                ],
+                false,
+            ),
+            (
+                "file under file",
+                vec![
+                    (MAIN, "main", 0o644),
+                    ("package/dist/index.js/x", "x", 0o644),
+                ],
+                false,
+            ),
+        ] {
+            let mut builder = tar::Builder::new(Vec::new());
+            for (path, contents, mode) in &entries {
+                let mut header = tar::Header::new_gnu();
+                // `set_path` would drop the `.` component.
+                header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+                header.set_size(contents.len() as u64);
+                header.set_mode(*mode);
+                header.set_cksum();
+                builder.append(&header, contents.as_bytes()).unwrap();
+            }
+            let bytes = builder.into_inner().unwrap();
+            let root = std::env::temp_dir().join(format!(
+                "tapid-archive-repeated-{}-{}",
+                std::process::id(),
+                case.replace(' ', "-")
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let destination = root.join("tree");
+
+            let result = extract_to(
+                &bytes,
+                ArchiveFormat::Tar,
+                &destination,
+                ArchiveLimits::default(),
+            );
+
+            assert_eq!(result.is_ok(), accepted, "{case}: {result:?}");
+            assert_eq!(destination.exists(), accepted, "{case}");
+            if accepted {
+                assert_eq!(fs::read(destination.join(MAIN)).unwrap(), b"main");
+            }
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn repeated_files_count_toward_the_limits() {
+        let mut builder = tar::Builder::new(Vec::new());
+        for _ in 0..3 {
+            let mut header = tar::Header::new_gnu();
+            header.set_path("package/index.js").unwrap();
+            header.set_size(4);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append(&header, &b"main"[..]).unwrap();
+        }
+        let bytes = builder.into_inner().unwrap();
+        for limits in [
+            ValidationLimits {
+                max_entries: 2,
+                ..ValidationLimits::default()
+            },
+            ValidationLimits {
+                max_total_size: 11,
+                ..ValidationLimits::default()
+            },
+        ] {
+            let limits = ArchiveLimits {
+                validation: limits,
+                ..ArchiveLimits::default()
+            };
+            assert!(validate_archive(&bytes, ArchiveFormat::Tar, limits).is_err());
+        }
+        assert!(validate_archive(&bytes, ArchiveFormat::Tar, ArchiveLimits::default()).is_ok());
     }
 
     #[test]

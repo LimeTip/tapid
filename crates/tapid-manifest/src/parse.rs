@@ -97,7 +97,8 @@ fn parse_bin(
                 .to_owned(),
             target.clone(),
         )),
-        Value::Object(map) if !map.is_empty() => {
+        // An empty map, as big-integer publishes, declares no commands.
+        Value::Object(map) => {
             for (command, target) in map {
                 entries.push((
                     command.clone(),

@@ -96,13 +96,12 @@ pub(super) fn saved_manifest(
             if !metadata.contains_key(&key) {
                 metadata.insert(key.clone(), fetch(&registry, actual)?);
             }
-            metadata[&key]
-                .iter()
-                .filter(|record| {
-                    requirement.matches_tagged_version(&record.version, &record.dist_tags)
-                })
-                .map(|record| &record.version)
-                .max()
+            requirement
+                .best_match(
+                    metadata[&key]
+                        .iter()
+                        .map(|record| (&record.version, &record.dist_tags)),
+                )
                 .cloned()
                 .ok_or_else(|| {
                     OperationalError::new(
