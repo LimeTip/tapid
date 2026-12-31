@@ -226,16 +226,18 @@ pub(crate) fn replay_input_with_publication(
         manifest,
         registry_config,
         report_progress,
-        |_, package| {
+        |_, package| -> Result<_, OperationalError> {
             let digest = package
                 .tree_digest()
                 .parse()
                 .map_err(|error: tapid_core::DomainError| error.to_string())?;
-            let snapshot = match publication {
+            match publication {
                 Some(publication) => publication.verified_tree_snapshot(&digest),
                 None => store.verified_tree_snapshot(&digest),
             }
-            .map_err(OperationalError::from)?;
+            .map_err(OperationalError::from)
+        },
+        |_, snapshot| {
             let path = snapshot.path().to_owned();
             snapshots.push(snapshot);
             Ok(path)
@@ -250,15 +252,19 @@ pub(crate) fn replay_input_with_publication(
 }
 
 /// Build the locked layout using either owned replay snapshots or transaction-owned trees.
-pub(crate) fn replay_input_with_tree_source(
+/// `obtain` verifies trees on several threads; `accept` receives them one at a time, in
+/// lockfile order, and returns where each one is.
+pub(crate) fn replay_input_with_tree_source<T: Send>(
     lock: &Lockfile,
     manifest: &PackageManifest,
     registry_config: &crate::registry::RegistryConfig,
     mut report_progress: impl FnMut(usize, usize),
-    mut tree_source: impl FnMut(
+    obtain: impl Fn(
         &tapid_lockfile::LockfilePackageKey,
         &tapid_lockfile::LockedPackage,
-    ) -> Result<PathBuf, OperationalError>,
+    ) -> Result<T, OperationalError>
+    + Sync,
+    mut accept: impl FnMut(&tapid_lockfile::LockedPackage, T) -> Result<PathBuf, OperationalError>,
 ) -> Result<ReplayLayout, OperationalError> {
     let mut instances = Vec::new();
     let mut keys = BTreeMap::new();
@@ -277,16 +283,22 @@ pub(crate) fn replay_input_with_tree_source(
     let root_keys = replay_root_keys_with_config(lock, manifest, &typed_keys, registry_config)
         .map_err(|error| OperationalError::new(ErrorKind::Lockfile, error))?;
     let package_total = typed_packages.len();
-    for (index, (key, package)) in typed_packages.iter().enumerate() {
-        let completed = index + 1;
+    let unavailable = |key: &tapid_lockfile::LockfilePackageKey, error: OperationalError| {
+        error.context(format!("package {key} tree unavailable"))
+    };
+    let obtain = |(key, package): &(_, &tapid_lockfile::LockedPackage)| {
+        obtain(key, package).map_err(|error| unavailable(key, error))
+    };
+    crate::parallel::in_order(&typed_packages, obtain, |index, obtained| {
+        let (key, package) = &typed_packages[index];
         let encoded = key.to_string();
         let tree = complete_progress_step(
-            completed,
+            index + 1,
             package_total,
-            || tree_source(key, package),
+            || accept(package, obtained),
             &mut report_progress,
         )
-        .map_err(|e| e.context(format!("package {encoded} tree unavailable")))?;
+        .map_err(|error| unavailable(key, error))?;
         if let Some(registry) = key.source.registry() {
             super::archive_identity::verify_archive_identity(
                 &tree,
@@ -315,7 +327,8 @@ pub(crate) fn replay_input_with_tree_source(
         keys.insert(encoded.clone(), InstanceKey::from(&instance));
         trees.insert(encoded, tree);
         instances.push(instance);
-    }
+        Ok(())
+    })?;
     let bindings = if lock.root_bindings().is_empty() {
         root_keys
             .iter()

@@ -13,6 +13,7 @@ const NPM_INSTALL_V1_ACCEPT: &str = "application/vnd.npm.install-v1+json";
 const NPM_FULL_METADATA_ACCEPT: &str = "application/json";
 
 mod inspection;
+mod packument;
 pub use inspection::{NPM_ATTESTATION_MAX_BYTES, NpmPackageEvidence};
 
 /// Read-only npm metadata and artifact client over an injected transport.
@@ -79,7 +80,7 @@ impl<T: HttpTransport> NpmRegistry<T> {
             return Ok(Vec::new());
         }
         let mut abbreviated =
-            json_object(json_response(&response)?).map_err(RegistryClientError::Metadata)?;
+            packument::parse(json_response(&response)?).map_err(RegistryClientError::Metadata)?;
         let needs_libc = needs_full_libc_metadata(&abbreviated, &name)?;
         let quiet_modified = quiet_before.and_then(|limit| {
             let text = abbreviated.get("modified")?.as_str()?;
@@ -127,8 +128,8 @@ impl<T: HttpTransport> NpmRegistry<T> {
             }
             Err(error) => return Err(RegistryClientError::Transport(error)),
         };
-        let full =
-            json_object(json_response(&full_response)?).map_err(RegistryClientError::Metadata)?;
+        let full = packument::parse(json_response(&full_response)?)
+            .map_err(RegistryClientError::Metadata)?;
         if quiet_before.is_some() {
             // The full document carries the times and the platform fields itself.
             return parse_npm_object(&self.origin, &name, full, allow_missing_integrity);
@@ -304,7 +305,7 @@ fn parse_npm(
     body: &[u8],
     allow_missing_integrity: bool,
 ) -> Result<Vec<RegistryArtifact>, RegistryClientError> {
-    let root = json_object(body).map_err(RegistryClientError::Metadata)?;
+    let root = packument::parse(body).map_err(RegistryClientError::Metadata)?;
     parse_npm_object(origin, name, root, allow_missing_integrity)
 }
 

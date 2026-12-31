@@ -10,7 +10,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tapid_core::ArtifactDigest;
 
@@ -538,7 +538,12 @@ fn copy_tree_contents(source: &Path, target: &Path) -> io::Result<()> {
             #[cfg(test)]
             SNAPSHOT_BYTE_COPY_COUNT.set(SNAPSHOT_BYTE_COPY_COUNT.get() + 1);
             io::copy(&mut input, &mut output)?;
-            output.sync_all()?;
+            // Publication flushes staged trees and nothing keeps other copies. Windows
+            // cannot flush a file once it is read-only, so do that here.
+            #[cfg(windows)]
+            if meta.permissions().readonly() {
+                output.sync_all()?;
+            }
             fs::set_permissions(&dst, meta.permissions())?;
         } else {
             return Err(io::Error::new(
@@ -959,25 +964,62 @@ impl StoreTransaction {
             });
         }
         let staging = create_private_staging_dir(&self.store.root, "transaction-tree")?;
+        if let Err(error) = copy_tree_contents(source, &staging) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error.into());
+        }
+        self.adopt_staging(digest, staging)
+    }
+
+    /// Moves a tree that the caller just unpacked under the store root into private
+    /// staging, then verifies it there. Unlike [`Self::stage_verified_tree`] it makes no
+    /// second copy, so the caller must own `source` and gives it up. `source` stays in
+    /// place only when the same tree is already staged.
+    pub fn stage_unpacked_tree(
+        &mut self,
+        digest: &ArtifactDigest,
+        source: &Path,
+    ) -> Result<PathBuf, IngestError> {
+        if let Some(staged) = self.staged_by_digest.get(digest.as_str()) {
+            return Ok(staged.clone());
+        }
+        if !fs::symlink_metadata(source)?.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unpacked tree is not a directory",
+            )
+            .into());
+        }
+        let staging = private_staging_path(&self.store.root, "transaction-tree")?;
+        fs::rename(source, &staging)?;
+        self.adopt_staging(digest, staging)
+    }
+
+    /// Verifies the final staged bytes and records them, or removes them.
+    fn adopt_staging(
+        &mut self,
+        digest: &ArtifactDigest,
+        staging: PathBuf,
+    ) -> Result<PathBuf, IngestError> {
         let result = (|| {
-            copy_tree_contents(source, &staging)?;
-            let staged_digest = tapid_archive::canonical_tree_digest(&staging)?;
-            if staged_digest != digest.as_str() {
+            let actual = tapid_archive::canonical_tree_digest(&staging)?;
+            if actual != digest.as_str() {
                 return Err(IngestError::TreeDigestMismatch {
                     expected: digest.clone(),
-                    actual: staged_digest,
+                    actual,
                 });
             }
             fs::write(staging.join(".tapid-tree"), digest.as_str())?;
-            self.staged_by_digest
-                .insert(digest.to_string(), staging.clone());
-            self.staged.push((digest.clone(), staging.clone()));
-            Ok(staging.clone())
+            Ok(())
         })();
-        if result.is_err() {
+        if let Err(error) = result {
             let _ = fs::remove_dir_all(&staging);
+            return Err(error);
         }
-        result
+        self.staged_by_digest
+            .insert(digest.to_string(), staging.clone());
+        self.staged.push((digest.clone(), staging.clone()));
+        Ok(staging)
     }
 
     /// Publishes staged trees under an exclusive lock. The returned guard must
@@ -1015,12 +1057,13 @@ impl StoreTransaction {
                 new_digests.push(digest.as_str().to_owned());
             }
         }
-        for (digest, staged) in &self.staged {
-            let destination = trees_dir.join(digest.as_str());
-            if !destination.exists() {
-                sync_tree(staged)?;
-            }
-        }
+        let unsynced = self
+            .staged
+            .iter()
+            .filter(|(digest, _)| !trees_dir.join(digest.as_str()).exists())
+            .map(|(_, staged)| staged.as_path())
+            .collect::<Vec<_>>();
+        sync_trees(&unsynced)?;
         let pending_journal = match coordinator {
             Some(coordinator) => Some(write_store_journal(
                 &self.store.root,
@@ -1216,6 +1259,36 @@ impl StorePublication {
     }
 }
 
+/// Flushes every tree before returning. Most of the time is spent waiting for the disk,
+/// which handles overlapping flushes together.
+fn sync_trees(trees: &[&Path]) -> io::Result<()> {
+    const WORKERS: usize = 8;
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let workers = (0..WORKERS.min(trees.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    while let Some(tree) = trees.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        sync_tree(tree)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect::<Vec<_>>();
+        // Every worker is joined, so no flush is still running after an error.
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .collect()
+    })
+}
+
 fn sync_tree(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
@@ -1233,8 +1306,8 @@ fn sync_tree(path: &Path) -> io::Result<()> {
         } else if metadata.is_file() {
             #[cfg(windows)]
             if metadata.permissions().readonly() {
-                // Archive extraction and verified-tree copying sync file contents before
-                // applying read-only permissions; opening these files for flushing fails.
+                // Verified-tree copying syncs these before it makes them read-only, and
+                // archive extraction makes none; opening them for flushing fails.
                 continue;
             }
             #[cfg(windows)]

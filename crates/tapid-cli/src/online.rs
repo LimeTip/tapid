@@ -30,6 +30,7 @@ use resolution::{
 };
 pub(crate) use resolution::{manifest_overrides, manifest_roots};
 
+mod lookahead;
 mod prefetch;
 mod routing;
 mod security_fixes;
@@ -1170,37 +1171,13 @@ fn registry_record(a: RegistryArtifact) -> PackageRecord {
 }
 
 fn remote_records(
-    transport: &HttpsTransport,
     registry_config: &crate::registry::RegistryConfig,
     registry: &RegistryOrigin,
     name: &PackageName,
-    allow_missing_integrity: bool,
     locked: &BTreeSet<(PackageSource, PackageName, PackageVersion)>,
-    prefetched: Option<Result<Vec<RegistryArtifact>, tapid_registry_client::RegistryClientError>>,
+    fetched: Result<Vec<RegistryArtifact>, tapid_registry_client::RegistryClientError>,
 ) -> Result<Vec<PackageRecord>, OperationalError> {
-    if registry.to_string() != JSR {
-        let route = registry_config.route(name.as_str())?;
-        if route.origin != *registry {
-            return Err(OperationalError::new(
-                ErrorKind::RegistryConfiguration,
-                format!(
-                    "registry identity mismatch for package {name}: selected {}, requested {registry}",
-                    route.origin
-                ),
-            ));
-        }
-    }
-    let artifacts = match prefetched {
-        Some(result) => result,
-        None => fetch_artifacts(
-            transport,
-            registry,
-            name,
-            allow_missing_integrity,
-            quiet_before(registry_config),
-        ),
-    }
-    .map_err(|e| {
+    let artifacts = fetched.map_err(|e| {
         OperationalError::from(e).context(format!("cannot fetch metadata for {registry}:{name}"))
     })?;
     let mut records: Vec<PackageRecord> = artifacts.into_iter().map(registry_record).collect();
@@ -1505,10 +1482,10 @@ pub(crate) fn resolve_and_fetch_with_lock(
     let mut packages = BTreeMap::new();
     let mut trees = BTreeMap::new();
     let mut instances = Vec::new();
-    let mut artifact_fetcher = artifact::ArtifactFetcher {
+    let artifact_fetcher = artifact::ArtifactFetcher {
         store,
         config: registry_config,
-        transports: BTreeMap::new(),
+        transports: Default::default(),
         allowed_origins: configured_origins,
     };
     let pinned_packages = previous_lock
@@ -1529,19 +1506,14 @@ pub(crate) fn resolve_and_fetch_with_lock(
             ))
         })
         .collect::<Result<BTreeMap<_, _>, OperationalError>>()?;
-    let artifact_total = resolution.selected.len();
-    for (index, id) in resolution.selected.iter().enumerate() {
-        let peer_context = resolution
-            .peer_contexts
-            .get(id)
-            .cloned()
-            .unwrap_or_default();
+    let mut wanted = Vec::with_capacity(resolution.selected.len());
+    for id in &resolution.selected {
         let key3 = (
             id.registry.to_string(),
             id.name.to_string(),
             id.version.to_string(),
         );
-        let record = records.get(&key3).cloned().ok_or_else(|| {
+        let mut record = records.get(&key3).cloned().ok_or_else(|| {
             OperationalError::new(
                 ErrorKind::RegistryMetadata,
                 format!("missing selected artifact metadata: {id}"),
@@ -1550,7 +1522,6 @@ pub(crate) fn resolve_and_fetch_with_lock(
         let pinned = pinned_packages
             .get(&(id.registry.clone(), id.name.clone(), id.version.clone()))
             .copied();
-        let mut record = record;
         if let Some(package) = pinned {
             if id.registry.registry().is_some()
                 && package.registry_integrity_declared() != Some(true)
@@ -1576,63 +1547,80 @@ pub(crate) fn resolve_and_fetch_with_lock(
             .platform
             .selected_context(std::env::consts::OS, std::env::consts::ARCH, current_libc())
             .map_err(|error| OperationalError::new(ErrorKind::Resolution, error))?;
-        platform_contexts.insert(id.clone(), platform_context.clone());
-        let (actual, tree_digest, tree) = artifact_fetcher
-            .prepare(id, &record, pinned, &mut store_transaction)
-            .map_err(|error| error.for_package(id.into()))?;
-        let key = LockfilePackageKey::from_source(
-            id.registry.clone(),
-            id.name.clone(),
-            id.version.clone(),
-            &peer_context,
-            &platform_context,
-        )
-        .to_string();
-        let integrity_provenance = if id.registry.registry().is_some() && record.integrity.is_some()
-        {
-            RegistryIntegrityProvenance::RegistryDeclared
-        } else {
-            RegistryIntegrityProvenance::LocallyComputed
-        };
-        let mut locked = LockedPackage::new_with_context_and_provenance(
-            &id.registry.to_string(),
-            &id.name.to_string(),
-            &id.version.to_string(),
-            &actual.to_string(),
-            &tree_digest.to_string(),
-            (&peer_context, &platform_context),
-            integrity_provenance,
-        )
-        .map_err(OperationalError::from)?;
-        if let Some(url) = pinned.and_then(LockedPackage::artifact_url).or_else(|| {
-            (!record.fixture && !record.artifact.is_empty()).then_some(record.artifact.as_str())
-        }) {
-            locked
-                .set_artifact_url(url)
-                .map_err(OperationalError::from)?;
-        }
-        packages.insert(key.clone(), (locked, record, id.clone()));
-        trees.insert(key, tree.clone());
-        instances.push(PackageInstance {
-            id: tapid_core::PackageInstanceId::from_source(
+        platform_contexts.insert(id.clone(), platform_context);
+        wanted.push(artifact::Wanted { id, record, pinned });
+    }
+    let artifact_total = wanted.len();
+    crate::parallel::in_order(
+        &wanted,
+        |package| artifact_fetcher.obtain(package),
+        |index, obtained| {
+            let artifact::Wanted { id, record, pinned } = &wanted[index];
+            let (id, pinned) = (*id, *pinned);
+            let platform_context = platform_contexts[id].clone();
+            let peer_context = resolution
+                .peer_contexts
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
+            let (actual, tree_digest, tree) = obtained
+                .stage(&mut store_transaction)
+                .map_err(|error| error.for_package(id.into()))?;
+            let key = LockfilePackageKey::from_source(
                 id.registry.clone(),
                 id.name.clone(),
                 id.version.clone(),
-            ),
-            peer_context,
-            platform_context,
-            tree: VerifiedTreeReference::new(&tree_digest.to_string(), &tree).map_err(|error| {
-                OperationalError::from_source(ErrorKind::Materialization, error)
-            })?,
-        });
-        let completed = index + 1;
-        if artifact_progress_checkpoint(completed, artifact_total) {
-            progress(crate::application::install::Progress::Artifact(
-                completed,
-                artifact_total,
-            ));
-        }
-    }
+                &peer_context,
+                &platform_context,
+            )
+            .to_string();
+            let integrity_provenance =
+                if id.registry.registry().is_some() && record.integrity.is_some() {
+                    RegistryIntegrityProvenance::RegistryDeclared
+                } else {
+                    RegistryIntegrityProvenance::LocallyComputed
+                };
+            let mut locked = LockedPackage::new_with_context_and_provenance(
+                &id.registry.to_string(),
+                &id.name.to_string(),
+                &id.version.to_string(),
+                &actual.to_string(),
+                &tree_digest.to_string(),
+                (&peer_context, &platform_context),
+                integrity_provenance,
+            )
+            .map_err(OperationalError::from)?;
+            if let Some(url) = pinned.and_then(LockedPackage::artifact_url).or_else(|| {
+                (!record.fixture && !record.artifact.is_empty()).then_some(record.artifact.as_str())
+            }) {
+                locked
+                    .set_artifact_url(url)
+                    .map_err(OperationalError::from)?;
+            }
+            packages.insert(key.clone(), (locked, id.clone()));
+            trees.insert(key, tree.clone());
+            instances.push(PackageInstance {
+                id: tapid_core::PackageInstanceId::from_source(
+                    id.registry.clone(),
+                    id.name.clone(),
+                    id.version.clone(),
+                ),
+                peer_context,
+                platform_context,
+                tree: VerifiedTreeReference::new(&tree_digest.to_string(), &tree).map_err(
+                    |error| OperationalError::from_source(ErrorKind::Materialization, error),
+                )?,
+            });
+            let completed = index + 1;
+            if artifact_progress_checkpoint(completed, artifact_total) {
+                progress(crate::application::install::Progress::Artifact(
+                    completed,
+                    artifact_total,
+                ));
+            }
+            Ok(())
+        },
+    )?;
     let mut dependencies_by_parent = BTreeMap::new();
     for edge in &resolution.dependencies {
         dependencies_by_parent
@@ -1642,7 +1630,7 @@ pub(crate) fn resolve_and_fetch_with_lock(
     }
     let locked_packages: Result<Vec<_>, OperationalError> = packages
         .values()
-        .map(|(locked, _, id)| {
+        .map(|(locked, id)| {
             let mut locked = locked.clone();
             for edge in dependencies_by_parent.get(id).into_iter().flatten() {
                 let target = &edge.child;

@@ -7,7 +7,7 @@
 //! already validated, so credentials never reach an origin a normal fetch would
 //! not use. A worker error is kept until the consumer asks for that package; a
 //! prediction that resolution never needs costs bandwidth and nothing else.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -16,21 +16,17 @@ use tapid_core::{PackageName, PackageSource, RegistryOrigin};
 use tapid_registry_client::{HttpsTransport, RegistryArtifact, RegistryClientError};
 
 use super::fetch_artifacts;
+use crate::parallel::WORKERS;
 
-/// Simultaneous registry requests.
-const WORKERS: usize = 8;
-/// Requests queued or running at once, which also bounds retained documents.
-pub(super) const MAX_OUTSTANDING: usize = 32;
-
-type Key = (PackageSource, PackageName);
-type Fetched = Result<Vec<RegistryArtifact>, RegistryClientError>;
+pub(super) type Key = (PackageSource, PackageName);
+pub(super) type Fetched = Result<Vec<RegistryArtifact>, RegistryClientError>;
 
 enum Slot {
     Pending,
-    Done(Fetched),
+    Done(Result<Arc<Vec<RegistryArtifact>>, RegistryClientError>),
 }
 
-struct Job {
+pub(super) struct Job {
     key: Key,
     transport: Arc<HttpsTransport>,
     registry: RegistryOrigin,
@@ -41,6 +37,8 @@ struct Job {
 #[derive(Default)]
 struct State {
     slots: BTreeMap<Key, Slot>,
+    /// Packages that finished since the consumer last looked, oldest first.
+    arrivals: VecDeque<Key>,
 }
 
 struct Shared {
@@ -56,11 +54,13 @@ pub(super) struct Prefetcher {
     shared: Arc<Shared>,
     jobs: Option<mpsc::Sender<Job>>,
     workers: Vec<JoinHandle<()>>,
+    max_outstanding: usize,
 }
 
 impl Prefetcher {
-    pub(super) fn new() -> Self {
-        Self::with_fetch(|job| {
+    /// `max_outstanding` bounds requests queued or running and documents not yet taken.
+    pub(super) fn new(max_outstanding: usize) -> Self {
+        Self::with_fetch(max_outstanding, |job| {
             fetch_artifacts(
                 &job.transport,
                 &job.registry,
@@ -71,7 +71,10 @@ impl Prefetcher {
         })
     }
 
-    fn with_fetch(fetch: impl Fn(&Job) -> Fetched + Send + Sync + 'static) -> Self {
+    pub(super) fn with_fetch(
+        max_outstanding: usize,
+        fetch: impl Fn(&Job) -> Fetched + Send + Sync + 'static,
+    ) -> Self {
         let fetch: Arc<FetchFn> = Arc::new(fetch);
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
@@ -104,7 +107,10 @@ impl Prefetcher {
                         };
                         match fetched {
                             Ok(fetched) => {
-                                state.slots.insert(job.key, Slot::Done(fetched));
+                                state.arrivals.push_back(job.key.clone());
+                                state
+                                    .slots
+                                    .insert(job.key, Slot::Done(fetched.map(Arc::new)));
                             }
                             Err(_) => {
                                 state.slots.remove(&job.key);
@@ -119,6 +125,7 @@ impl Prefetcher {
             shared,
             jobs: Some(jobs),
             workers,
+            max_outstanding,
         }
     }
 
@@ -142,7 +149,7 @@ impl Prefetcher {
         if state.slots.contains_key(&key) {
             return;
         }
-        if state.slots.len() >= MAX_OUTSTANDING {
+        if state.slots.len() >= self.max_outstanding {
             // Finished results that resolution has not asked for are speculation
             // that may never be used; drop one rather than stop prefetching.
             // Running requests are never evicted.
@@ -175,17 +182,59 @@ impl Prefetcher {
     /// still running, or `None` when it was never requested.
     pub(super) fn take(&self, registry: &PackageSource, name: &PackageName) -> Option<Fetched> {
         let key = (registry.clone(), name.clone());
-        let mut state = self.shared.state.lock().ok()?;
         loop {
-            match state.slots.get(&key)? {
-                Slot::Done(_) => {
-                    return match state.slots.remove(&key) {
-                        Some(Slot::Done(fetched)) => Some(fetched),
-                        _ => None,
-                    };
-                }
-                Slot::Pending => state = self.shared.done.wait(state).ok()?,
+            while self.next_arrival().is_some() {}
+            if let Some(answer) = self.take_or_wait(&key) {
+                return answer;
             }
+        }
+    }
+
+    /// Answers like [`Self::take`], except that it returns `None` whenever
+    /// [`Self::next_arrival`] has something, so the caller can act on it and ask again.
+    pub(super) fn take_or_wait(&self, key: &Key) -> Option<Option<Fetched>> {
+        let Ok(mut state) = self.shared.state.lock() else {
+            return Some(None);
+        };
+        loop {
+            // Also when the wanted document is ready: it can be one of the arrivals, and
+            // taking it first would hide it from the caller.
+            if !state.arrivals.is_empty() {
+                return None;
+            }
+            match state.slots.get(key) {
+                None => return Some(None),
+                Some(Slot::Done(_)) => {
+                    return Some(match state.slots.remove(key) {
+                        Some(Slot::Done(fetched)) => Some(fetched.map(Arc::unwrap_or_clone)),
+                        _ => None,
+                    });
+                }
+                Some(Slot::Pending) => match self.shared.done.wait(state) {
+                    Ok(woken) => state = woken,
+                    Err(_) => return Some(None),
+                },
+            }
+        }
+    }
+
+    /// The next successful document that finished and was not taken yet.
+    pub(super) fn next_arrival(&self) -> Option<(Key, Arc<Vec<RegistryArtifact>>)> {
+        let mut state = self.shared.state.lock().ok()?;
+        while let Some(key) = state.arrivals.pop_front() {
+            if let Some(Slot::Done(Ok(artifacts))) = state.slots.get(&key) {
+                let artifacts = Arc::clone(artifacts);
+                return Some((key, artifacts));
+            }
+        }
+        None
+    }
+
+    /// The document of a request that succeeded and was not taken yet.
+    pub(super) fn finished(&self, key: &Key) -> Option<Arc<Vec<RegistryArtifact>>> {
+        match self.shared.state.lock().ok()?.slots.get(key) {
+            Some(Slot::Done(Ok(artifacts))) => Some(Arc::clone(artifacts)),
+            _ => None,
         }
     }
 }
@@ -206,6 +255,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+
+    const MAX_OUTSTANDING: usize = 32;
 
     fn source(name: &str) -> (PackageSource, PackageName) {
         (
@@ -229,7 +280,7 @@ mod tests {
         let running = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
         let (running_in, peak_in) = (Arc::clone(&running), Arc::clone(&peak));
-        let prefetcher = Prefetcher::with_fetch(move |_| {
+        let prefetcher = Prefetcher::with_fetch(MAX_OUTSTANDING, move |_| {
             let now = running_in.fetch_add(1, Ordering::SeqCst) + 1;
             peak_in.fetch_max(now, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(40));
@@ -257,7 +308,7 @@ mod tests {
     fn running_requests_are_never_evicted_and_finished_speculation_is_reclaimed() {
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let gate = Arc::clone(&release);
-        let prefetcher = Prefetcher::with_fetch(move |_| {
+        let prefetcher = Prefetcher::with_fetch(MAX_OUTSTANDING, move |_| {
             let (open, changed) = &*gate;
             let mut open = open.lock().unwrap();
             while !*open {
@@ -302,10 +353,44 @@ mod tests {
     }
 
     #[test]
+    fn waiting_returns_early_when_another_request_finishes() {
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate = Arc::clone(&release);
+        let prefetcher = Prefetcher::with_fetch(MAX_OUTSTANDING, move |job| {
+            let (open, changed) = &*gate;
+            let mut open = open.lock().unwrap();
+            while job.key.1.as_str() == "slow" && !*open {
+                open = changed.wait(open).unwrap();
+            }
+            Ok(Vec::new())
+        });
+        let transport = transport();
+        for name in ["slow", "quick"] {
+            let (registry, name) = source(name);
+            prefetcher.request(&registry, &name, Arc::clone(&transport), false, None);
+        }
+        let slow = source("slow");
+        // Blocks until "quick" arrives, although "slow" is still running, and does not
+        // hand over "quick" itself before its arrival was seen.
+        assert!(prefetcher.take_or_wait(&slow).is_none());
+        assert!(prefetcher.take_or_wait(&source("quick")).is_none());
+        assert_eq!(prefetcher.next_arrival().unwrap().0, source("quick"));
+        assert!(prefetcher.next_arrival().is_none());
+        assert!(prefetcher.finished(&source("quick")).is_some());
+        assert!(prefetcher.finished(&slow).is_none());
+        {
+            let (open, changed) = &*release;
+            *open.lock().unwrap() = true;
+            changed.notify_all();
+        }
+        assert!(prefetcher.take(&slow.0, &slow.1).unwrap().is_ok());
+    }
+
+    #[test]
     fn dropping_the_prefetcher_discards_requests_that_have_not_started() {
         let started = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&started);
-        let prefetcher = Prefetcher::with_fetch(move |_| {
+        let prefetcher = Prefetcher::with_fetch(MAX_OUTSTANDING, move |_| {
             counter.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(250));
             Ok(Vec::new())
@@ -327,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_panicking_fetch_is_dropped_so_the_consumer_never_waits_for_it() {
-        let prefetcher = Prefetcher::with_fetch(|_| panic!("worker failure"));
+        let prefetcher = Prefetcher::with_fetch(MAX_OUTSTANDING, |_| panic!("worker failure"));
         let (registry, name) = source("broken");
         prefetcher.request(&registry, &name, transport(), false, None);
         assert!(prefetcher.take(&registry, &name).is_none());

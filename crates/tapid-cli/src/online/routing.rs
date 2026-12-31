@@ -113,15 +113,15 @@ pub(crate) fn metadata_transport_for_package<'a>(
     transport_for_route(cache, route, allowed_origins, false)
 }
 
-pub(super) fn artifact_transport_for_package<'a>(
-    cache: &'a mut TransportCache,
+pub(super) fn artifact_transport_for_package(
+    cache: &mut TransportCache,
     registry_config: &crate::registry::RegistryConfig,
     registry: &RegistryOrigin,
     name: &PackageName,
     allowed_origins: &[String],
-) -> Result<&'a HttpsTransport, OperationalError> {
+) -> Result<Arc<HttpsTransport>, OperationalError> {
     let route = package_registry_route(registry_config, registry, name)?;
-    transport_for_route(cache, route, allowed_origins, true)
+    shared_transport_for_route(cache, route, allowed_origins, true).map(Arc::clone)
 }
 
 /// Resolve generated JSR bindings without changing the binding used by Node.

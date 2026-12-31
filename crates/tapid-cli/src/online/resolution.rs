@@ -74,7 +74,17 @@ impl CandidateRejection {
     }
 }
 
-type NormalizedRecords = BTreeMap<PackageRecordKey, Result<NormalizedRecord, CandidateRejection>>;
+/// Optional dependencies of a usable record, whose edges depend on which candidates are
+/// known. The rest of the record is only kept in the resolver's metadata, since a graph
+/// can involve hundreds of thousands of versions.
+#[derive(Default)]
+struct OptionalEdges {
+    requirements: BTreeMap<PackageName, Requirement>,
+    /// Regular requirements for the same names, used while an optional one has no candidate.
+    regular: BTreeMap<PackageName, Requirement>,
+}
+
+type NormalizedRecords = BTreeMap<PackageRecordKey, Result<OptionalEdges, CandidateRejection>>;
 
 // Parsing is shared; callers choose either typed exclusion evidence or the
 // existing explanatory error contract used outside candidate normalization.
@@ -239,7 +249,7 @@ thread_local! {
 }
 
 /// Whether a version can be installed on this platform or on another one.
-pub(super) fn usable_somewhere(record: &Result<NormalizedRecord, CandidateRejection>) -> bool {
+pub(super) fn usable_somewhere<T>(record: &Result<T, CandidateRejection>) -> bool {
     match record {
         Ok(_) => true,
         Err(rejection) => rejection.reason == ExclusionReason::PlatformMismatch,
@@ -268,7 +278,7 @@ fn insert_records<F>(
 where
     F: FnMut(&PackageSource, &PackageName) -> Result<PackageSource, String>,
 {
-    let mut inserted_keys = BTreeSet::new();
+    let mut inserted = BTreeMap::<PackageRecordKey, Option<PackageVersionMetadata>>::new();
     let mut inserted_names = BTreeMap::<String, BTreeSet<PackageName>>::new();
     for mut package in packages {
         if package.registry.to_string() == NPM {
@@ -300,48 +310,72 @@ where
         } else {
             normalize_record(&package)
         };
-        normalized.insert(key.clone(), record);
+        let (edges, package_metadata) = match record {
+            Ok(record) => {
+                let regular = record
+                    .optional_dependencies
+                    .keys()
+                    .filter_map(|name| record.metadata.dependencies.get_key_value(name))
+                    .map(|(name, requirement)| (name.clone(), requirement.clone()))
+                    .collect();
+                let edges = OptionalEdges {
+                    requirements: record.optional_dependencies,
+                    regular,
+                };
+                (Ok(edges), Some(record.metadata))
+            }
+            Err(rejection) => (Err(rejection), None),
+        };
+        normalized.insert(key.clone(), edges);
         records.insert(key.clone(), package);
-        inserted_keys.insert(key);
+        inserted.insert(key, package_metadata);
     }
 
-    let mut candidates = BTreeMap::<(String, String), Vec<&PackageRecordKey>>::new();
-    for key in records.keys() {
-        candidates
-            .entry((key.0.clone(), key.1.clone()))
-            .or_default()
-            .push(key);
-    }
-    let candidate_matches =
+    // Platform packages have thousands of versions, and each version of their parent names
+    // one of them, so the usable versions of a package are collected once.
+    let mut usable = BTreeMap::<(String, String), BTreeMap<&str, &PackageRecord>>::new();
+    let mut candidate_matches =
         |registry: &PackageSource, name: &PackageName, requirement: &Requirement| {
-            candidates
-                .get(&(registry.to_string(), name.to_string()))
-                .into_iter()
-                .flatten()
-                .filter_map(|key| {
-                    let usable = usable_somewhere(normalized.get(*key)?);
-                    records.get(*key).filter(|_| usable)
+            let usable = usable
+                .entry((registry.to_string(), name.to_string()))
+                .or_insert_with_key(|(registry, name)| {
+                    records
+                        .range((registry.clone(), name.clone(), String::new())..)
+                        .take_while(|(key, _)| key.0 == *registry && key.1 == *name)
+                        .filter(|(key, _)| normalized.get(*key).is_some_and(usable_somewhere))
+                        .map(|(key, record)| (key.2.as_str(), record))
+                        .collect()
+                });
+            let matches = |candidate: &&PackageRecord| {
+                requirement.matches_tagged_version(&candidate.version, &candidate.dist_tags)
+            };
+            // An exact requirement usually names its version directly.
+            usable
+                .get(requirement.raw.as_str())
+                .filter(|candidate| matches(candidate))
+                .or_else(|| {
+                    usable
+                        .values()
+                        .filter(|candidate| matches(candidate))
+                        .max_by_key(|candidate| optional_preference(candidate))
                 })
-                .filter(|candidate| {
-                    requirement.matches_tagged_version(&candidate.version, &candidate.dist_tags)
-                })
-                .max_by_key(|candidate| optional_preference(candidate))
                 .is_some_and(|candidate| current_platform_matches(&candidate.platform))
         };
 
     let mut additions = BTreeMap::<PackageSource, Vec<PackageVersionMetadata>>::new();
-    for key in &inserted_keys {
+    for (key, package_metadata) in &mut inserted {
         let package = records.get(key).expect("record inserted before metadata");
         // Listed even without a usable version, so that a version that became unusable
         // is removed below.
         let additions = additions.entry(package.registry.clone()).or_default();
-        let Some(record) = normalized.get(key).and_then(|record| record.as_ref().ok()) else {
+        let (Some(Ok(edges)), Some(mut package_metadata)) =
+            (normalized.get(key), package_metadata.take())
+        else {
             continue;
         };
         #[cfg(test)]
         RESOLVER_METADATA_VERSION_VISITS.set(RESOLVER_METADATA_VERSION_VISITS.get() + 1);
-        let mut package_metadata = record.metadata.clone();
-        for (name, requirement) in &record.optional_dependencies {
+        for (name, requirement) in &edges.requirements {
             let actual_name = requirement.package_name(name);
             let (target_registry, actual_name) = routing::dependency_target(
                 &package.registry,
@@ -374,11 +408,14 @@ where
             };
         let mut combined = std::mem::take(&mut metadata[registry_index].packages);
         combined.retain(|package| {
-            !inserted_keys.contains(&(
-                registry.to_string(),
-                package.name.to_string(),
-                package.version.to_string(),
-            ))
+            !inserted_names
+                .get(registry.as_str())
+                .is_some_and(|names| names.contains(&package.name))
+                || !inserted.contains_key(&(
+                    registry.to_string(),
+                    package.name.to_string(),
+                    package.version.to_string(),
+                ))
         });
         combined.extend(additions);
         metadata[registry_index] =
@@ -395,13 +432,10 @@ where
                 parent.name.to_string(),
                 parent.version.to_string(),
             );
-            let Some(parent_record) = normalized
-                .get(&parent_key)
-                .and_then(|record| record.as_ref().ok())
-            else {
+            let Some(Ok(edges)) = normalized.get(&parent_key) else {
                 continue;
             };
-            for (name, requirement) in &parent_record.optional_dependencies {
+            for (name, requirement) in &edges.requirements {
                 let actual_name = requirement.package_name(name);
                 let (target_registry, actual_name) = routing::dependency_target(
                     &parent_registry,
@@ -418,7 +452,7 @@ where
                     parent
                         .dependencies
                         .insert(name.clone(), requirement.clone());
-                } else if let Some(regular) = parent_record.metadata.dependencies.get(name) {
+                } else if let Some(regular) = edges.regular.get(name) {
                     parent.dependencies.insert(name.clone(), regular.clone());
                 } else {
                     // The last usable version may have been held back.

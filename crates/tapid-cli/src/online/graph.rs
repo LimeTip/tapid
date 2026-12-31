@@ -276,8 +276,14 @@ pub(super) fn resolve_package_graph(
     let mut metadata = BTreeMap::<(PackageSource, PackageName), Vec<PackageRecord>>::new();
     // Registry documents are fetched concurrently ahead of resolution, which
     // still consumes them one package at a time, in its own order.
-    let prefetcher = fixture.is_none().then(prefetch::Prefetcher::new);
-    if let Some(prefetcher) = &prefetcher {
+    let mut lookahead = fixture.is_none().then(|| {
+        lookahead::Lookahead::new(
+            registry_config,
+            &configured_origins,
+            allow_missing_integrity,
+        )
+    });
+    if let Some(lookahead) = &mut lookahead {
         // Roots the lock already satisfies need no document, and a named update
         // fetches the packages it refreshes itself.
         let named_update = update.is_some_and(|request| request.named && request.is_update());
@@ -293,15 +299,7 @@ pub(super) fn resolve_package_graph(
                 })
         };
         for root in roots.iter().filter(|root| needs_metadata(root)) {
-            request_prefetch(
-                prefetcher,
-                &mut metadata_transports,
-                registry_config,
-                &configured_origins,
-                allow_missing_integrity,
-                &root.registry,
-                &root.name,
-            );
+            lookahead.want(&root.registry, &root.name, &root.requirement);
         }
     }
     let mut fetch_records = |registry: &PackageSource, name: &PackageName| {
@@ -339,9 +337,9 @@ pub(super) fn resolve_package_graph(
             )?;
             // A result that fell back because the document was too large depended
             // on the cutoff in force when it was queued; fetch it again now.
-            let prefetched = prefetcher
-                .as_ref()
-                .and_then(|prefetcher| prefetcher.take(&key.0, &key.1))
+            let prefetched = lookahead
+                .as_mut()
+                .and_then(|lookahead| lookahead.take(&key))
                 .filter(|fetched| {
                     fetched.as_ref().map_or(true, |artifacts| {
                         !artifacts
@@ -349,33 +347,23 @@ pub(super) fn resolve_package_graph(
                             .any(|artifact| artifact.publication_times_unavailable)
                     })
                 });
-            let records = remote_records(
-                transport,
-                registry_config,
-                registry,
-                name,
-                allow_missing_integrity,
-                &locked_versions,
-                prefetched,
-            )?;
-            if let Some(prefetcher) = &prefetcher {
-                for (source, dependency) in
-                    predicted_dependencies(registry_config, &key.0, &records)
-                {
-                    if !metadata.contains_key(&(source.clone(), dependency.clone())) {
-                        request_prefetch(
-                            prefetcher,
-                            &mut metadata_transports,
-                            registry_config,
-                            &configured_origins,
-                            allow_missing_integrity,
-                            &source,
-                            &dependency,
-                        );
+            let artifacts = match prefetched {
+                Some(artifacts) => artifacts,
+                None => {
+                    let artifacts = fetch_artifacts(
+                        transport,
+                        registry,
+                        name,
+                        allow_missing_integrity,
+                        quiet_before(registry_config),
+                    );
+                    if let (Some(lookahead), Ok(artifacts)) = (&mut lookahead, &artifacts) {
+                        lookahead.arrived(&key, artifacts);
                     }
+                    artifacts
                 }
-            }
-            records
+            };
+            remote_records(registry_config, registry, name, &locked_versions, artifacts)?
         };
         if !resolving.get() || save_peer_metadata || !nested.is_empty() {
             Ok(metadata.entry(key).or_insert(records).clone())
@@ -691,77 +679,6 @@ pub(super) fn workspace_registry_target<'a>(
             "no selected registry package satisfies workspace member dependency '{}' ({:?})",
             dependency.manifest_name, dependency.requirement
         )))
-}
-
-/// Queues one package when its route and credentials are valid for it; any
-/// problem is left for the ordinary fetch to report, if resolution needs it.
-fn request_prefetch(
-    prefetcher: &prefetch::Prefetcher,
-    transports: &mut routing::TransportCache,
-    registry_config: &crate::registry::RegistryConfig,
-    allowed_origins: &[String],
-    allow_missing_integrity: bool,
-    registry: &PackageSource,
-    name: &PackageName,
-) {
-    let Some(origin) = registry.registry() else {
-        return;
-    };
-    if let Ok(transport) = routing::metadata_transport_handle_for_package(
-        transports,
-        registry_config,
-        origin,
-        name,
-        allowed_origins,
-    ) {
-        prefetcher.request(
-            registry,
-            name,
-            transport,
-            allow_missing_integrity,
-            quiet_before(registry_config),
-        );
-    }
-}
-
-/// Dependencies of the version tagged `latest`, or else the highest stable version,
-/// which resolution most often selects. Aliases, URLs and JSR parents are left to the ordinary fetch.
-pub(super) fn predicted_dependencies(
-    registry_config: &crate::registry::RegistryConfig,
-    parent: &PackageSource,
-    records: &[PackageRecord],
-) -> Vec<(PackageSource, PackageName)> {
-    if parent
-        .registry()
-        .is_none_or(|origin| origin.to_string() == JSR)
-    {
-        return Vec::new();
-    }
-    let Some(latest) = records
-        .iter()
-        .filter(|record| record.version.prerelease().is_none())
-        .filter(|record| current_platform_matches(&record.platform))
-        .max_by_key(|record| {
-            (
-                record.dist_tags.contains(tapid_resolver::LATEST_TAG),
-                &record.version,
-            )
-        })
-    else {
-        return Vec::new();
-    };
-    latest
-        .dependencies
-        .iter()
-        .filter(|(_, requirement)| !requirement.contains(':'))
-        .filter_map(|(name, _)| {
-            let name: PackageName = name.parse().ok()?;
-            let source = registry_config
-                .registry_for_dependency(parent, &name)
-                .ok()?;
-            Some((source, name))
-        })
-        .collect()
 }
 
 #[cfg(test)]

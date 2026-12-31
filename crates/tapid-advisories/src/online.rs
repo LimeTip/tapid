@@ -251,6 +251,8 @@ pub fn https_transport(
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(request_timeout)
             .timeout(request_timeout)
+            // The registry client enables gzip for every client that does not turn it off.
+            .no_gzip()
             .user_agent(concat!("tapid-advisories/", env!("CARGO_PKG_VERSION"))),
     )
     .map_err(|_| OnlineError::Unavailable)?

@@ -4,7 +4,7 @@
 //! Tapid applies by default. It selects nothing and writes nothing. Requests carry no
 //! credentials: package names go to the public npm registry, and names and versions of
 //! packages with a version inside the cooldown go to OSV.
-use super::prefetch::{MAX_OUTSTANDING, Prefetcher};
+use super::prefetch::Prefetcher;
 use super::{
     BTreeMap, BTreeSet, NPM, OperationalError, PackageName, PackageRecord, PackageSource,
     ProvenanceHold, RegistryArtifact, RegistryOrigin, ReleaseAgeHold, apply_provenance,
@@ -18,6 +18,9 @@ use tapid_policy::{
     release_age::{REASON_COOLDOWN, REASON_TIMES_UNAVAILABLE},
 };
 use tapid_registry_client::HttpsTransport;
+
+/// Package documents held at once.
+const MAX_OUTSTANDING: usize = 32;
 
 /// The rules' answer for one exact version.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -54,7 +57,7 @@ pub(crate) fn check_public_npm(
         wanted.entry(name).or_default().insert(version);
     }
     let quiet = quiet_before(&config);
-    let prefetcher = Prefetcher::new();
+    let prefetcher = Prefetcher::new(MAX_OUTSTANDING);
     // Versions without SHA-512 integrity stay in the package's history here.
     let request =
         |name: &PackageName| prefetcher.request(&source, name, Arc::clone(&transport), true, quiet);

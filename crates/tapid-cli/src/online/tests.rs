@@ -230,14 +230,14 @@ fn custom_private_origins_use_the_npm_metadata_protocol() {
         "[registries.default]\nurl='https://127.0.0.1:9'\n",
     )
     .unwrap();
+    let registry = registry.registry().unwrap();
+    let name = "private-package".parse().unwrap();
     let error = remote_records(
-        &transport,
         &config,
-        registry.registry().unwrap(),
-        &"private-package".parse().unwrap(),
-        false,
+        registry,
+        &name,
         &std::collections::BTreeSet::new(),
-        None,
+        fetch_artifacts(&transport, registry, &name, false, quiet_before(&config)),
     )
     .err()
     .unwrap();
@@ -1400,10 +1400,10 @@ fn jsr_valid_integrity_cannot_authenticate_an_unrelated_archive_identity() {
     fs::create_dir_all(store.root()).unwrap();
     let config = crate::registry::RegistryConfig::from_toml("").unwrap();
     let mut transaction = store.transaction();
-    let mut fetcher = artifact::ArtifactFetcher {
+    let fetcher = artifact::ArtifactFetcher {
         store: &store,
         config: &config,
-        transports: BTreeMap::new(),
+        transports: Default::default(),
         allowed_origins: config.configured_origins(),
     };
     let generated: serde_json::Value = serde_json::from_str(include_str!(
@@ -1417,11 +1417,22 @@ fn jsr_valid_integrity_cannot_authenticate_an_unrelated_archive_identity() {
     valid.integrity = Some(integrity(&valid_bytes));
     valid.copied_archive = Some(valid_bytes.into());
     let (_, staged_digest, _) = fetcher
-        .prepare(&id, &valid, None, &mut transaction)
+        .obtain(&artifact::Wanted {
+            id: &id,
+            record: valid.clone(),
+            pinned: None,
+        })
+        .unwrap()
+        .stage(&mut transaction)
         .unwrap();
     assert!(store.verified_tree_path(&staged_digest).is_err());
     let error = fetcher
-        .prepare(&id, &record, None, &mut transaction)
+        .obtain(&artifact::Wanted {
+            id: &id,
+            record: record.clone(),
+            pinned: None,
+        })
+        .map(|_| ())
         .unwrap_err();
     assert!(
         error
@@ -1457,14 +1468,20 @@ fn jsr_generated_archive_is_verified_before_store_publication() {
     fs::create_dir_all(store.root()).unwrap();
     let config = crate::registry::RegistryConfig::from_toml("").unwrap();
     let mut transaction = store.transaction();
-    let mut fetcher = artifact::ArtifactFetcher {
+    let fetcher = artifact::ArtifactFetcher {
         store: &store,
         config: &config,
-        transports: BTreeMap::new(),
+        transports: Default::default(),
         allowed_origins: config.configured_origins(),
     };
     let (_, digest, tree) = fetcher
-        .prepare(&id, &record, None, &mut transaction)
+        .obtain(&artifact::Wanted {
+            id: &id,
+            record: record.clone(),
+            pinned: None,
+        })
+        .unwrap()
+        .stage(&mut transaction)
         .unwrap();
     assert!(tree.join("package/package.json").is_file());
     assert!(store.verified_tree_path(&digest).is_err());
@@ -2637,37 +2654,6 @@ fn a_failed_resolution_names_who_can_allow_a_held_back_version() {
     assert!(!overruled.contains("[policy.release-age]"), "{overruled}");
     assert!(overruled.contains(admin), "{overruled}");
     assert!(overruled.contains("[policy.provenance]"), "{overruled}");
-}
-
-#[test]
-fn prefetch_predicts_the_dependencies_of_the_highest_stable_version_only() {
-    let config = crate::registry::RegistryConfig::default();
-    let parent: PackageSource = NPM.parse().unwrap();
-    let records = vec![
-        named_record("app", "1.0.0", &[("old-dependency", "^1")]),
-        named_record(
-            "app",
-            "2.0.0",
-            &[
-                ("plain", "^2"),
-                ("aliased", "npm:other@^1"),
-                ("from-git", "github:owner/repo"),
-            ],
-        ),
-        named_record("app", "3.0.0-beta.1", &[("prerelease-only", "^3")]),
-    ];
-
-    let predicted = graph::predicted_dependencies(&config, &parent, &records);
-
-    assert_eq!(
-        predicted
-            .iter()
-            .map(|(source, name)| (source.to_string(), name.to_string()))
-            .collect::<Vec<_>>(),
-        vec![(NPM.to_owned(), "plain".to_owned())]
-    );
-    let jsr: PackageSource = JSR.parse().unwrap();
-    assert!(graph::predicted_dependencies(&config, &jsr, &records).is_empty());
 }
 
 #[test]
