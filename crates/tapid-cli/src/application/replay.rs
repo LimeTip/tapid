@@ -287,6 +287,15 @@ pub(crate) fn replay_input_with_tree_source(
             &mut report_progress,
         )
         .map_err(|e| e.context(format!("package {encoded} tree unavailable")))?;
+        if let Some(registry) = key.source.registry() {
+            super::archive_identity::verify_archive_identity(
+                &tree,
+                registry,
+                &key.name,
+                &key.version,
+            )
+            .map_err(|error| error.for_package(key.into()))?;
+        }
         let peer = key.peer_context()?;
         let platform = key.platform_context()?;
         let registry = key.source.package_source().ok_or_else(|| {

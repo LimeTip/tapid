@@ -6,7 +6,8 @@ Tapid treats manifests, registry metadata, package archives, filesystem trees, l
 
 ## Implemented defenses
 
-- **Manifest and registry input:** package names, versions, registry origins, URLs, dependency keys, and integrity values are validated. npm and JSR identities remain registry-qualified.
+- **Manifest and registry input:** package names, versions, registry origins, URLs, dependency keys, and integrity values are validated. npm and JSR identities remain registry-qualified. A locked download URL must name its package where the registry layout allows that check, and a registry archive must declare the selected name and version before its tree is staged or replayed. Build metadata and a leading `v` in the declared version are ignored. An edited lockfile can still add packages or select other published versions, so review lockfile changes.
+- **Host programs:** Tapid finds `git`, `curl`, `node`, and source-build tools only in absolute `PATH` directories outside `node_modules`, because script runners put package commands first on `PATH`.
 - **Resolution:** candidate selection is deterministic and scoped to registry identity. Unsupported range syntax fails instead of being silently broadened.
 - **Archive boundary:** traversal, absolute, drive, UNC, duplicate, case-collision, escaping symlink, special-file, and resource-limit checks reject hostile entry metadata before extraction consumers use them.
 - **Artifact and tree storage:** bytes are streamed into private staging, hashed, synced, checked against the expected digest, and activated atomically. Existing digest paths are authoritative. Tree replay requires an exact regular `.tapid-tree` marker.

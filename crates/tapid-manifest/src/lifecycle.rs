@@ -55,6 +55,7 @@ pub fn dependency_lifecycle_plan(
             });
         }
     }
+    let command = |name: &str| scripts.get(name).and_then(|value| value.as_str());
     let mut commands = [
         "preinstall",
         "install",
@@ -65,16 +66,13 @@ pub fn dependency_lifecycle_plan(
         "postprepare",
     ]
     .into_iter()
-    .filter(|name| {
-        scripts
-            .get(*name)
-            .and_then(|value| value.as_str())
-            .is_some_and(|command| !command.trim().is_empty())
-    })
+    .filter(|name| command(name).is_some_and(|command| !command.trim().is_empty()))
     .map(|name| (name.to_owned(), scripts[name].as_str().unwrap().to_owned()))
     .collect::<Vec<_>>();
+    // npm ignores an empty command here, so an empty script does not suppress the build.
+    let suppresses_build = |name| command(name).is_some_and(|command| !command.is_empty());
     let implicit_install =
-        binding_gyp && !scripts.contains_key("install") && !scripts.contains_key("preinstall");
+        binding_gyp && !suppresses_build("install") && !suppresses_build("preinstall");
     if implicit_install {
         commands.insert(0, ("install".into(), "node-gyp rebuild".into()));
     }
@@ -117,6 +115,17 @@ mod tests {
             dependency_lifecycle_commands("{}", true).unwrap(),
             vec![("install".into(), "node-gyp rebuild".into())]
         );
+        // npm treats an empty script as absent and still runs its implicit build.
+        for blank in [
+            r#"{"scripts":{"install":""}}"#,
+            r#"{"scripts":{"preinstall":"","install":""}}"#,
+        ] {
+            assert!(
+                dependency_lifecycle_plan(blank, true)
+                    .unwrap()
+                    .requires_install()
+            );
+        }
         assert!(
             dependency_lifecycle_commands("{}", false)
                 .unwrap()

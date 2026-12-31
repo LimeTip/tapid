@@ -607,10 +607,10 @@ fn exact_root_package_keys_roundtrip_and_cannot_dangle() {
 fn accepts_scoped_https_artifact_paths_without_allowing_credentials() {
     let mut package = package_fixture();
     package
-        .set_artifact_url("https://registry.npmjs.org/@alloc/quick-lru/-/quick-lru-5.2.0.tgz")
+        .set_artifact_url("https://registry.example.test/@alloc/quick-lru/5.2.0.tgz")
         .unwrap();
     package
-        .set_artifact_url("https://registry.npmjs.org/@alloc%2Fquick-lru/package.tgz")
+        .set_artifact_url("https://registry.example.test/@alloc%2Fquick-lru/package.tgz")
         .unwrap();
 
     for unsafe_url in [
@@ -628,6 +628,144 @@ fn accepts_scoped_https_artifact_paths_without_allowing_credentials() {
             "accepted {unsafe_url}"
         );
     }
+}
+
+#[test]
+fn artifact_urls_must_name_the_locked_package() {
+    let locked = |registry: &str, name: &str| {
+        declared_package(
+            registry,
+            name,
+            "1.0.0",
+            &format!("sha512-{}", "A".repeat(86)),
+            &format!("sha256-{}", "b".repeat(64)),
+        )
+        .unwrap()
+    };
+    const NPM: &str = "https://registry.npmjs.org";
+    const CORP: &str = "https://registry.example.test";
+    for (registry, name, url) in [
+        (
+            NPM,
+            "good",
+            "https://registry.npmjs.org/good/-/good-1.0.0.tgz",
+        ),
+        (
+            NPM,
+            "@s/good",
+            "https://registry.npmjs.org/@s/good/-/good-1.0.0.tgz",
+        ),
+        (
+            NPM,
+            "@s/good",
+            "https://registry.npmjs.org/@s%2Fgood/-/good-1.0.0.tgz",
+        ),
+        (
+            CORP,
+            "good",
+            "https://registry.example.test/npm/team/good/-/good-1.0.0.tgz",
+        ),
+        (
+            CORP,
+            "@s/good",
+            "https://registry.example.test/npm/@s%2Fgood/-/@s/good-1.0.0.tgz",
+        ),
+        // Registries without the npm layout do not name the package in a checkable place.
+        (
+            CORP,
+            "@s/good",
+            "https://registry.example.test/download/8f3a/archive",
+        ),
+        (
+            "https://npm.jsr.io",
+            "@std/path",
+            "https://npm.jsr.io/~/11/@jsr/std__path/1.0.0.tgz",
+        ),
+    ] {
+        locked(registry, name)
+            .set_artifact_url(url)
+            .unwrap_or_else(|error| panic!("{name} rejected {url}: {error}"));
+    }
+    for (registry, name, url) in [
+        (
+            NPM,
+            "good",
+            "https://registry.npmjs.org/evil/-/evil-1.0.0.tgz",
+        ),
+        (
+            NPM,
+            "good",
+            "https://registry.npmjs.org/@evil/good/-/good-1.0.0.tgz",
+        ),
+        (
+            NPM,
+            "@s/good",
+            "https://registry.npmjs.org/good/-/good-1.0.0.tgz",
+        ),
+        (
+            NPM,
+            "good",
+            "https://registry.npmjs.org/evil/good/-/good-1.0.0.tgz",
+        ),
+        (
+            NPM,
+            "good",
+            "https://registry.npmjs.org/evil/evil-1.0.0.tgz",
+        ),
+        // The npm host is held to its own layout under any registry identity.
+        (CORP, "good", "https://registry.npmjs.org/evil.tgz"),
+        (
+            CORP,
+            "good",
+            "https://registry.example.test/npm/evil/-/evil-1.0.0.tgz",
+        ),
+        (
+            CORP,
+            "good",
+            "https://registry.example.test/npm/notgood/-/good-1.0.0.tgz",
+        ),
+        (
+            CORP,
+            "good",
+            "https://registry.example.test/npm/@evil/good/-/good-1.0.0.tgz",
+        ),
+        (
+            CORP,
+            "good",
+            "https://registry.example.test/npm/@evil%2Fgood/-/good-1.0.0.tgz",
+        ),
+        (
+            CORP,
+            "good",
+            "https://registry.example.test/good/-/x/evil/-/evil-1.0.0.tgz",
+        ),
+    ] {
+        assert!(
+            matches!(
+                locked(registry, name).set_artifact_url(url),
+                Err(super::LockfileError::ArtifactUrlPackageMismatch { .. })
+            ),
+            "{name} accepted {url}"
+        );
+    }
+}
+
+#[test]
+fn replay_refuses_an_edited_artifact_url_for_another_package() {
+    let mut lock = Lockfile::new(&format!("sha256-{}", "a".repeat(64))).unwrap();
+    let mut package = package_fixture();
+    package
+        .set_artifact_url("https://registry.example.test/tapid/-/tapid-1.0.0.tgz")
+        .unwrap();
+    let root = package.key();
+    lock.insert_package(package).unwrap();
+    lock.set_roots([root]).unwrap();
+    let edited = lock
+        .to_json()
+        .unwrap()
+        .replace("/tapid/-/tapid-1.0.0.tgz", "/evil/-/evil-1.0.0.tgz");
+    let error = Lockfile::from_json(&edited).unwrap_err();
+    assert!(error.to_string().contains("tapid.lock"), "{error}");
 }
 
 #[test]

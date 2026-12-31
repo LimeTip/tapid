@@ -16,7 +16,7 @@ The current contract provides:
 - Schema version `7`, `9` when approved dependency hooks produce derived trees, or `10` when copied sources are present, root manifest digest, resolver/linker compatibility versions, and exact canonical direct-root package keys.
 - Exact package name and version keys, registry origin, canonical padded SHA-512 SRI, required schema 6 registry-integrity provenance, SHA-256 unpacked digest, and explicit `treeDigest` replay identity.
 - Deterministic package ordering through `BTreeMap` serialization.
-- HTTPS registry and artifact URL validation.
+- HTTPS registry and artifact URL validation. A URL on `registry.npmjs.org` must name the locked package, as must any URL that uses npm's `/-/` layout. Other registry layouts carry no name to compare.
 - Rejection of local file download URLs, query fragments, userinfo, and unsupported versions.
 - Rejection of missing registry-integrity provenance and missing, dangling, duplicate, unordered, or noncanonical schema 6 roots.
 - Round-trip parsing and replay validation through `Lockfile::from_json` and `validate_replay`.

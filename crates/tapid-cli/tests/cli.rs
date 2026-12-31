@@ -9,6 +9,9 @@ use std::{
 };
 use tapid_lockfile::Lockfile;
 
+#[path = "support/named_archives.rs"]
+mod named_archives;
+
 #[path = "cli_cases/cache.rs"]
 mod cache_tests;
 #[path = "cli_cases/capabilities.rs"]
@@ -117,6 +120,11 @@ fn test_homes()
 }
 
 fn isolated_command(cwd: &Path, args: &[&str], clear_environment: bool) -> Command {
+    if let Some(flag) = args.iter().position(|arg| *arg == "--registry-fixture")
+        && let Some(fixture) = args.get(flag + 1)
+    {
+        named_archives::name_fixture_archives(&cwd.join(fixture));
+    }
     let mut homes = test_homes().lock().unwrap();
     let home = homes
         .entry(cwd.to_path_buf())
@@ -1701,6 +1709,7 @@ fn named_update_keeps_ranges_and_explains_required_transitive_changes() {
             .unwrap()
             .clone();
         parent["version"] = "2.0.0".into();
+        named_archives::set_named_archive(&mut parent);
         parent["dependencies"] = if peer {
             serde_json::json!({})
         } else {
@@ -1815,6 +1824,7 @@ fn named_update_preserves_unselected_alias_pin_and_saves_explicit_policies() {
             .unwrap()
             .clone();
         next_parent["version"] = "2.0.0".into();
+        named_archives::set_named_archive(&mut next_parent);
         full["packages"].as_array_mut().unwrap().push(next_parent);
         let mut initial = full.clone();
         initial["packages"].as_array_mut().unwrap().retain(|p| {
@@ -5709,6 +5719,39 @@ fn run_rejects_a_missing_node_runtime_stably() {
 }
 
 #[test]
+fn run_ignores_a_package_command_named_node() {
+    let dir = temp_dir("run-package-node");
+    let bin = dir.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    let node = bin.join(if cfg!(windows) { "node.exe" } else { "node" });
+    fs::write(&node, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"demo","version":"1.0.0","scripts":{"dev":"exit 0"}}"#,
+    )
+    .unwrap();
+    fs::write(dir.join("tapid.toml"), "[run.scripts.dev]\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tapid"))
+        .current_dir(&dir)
+        .args(["run", "dev"])
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "error: cannot discover an executable named node or node.exe on the invoking host PATH; directories inside node_modules are not used\n"
+    );
+    cleanup(dir);
+}
+
+#[test]
 fn run_rejects_missing_script_stably_before_policy_loading() {
     let dir = temp_dir("run-missing-script");
     let member_dir = dir.join("packages/news");
@@ -7437,10 +7480,132 @@ fn padded_and_unpadded_fixture_integrity_produce_canonical_lockfile_values() {
     );
     let lock: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(dir.join("tapid.lock")).unwrap()).unwrap();
-    for package in lock["packages"].as_object().unwrap().values() {
-        assert_eq!(package["artifactIntegrity"], padded);
+    let served: serde_json::Value = serde_json::from_slice(&fs::read(&fixture).unwrap()).unwrap();
+    for record in served["packages"].as_array().unwrap() {
+        let declared = record["integrity"].as_str().unwrap();
+        assert_eq!(declared.ends_with("=="), record["name"] == "padded");
+        let locked = lock["packages"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|package| package["name"] == record["name"])
+            .unwrap();
+        assert_eq!(
+            locked["artifactIntegrity"],
+            format!("{}==", declared.trim_end_matches('='))
+        );
     }
     cleanup(dir);
+}
+
+#[test]
+fn install_and_replay_refuse_archives_that_declare_another_package() {
+    let project = tapid_test_support::TempProject::new("archive-identity").unwrap();
+    let dir = project.path();
+    project
+        .write(
+            "package.json",
+            br#"{"name":"demo","version":"1.0.0","dependencies":{"h3":"2.0.0"}}"#,
+        )
+        .unwrap();
+    let mut registry: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/npm-aliases.json")).unwrap();
+    let fixture = project
+        .write("registry.json", registry.to_string().as_bytes())
+        .unwrap();
+    let store = dir.join("store");
+    let install = |extra: &[&str]| {
+        let mut args = vec![
+            "install",
+            "--registry-fixture",
+            fixture.to_str().unwrap(),
+            "--store-dir",
+            store.to_str().unwrap(),
+        ];
+        args.extend(extra);
+        run(dir, &args)
+    };
+    let installed = install(&[]);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let expect_refusal = |output: std::process::Output, declared: &str| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("archive identity mismatch"), "{stderr}");
+        assert!(stderr.contains(declared), "{stderr}");
+        assert_eq!(
+            fs::read_to_string(dir.join("node_modules/h3/index.js")).unwrap(),
+            "module.exports = \"second\";\n"
+        );
+    };
+
+    // Relabel an older release that the store already verified as the locked version.
+    let archive_of = |version: &str| {
+        registry["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["name"] == "h3" && record["version"] == version)
+            .unwrap()
+            .clone()
+    };
+    let older = archive_of("1.0.0");
+    let lock_path = dir.join("tapid.lock");
+    let lock_text = fs::read_to_string(&lock_path).unwrap();
+    let older_tree = {
+        let tree = dir.join("older");
+        tapid_archive::extract_to(
+            &STANDARD
+                .decode(
+                    older["artifact"]
+                        .as_str()
+                        .unwrap()
+                        .trim_start_matches("base64:"),
+                )
+                .unwrap(),
+            tapid_archive::ArchiveFormat::TarGz,
+            &tree,
+            tapid_archive::ArchiveLimits::default(),
+        )
+        .unwrap();
+        let digest = tapid_archive::canonical_tree_digest(&tree).unwrap();
+        tapid_store::Store::new(&store)
+            .activate_verified_tree(&digest.parse().unwrap(), &tree)
+            .unwrap();
+        digest
+    };
+    let mut lock: serde_json::Value = serde_json::from_str(&lock_text).unwrap();
+    let locked = lock["packages"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    locked["artifactIntegrity"] = older["integrity"].clone();
+    locked["treeDigest"] = older_tree.as_str().into();
+    locked["unpackedDigest"] = older_tree.as_str().into();
+    fs::write(&lock_path, lock.to_string()).unwrap();
+    for mode in [&["--offline"][..], &["--frozen"], &[]] {
+        expect_refusal(install(mode), "h3@1.0.0");
+    }
+    fs::write(&lock_path, &lock_text).unwrap();
+
+    // A registry can also serve another package's intact archive for the selection.
+    let other = archive_of("1.0.0");
+    let served = registry["packages"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|record| record["version"] == "2.0.0")
+        .unwrap();
+    served["artifact"] = other["artifact"].clone();
+    served["integrity"] = other["integrity"].clone();
+    fs::write(&fixture, registry.to_string()).unwrap();
+    fs::remove_file(&lock_path).unwrap();
+    expect_refusal(install(&[]), "h3@1.0.0");
 }
 
 #[test]
@@ -9448,10 +9613,11 @@ fn jsr_later_dependency_failures_preserve_project_and_verified_store() {
                 "",
             ),
         };
-        let packages = serde_json::json!({"packages":[
-            {"registry":"https://jsr.io","name":"@aaa/parent","version":"1.0.0","artifact":format!("base64:{}", STANDARD.encode(&bytes)),"integrity":valid_sri,"dependencies":{"@jsr/zzz__child":range}},
+        let mut packages = serde_json::json!({"packages":[
+            {"registry":"https://jsr.io","name":"@aaa/parent","version":"1.0.0","dependencies":{"@jsr/zzz__child":range}},
             {"registry":"https://jsr.io","name":"@zzz/child","version":"1.0.0","artifact":artifact,"integrity":sri}
         ]});
+        named_archives::set_named_archive(&mut packages["packages"][0]);
         let fixture = project
             .write("registry.json", packages.to_string().as_bytes())
             .unwrap();

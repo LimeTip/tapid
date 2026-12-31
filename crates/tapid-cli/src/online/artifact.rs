@@ -1,4 +1,5 @@
 use super::*;
+use crate::application::archive_identity::verify_archive_identity;
 
 pub(super) struct ArtifactFetcher<'a> {
     pub(super) store: &'a Store,
@@ -23,6 +24,7 @@ impl ArtifactFetcher<'_> {
                 .map_err(|error: tapid_core::DomainError| error.to_string())?;
             match store.verified_tree_snapshot(&digest) {
                 Ok(snapshot) => {
+                    verify_selected(snapshot.path(), id)?;
                     let tree = store_transaction.stage_verified_tree(&digest, &snapshot)?;
                     return Ok((
                         package
@@ -176,6 +178,7 @@ impl ArtifactFetcher<'_> {
                     .context("JSR archive does not match selected artifact")
             })?;
         }
+        verify_selected(&temp, id)?;
         let tree_digest: ArtifactDigest = canonical_tree_digest(&temp)
             .map_err(|e| OperationalError::from_source(ErrorKind::Archive, e))?
             .parse()
@@ -202,5 +205,18 @@ impl ArtifactFetcher<'_> {
             .stage_verified_tree(&tree_digest, &temp)
             .map_err(OperationalError::from)?;
         Ok((actual, tree_digest, tree))
+    }
+}
+
+/// Copied packages take their identity from the archive itself, so only registry
+/// selections can disagree with it.
+fn verify_selected(
+    tree: &Path,
+    id: &tapid_registry_client::RegistryPackageId,
+) -> Result<(), OperationalError> {
+    match id.registry.registry() {
+        Some(registry) => verify_archive_identity(tree, registry, &id.name, &id.version)
+            .map_err(|error| error.for_package(id.into())),
+        None => Ok(()),
     }
 }

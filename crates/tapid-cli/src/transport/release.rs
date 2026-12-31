@@ -45,13 +45,25 @@ pub(crate) fn curl_fetch_args(url: &str, max_bytes: usize) -> Vec<String> {
     args
 }
 
+fn curl_program() -> Result<std::path::PathBuf, ReleaseError> {
+    let name = if cfg!(windows) { "curl.exe" } else { "curl" };
+    tapid_registry_client::host_program_directories(std::env::var_os("PATH").as_deref())
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| {
+            ReleaseError::Fetch(
+                "HTTPS transport unavailable: PATH has no curl outside node_modules".into(),
+            )
+        })
+}
+
 pub(crate) struct CurlFetcher;
 impl CurlFetcher {
     fn fetch_limited(&mut self, url: &str, max_bytes: usize) -> Result<Vec<u8>, ReleaseError> {
         if !url.starts_with("https://") {
             return Err(ReleaseError::Fetch("URL must use HTTPS".into()));
         }
-        let mut child = std::process::Command::new("curl")
+        let mut child = std::process::Command::new(curl_program()?)
             .args(curl_fetch_args(url, max_bytes))
             .stdout(Stdio::piped())
             // Discovery failures may be handled by a later endpoint or fallback.

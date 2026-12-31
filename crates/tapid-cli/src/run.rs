@@ -59,7 +59,7 @@ impl fmt::Display for RunPreparationError {
                 f.write_str("node runtime must be an executable named node or node.exe")
             }
             Self::MissingNodeRuntime => f.write_str(
-                "cannot discover an executable named node or node.exe on the invoking host PATH",
+                "cannot discover an executable named node or node.exe on the invoking host PATH; directories inside node_modules are not used",
             ),
             Self::WindowsSystemDirectoryUnavailable => {
                 f.write_str("cannot resolve the trusted Windows system directory")
@@ -262,16 +262,10 @@ const MAX_HOST_PATH_DIRECTORIES: usize = 256;
 pub(crate) fn discover_node_runtime(
     host_path: Option<&OsStr>,
 ) -> Result<PathBuf, RunPreparationError> {
-    let Some(host_path) = host_path else {
-        return Err(RunPreparationError::MissingNodeRuntime);
-    };
-    for directory in std::env::split_paths(host_path).take(MAX_HOST_PATH_DIRECTORIES) {
-        // Empty and relative PATH entries mean the caller's current directory.
-        // That directory may be the untrusted project, so it is not a trusted
-        // source for implicit runtime discovery.
-        if !directory.is_absolute() {
-            continue;
-        }
+    // The project and its installed packages are not trusted sources for the runtime.
+    for directory in
+        tapid_registry_client::host_program_directories(host_path).take(MAX_HOST_PATH_DIRECTORIES)
+    {
         let candidate = directory.join(if cfg!(windows) { "node.exe" } else { "node" });
         if let Ok(runtime) = canonical_node_executable(&candidate) {
             return Ok(runtime);
