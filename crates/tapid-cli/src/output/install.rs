@@ -236,9 +236,14 @@ impl Reporter {
         let Some(report) = report else {
             return Vec::new();
         };
-        let list = |findings: &[tapid_policy::provenance::Finding]| {
+        use tapid_policy::provenance::{
+            Finding, REASON_DOWNGRADE, REASON_SOURCE_CHANGED, REASON_SOURCE_UNCHECKED,
+        };
+        let sanitize = crate::application::outcome::sanitize;
+        let list = |findings: &[Finding]| {
             findings
                 .iter()
+                .filter(|finding| finding.code == REASON_DOWNGRADE)
                 .take(5)
                 .map(|f| {
                     let name = crate::application::outcome::sanitize(&format!(
@@ -256,13 +261,43 @@ impl Reporter {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        // Listed one by one: each needs both repositories to be judged.
+        let sources = |findings: &[Finding], action: &str| {
+            findings
+                .iter()
+                .filter(|finding| finding.code == REASON_SOURCE_CHANGED)
+                .map(|finding| {
+                    let text = |value: &Option<String>| sanitize(value.as_deref().unwrap_or("unknown"));
+                    format!(
+                        "Provenance: {action} {}, built from {} while {} was built from {} (PROVENANCE_SOURCE_CHANGED). This can mean a stolen publishing account",
+                        sanitize(&format!("{}@{}", finding.package, finding.version)),
+                        text(&finding.source),
+                        text(&finding.attested_before),
+                        text(&finding.source_before),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let count = |findings: &[Finding], code: &str| {
+            u64::try_from(
+                findings
+                    .iter()
+                    .filter(|finding| finding.code == code)
+                    .count(),
+            )
+            .unwrap_or(u64::MAX)
+        };
         let mut lines = Vec::new();
         if report.held_back > 0 {
-            lines.push(format!(
-                "Provenance: held back {} version(s) with no provenance after an earlier version had it (PROVENANCE_DOWNGRADE): {}",
-                report.held_back,
-                list(&report.rejected)
-            ));
+            let changed = sources(&report.rejected, "held back");
+            let downgraded = report.held_back.saturating_sub(changed.len() as u64);
+            if downgraded > 0 {
+                lines.push(format!(
+                    "Provenance: held back {downgraded} version(s) with no provenance after an earlier version had it (PROVENANCE_DOWNGRADE): {}",
+                    list(&report.rejected)
+                ));
+            }
+            lines.extend(changed);
             if report.project_exceptions_ignored {
                 lines.push(format!("Provenance: {ORGANIZATION_EXCEPTIONS}"));
             } else if let Some(first) = report.rejected.first() {
@@ -290,18 +325,31 @@ impl Reporter {
                 list(&report.aged)
             ));
         }
-        if !report.warned.is_empty() {
+        let warned = count(&report.warned, REASON_DOWNGRADE);
+        if warned > 0 {
             lines.push(format!(
-                "Provenance: {} version(s) lost provenance (warn mode, allowed by policy): {}",
-                report.warned.len(),
+                "Provenance: {warned} version(s) lost provenance (warn mode, allowed by policy): {}",
                 list(&report.warned)
             ));
         }
-        if report.unchecked_count > 0 {
+        lines.extend(sources(&report.warned, "allowed by policy (warn mode):"));
+        let mut uncompared = report
+            .unchecked
+            .iter()
+            .filter(|finding| finding.code == REASON_SOURCE_UNCHECKED);
+        let uncompared_count = count(&report.unchecked, REASON_SOURCE_UNCHECKED);
+        let unordered = report.unchecked_count.saturating_sub(uncompared_count);
+        if unordered > 0 {
             lines.push(format!(
-                "Provenance: {} version(s) could not be ordered without a publication time and were not checked: {}",
-                report.unchecked_count,
+                "Provenance: {unordered} version(s) could not be ordered without a publication time and were not checked: {}",
                 list(&report.unchecked)
+            ));
+        }
+        if let Some(first) = uncompared.next() {
+            lines.push(format!(
+                "Provenance: could not compare the source repository of {uncompared_count} version(s) with earlier ones, for example {}: {}",
+                sanitize(&format!("{}@{}", first.package, first.version)),
+                sanitize(first.detail.as_deref().unwrap_or("unknown reason"))
             ));
         }
         lines
@@ -491,6 +539,49 @@ mod tests {
         assert!(Reporter::provenance_lines(None).is_empty());
 
         assert_printed_policy_is_complete(&text, "  [policy.provenance]");
+    }
+
+    #[test]
+    fn a_changed_source_names_both_repositories_and_is_not_called_a_downgrade() {
+        use tapid_policy::provenance::{
+            Candidate, Prior, ProvenancePolicy, SourceCheck, Tally, Verdict,
+        };
+        let candidate = Candidate {
+            package: "left-pad",
+            version: "1.3.1",
+            published_at: Some(1_000),
+            attested: true,
+            prior: Prior::Attested("1.3.0"),
+        };
+        let stranger = SourceCheck::Unrelated {
+            source: "https://github.com/stranger/left-pad",
+            source_before: "https://github.com/owner/left-pad",
+        };
+        let mut held = Tally::default();
+        held.record_source(&candidate, stranger, &Verdict::Rejected);
+        held.record_source(
+            &candidate,
+            SourceCheck::Unavailable("offline"),
+            &Verdict::Unchecked,
+        );
+        let mut warned = Tally::default();
+        warned.record_source(&candidate, stranger, &Verdict::Warned);
+        let text = |tally| {
+            let report = ProvenancePolicy::built_in().report(tally);
+            Reporter::provenance_lines(Some(&report)).join("\n")
+        };
+        let (held, warned) = (text(&held), text(&warned));
+        let both = "left-pad@1.3.1, built from https://github.com/stranger/left-pad while 1.3.0 was built from https://github.com/owner/left-pad";
+        for (text, action) in [(&held, "held back"), (&warned, "allowed by policy")] {
+            assert!(text.contains(both), "{text}");
+            assert!(text.contains(action), "{text}");
+            assert!(!text.contains("PROVENANCE_DOWNGRADE"), "{text}");
+            assert!(!text.contains("lost provenance"), "{text}");
+        }
+        assert!(held.contains("source repository of 1 version(s)"), "{held}");
+        assert!(held.contains("offline"), "{held}");
+        assert!(!held.contains("publication time"), "{held}");
+        assert_printed_policy_is_complete(&held, "  [policy.provenance]");
     }
 
     #[test]

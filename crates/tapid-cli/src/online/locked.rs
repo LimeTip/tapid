@@ -328,7 +328,8 @@ pub(super) fn locked_records(
                 release_age_hold: ReleaseAgeHold::None,
                 publication_times_unavailable: false,
                 has_attestation: false,
-                provenance_hold: false,
+                attestation_url: None,
+                provenance_hold: ProvenanceHold::None,
             })
         })
         .collect()

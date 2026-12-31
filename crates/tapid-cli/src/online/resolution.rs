@@ -51,13 +51,15 @@ pub(super) struct NormalizedRecord {
     pub(super) optional_dependencies: BTreeMap<PackageName, Requirement>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CandidateRejection {
     pub(super) reason: ExclusionReason,
     pub(super) category: Option<DependencyCategory>,
     /// The version was also held back by the provenance rule, which the single
     /// reason code above does not show.
     pub(super) also_provenance: bool,
+    /// What the reason code cannot say about this one version.
+    pub(super) detail: Option<String>,
 }
 
 impl CandidateRejection {
@@ -66,6 +68,7 @@ impl CandidateRejection {
             reason,
             category,
             also_provenance: false,
+            detail: None,
         }
     }
 }
@@ -137,7 +140,7 @@ pub(super) fn normalize_record(
         super::ReleaseAgeHold::None => {}
         super::ReleaseAgeHold::Cooldown => {
             return Err(CandidateRejection {
-                also_provenance: package.provenance_hold,
+                also_provenance: package.provenance_hold != super::ProvenanceHold::None,
                 ..CandidateRejection::new(ExclusionReason::ReleaseAgeCooldown, None)
             });
         }
@@ -148,11 +151,20 @@ pub(super) fn normalize_record(
             ));
         }
     }
-    if package.provenance_hold {
-        return Err(CandidateRejection::new(
-            ExclusionReason::ProvenanceDowngrade,
-            None,
-        ));
+    match &package.provenance_hold {
+        super::ProvenanceHold::None => {}
+        super::ProvenanceHold::Downgrade => {
+            return Err(CandidateRejection::new(
+                ExclusionReason::ProvenanceDowngrade,
+                None,
+            ));
+        }
+        super::ProvenanceHold::SourceChanged(detail) => {
+            return Err(CandidateRejection {
+                detail: Some(detail.clone()),
+                ..CandidateRejection::new(ExclusionReason::ProvenanceSourceChanged, None)
+            });
+        }
     }
     if !current_platform_matches(&package.platform) {
         return Err(CandidateRejection::new(
@@ -293,12 +305,15 @@ where
 
     let mut additions = BTreeMap::<PackageSource, Vec<PackageVersionMetadata>>::new();
     for key in &inserted_keys {
+        let package = records.get(key).expect("record inserted before metadata");
+        // Listed even without a usable version, so that a version that became unusable
+        // is removed below.
+        let additions = additions.entry(package.registry.clone()).or_default();
         let Some(record) = normalized.get(key).and_then(|record| record.as_ref().ok()) else {
             continue;
         };
         #[cfg(test)]
         RESOLVER_METADATA_VERSION_VISITS.set(RESOLVER_METADATA_VERSION_VISITS.get() + 1);
-        let package = records.get(key).expect("record inserted before metadata");
         let mut package_metadata = record.metadata.clone();
         for (name, requirement) in &record.optional_dependencies {
             let actual_name = requirement.package_name(name);
@@ -313,10 +328,7 @@ where
                     .insert(name.clone(), requirement.clone());
             }
         }
-        additions
-            .entry(package.registry.clone())
-            .or_default()
-            .push(package_metadata);
+        additions.push(package_metadata);
     }
 
     for (registry, additions) in additions {
@@ -552,6 +564,7 @@ where
         &tapid_resolver::ResolutionPreferences::default(),
         Vec::new(),
         Default::default(),
+        |_, _| Default::default(),
         progress,
     )
 }
@@ -581,6 +594,7 @@ pub(super) fn resolve_with_preferences<R, F>(
     preferred: &tapid_resolver::ResolutionPreferences,
     seed: Vec<PackageRecord>,
     organization: crate::registry::OrganizationExceptions,
+    mut review: impl FnMut(&Resolution, &source_review::Records) -> source_review::HeldSources,
     mut progress: impl FnMut(usize),
 ) -> Result<ResolvedRecords, OperationalError>
 where
@@ -692,6 +706,27 @@ where
                             &mut registry_for_dependency,
                         )?;
                     }
+                    continue;
+                }
+                // Rules that need more than metadata judge what was selected. A held
+                // version becomes unusable and resolution chooses again.
+                let held = review(&resolution, &records)
+                    .into_iter()
+                    .filter_map(|(key, detail)| {
+                        let mut record = records.get(&key)?.clone();
+                        record.provenance_hold = super::ProvenanceHold::SourceChanged(detail);
+                        Some(record)
+                    })
+                    .collect::<Vec<_>>();
+                if !held.is_empty() {
+                    insert_records(
+                        &mut records,
+                        &mut normalized,
+                        &mut metadata,
+                        overrides,
+                        held,
+                        &mut registry_for_dependency,
+                    )?;
                     continue;
                 }
                 return Ok((resolution, records, candidate_exclusions(&normalized, None)));

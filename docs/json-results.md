@@ -904,6 +904,12 @@ held-back candidate usually appears under `candidate_exclusions` with reason
 appears there. `source`, `bypasses`, `omitted` and the listing bound follow the
 release-age report below.
 
+A selected version built from another owner's repository than an earlier one has code
+`PROVENANCE_SOURCE_CHANGED`, with the repositories from both verified attestations in
+`source` and `source_before`. The earlier version is `attested_before`. In `candidate_exclusions` its reason is
+`provenance_source_changed`. A version whose source could not be compared is allowed and
+listed under `unchecked` with code `PROVENANCE_SOURCE_UNCHECKED` and the cause in `detail`.
+
 ## Release-age policy report
 
 While the rule is active, which is the default, install, add and update results carry

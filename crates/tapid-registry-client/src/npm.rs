@@ -473,9 +473,16 @@ pub(super) fn parse_npm_object(
             .and_then(|provenance| provenance.get("predicateType"))
             .and_then(serde_json::Value::as_str)
             == Some("https://slsa.dev/provenance/v1");
+        let attestation_url = dist
+            .get("attestations")
+            .filter(|_| has_attestation)
+            .and_then(|attestations| attestations.get("url"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         artifacts.push(RegistryArtifact {
             published_at,
             has_attestation,
+            attestation_url,
             publication_times_unavailable: false,
             dist_tags: tags
                 .iter()
@@ -766,6 +773,10 @@ mod tests {
             .map(|artifact| artifact.identity.version.to_string())
             .collect();
         assert_eq!(attested, ["1.0.0"]);
+        for artifact in &artifacts {
+            let expected = artifact.has_attestation.then(|| url.to_owned());
+            assert_eq!(artifact.attestation_url, expected);
+        }
     }
 
     #[test]

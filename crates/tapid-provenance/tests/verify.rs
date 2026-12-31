@@ -301,3 +301,13 @@ fn provenance_of(doc: &mut serde_json::Value) -> &mut serde_json::Value {
         .map(|a| &mut a["bundle"])
         .unwrap()
 }
+
+#[test]
+fn signer_identity_carries_the_permanent_repository_and_owner_ids() {
+    let signer = verify(DOCUMENT, "sigstore", "2.0.0", SHA512)
+        .unwrap()
+        .signer;
+    assert_eq!(signer.source_repository_id.as_deref(), Some("495574555"));
+    assert_eq!(signer.source_owner_id.as_deref(), Some("71096353"));
+    assert_eq!(signer.same_source(&signer), Some(true));
+}

@@ -5,9 +5,9 @@
 //! public npm registry only, carry package names only, and use no credentials.
 use super::prefetch::{MAX_OUTSTANDING, Prefetcher};
 use super::{
-    BTreeMap, BTreeSet, NPM, OperationalError, PackageName, PackageSource, RegistryArtifact,
-    RegistryOrigin, ReleaseAgeHold, apply_provenance, apply_release_age, fetch_artifacts,
-    quiet_before, registry_record,
+    BTreeMap, BTreeSet, NPM, OperationalError, PackageName, PackageSource, ProvenanceHold,
+    RegistryArtifact, RegistryOrigin, ReleaseAgeHold, apply_provenance, apply_release_age,
+    fetch_artifacts, quiet_before, registry_record,
 };
 use crate::{application::outcome::ErrorKind, registry::RegistryConfig};
 use std::sync::Arc;
@@ -99,7 +99,7 @@ fn evaluate(
                     ReleaseAgeHold::Cooldown => blocked.push(REASON_COOLDOWN),
                     ReleaseAgeHold::TimesUnavailable => blocked.push(REASON_TIMES_UNAVAILABLE),
                 }
-                if record.provenance_hold {
+                if record.provenance_hold == ProvenanceHold::Downgrade {
                     blocked.push(REASON_DOWNGRADE);
                 }
                 let rules = PublicNpmRules {
@@ -125,6 +125,7 @@ mod tests {
         RegistryArtifact {
             published_at,
             has_attestation: attested,
+            attestation_url: None,
             publication_times_unavailable: false,
             dist_tags: BTreeSet::new(),
             identity: RegistryPackageId::from_source(

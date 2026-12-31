@@ -1,10 +1,12 @@
-//! Provenance-downgrade rule: hold back a version that has no attestation when an
-//! earlier version of the same package had one.
+//! Provenance rule: hold back a version that has no attestation when an earlier
+//! version of the same package had one, or whose attestation names a source that is
+//! unrelated to the one an earlier version was built from.
 //!
-//! The rule is pure. It decides from registry metadata the caller already holds:
-//! which versions report an attestation and when each was published. It verifies
-//! nothing; `tapid-provenance` verifies attestations. A registry that claims an
-//! attestation it cannot back is out of scope here, as it is for integrity values.
+//! The rule is pure. The first case decides from registry metadata the caller already
+//! holds: which versions report an attestation and when each was published. It verifies
+//! nothing. The second takes the caller's comparison of two attestations that
+//! `tapid-provenance` verified. A registry that claims an attestation it cannot back is
+//! out of scope for the first case, as it is for integrity values.
 
 use crate::{
     RuleMode,
@@ -17,6 +19,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const REASON_DOWNGRADE: &str = "PROVENANCE_DOWNGRADE";
+pub const REASON_SOURCE_CHANGED: &str = "PROVENANCE_SOURCE_CHANGED";
+pub const REASON_SOURCE_UNCHECKED: &str = "PROVENANCE_SOURCE_UNCHECKED";
+
+/// How long before a candidate an attested version must have been published to be the
+/// preferred one to compare its source with. A takeover that publishes twice would
+/// otherwise vouch for itself.
+pub const SETTLED_SECONDS: u64 = 30 * 86_400;
 
 /// Thirty days. A malicious release is usually found and removed within hours or
 /// days, so an unattested version still unremarked after this long is allowed.
@@ -154,6 +163,20 @@ pub struct Candidate<'a> {
     /// The registry reports an attestation for this version.
     pub attested: bool,
     pub prior: Prior<'a>,
+}
+
+/// Where a candidate and the earlier attested version in [`Prior::Attested`] were
+/// built, according to attestations the caller verified.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SourceCheck<'a> {
+    /// The same repository, or another repository of the same owner.
+    Related,
+    Unrelated {
+        source: &'a str,
+        source_before: &'a str,
+    },
+    /// An attestation could not be fetched, verified or compared.
+    Unavailable(&'a str),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -317,13 +340,42 @@ impl ProvenancePolicy {
             Prior::None => Verdict::Allowed { bypass: None },
             Prior::Unordered => Verdict::Unchecked,
             Prior::Attested(_) if !self.within_window(candidate, now) => Verdict::Aged,
-            Prior::Attested(_) => match self.bypass_for(candidate, now) {
-                Some(bypass) => Verdict::Allowed {
-                    bypass: Some(bypass),
-                },
-                None if self.mode == RuleMode::Enforce => Verdict::Rejected,
-                None => Verdict::Warned,
+            Prior::Attested(_) => self.hold(candidate, now),
+        }
+    }
+
+    /// Whether the source of an attested candidate is worth fetching attestations for.
+    pub fn compares_source(&self, candidate: &Candidate<'_>, now: i64) -> bool {
+        self.runs()
+            && candidate.attested
+            && candidate.published_at.is_some()
+            && matches!(candidate.prior, Prior::Attested(_))
+            && self.within_window(candidate, now)
+    }
+
+    /// Judges a candidate that [`Self::compares_source`] accepted. An unavailable
+    /// comparison is allowed and reported, so an outage does not stop an install.
+    pub fn evaluate_source(
+        &self,
+        candidate: &Candidate<'_>,
+        check: SourceCheck<'_>,
+        now: i64,
+    ) -> Verdict {
+        match check {
+            _ if !self.compares_source(candidate, now) => Verdict::Skipped,
+            SourceCheck::Related => Verdict::Allowed { bypass: None },
+            SourceCheck::Unavailable(_) => Verdict::Unchecked,
+            SourceCheck::Unrelated { .. } => self.hold(candidate, now),
+        }
+    }
+
+    fn hold(&self, candidate: &Candidate<'_>, now: i64) -> Verdict {
+        match self.bypass_for(candidate, now) {
+            Some(bypass) => Verdict::Allowed {
+                bypass: Some(bypass),
             },
+            None if self.mode == RuleMode::Enforce => Verdict::Rejected,
+            None => Verdict::Warned,
         }
     }
 
@@ -385,6 +437,32 @@ pub struct Finding {
     /// The latest earlier version that reported an attestation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attested_before: Option<String>,
+    /// The source repository in the verified attestation of this version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The source repository in the verified attestation of `attested_before`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_before: Option<String>,
+    /// Why the source could not be compared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl Finding {
+    fn new(candidate: &Candidate<'_>, code: &'static str) -> Self {
+        Self {
+            package: candidate.package.to_owned(),
+            version: candidate.version.to_owned(),
+            code,
+            attested_before: match candidate.prior {
+                Prior::Attested(version) => Some(version.to_owned()),
+                _ => None,
+            },
+            source: None,
+            source_before: None,
+            detail: None,
+        }
+    }
 }
 
 /// Accumulates verdicts so one install can report what the rule did.
@@ -410,24 +488,47 @@ impl Tally {
     }
 
     pub fn record(&mut self, candidate: &Candidate<'_>, verdict: &Verdict) {
-        let finding = || Finding {
-            package: candidate.package.to_owned(),
-            version: candidate.version.to_owned(),
-            code: REASON_DOWNGRADE,
-            attested_before: match candidate.prior {
-                Prior::Attested(version) => Some(version.to_owned()),
-                _ => None,
-            },
-        };
+        self.add(Finding::new(candidate, REASON_DOWNGRADE), verdict);
+        if *verdict != Verdict::Skipped {
+            self.evaluated += 1;
+        }
+    }
+
+    /// The candidate was counted as evaluated when its metadata was.
+    pub fn record_source(
+        &mut self,
+        candidate: &Candidate<'_>,
+        check: SourceCheck<'_>,
+        verdict: &Verdict,
+    ) {
+        let mut finding = Finding::new(candidate, REASON_SOURCE_CHANGED);
+        match check {
+            SourceCheck::Related => {}
+            SourceCheck::Unrelated {
+                source,
+                source_before,
+            } => {
+                finding.source = Some(source.to_owned());
+                finding.source_before = Some(source_before.to_owned());
+            }
+            SourceCheck::Unavailable(why) => {
+                finding.code = REASON_SOURCE_UNCHECKED;
+                finding.detail = Some(why.to_owned());
+            }
+        }
+        self.add(finding, verdict);
+    }
+
+    fn add(&mut self, finding: Finding, verdict: &Verdict) {
         let list = |target: &mut Vec<Finding>, omitted: &mut u64| {
             if target.len() < MAX_LISTED {
-                target.push(finding());
+                target.push(finding.clone());
             } else {
                 *omitted += 1;
             }
         };
         match verdict {
-            Verdict::Skipped => return,
+            Verdict::Skipped => {}
             Verdict::Allowed { bypass } => {
                 if let Some(bypass) = bypass {
                     if self.bypasses.len() < MAX_LISTED {
@@ -451,7 +552,6 @@ impl Tally {
                 list(&mut self.rejected, &mut self.omitted);
             }
         }
-        self.evaluated += 1;
     }
 }
 
@@ -471,7 +571,8 @@ pub struct ProvenanceReport {
     pub held_back: u64,
     /// Versions the existing lockfile already selects; never held back.
     pub kept_locked: u64,
-    /// Candidates whose publication order could not be decided.
+    /// Candidates whose publication order could not be decided or whose source
+    /// could not be compared; each finding's code says which.
     pub unchecked_count: u64,
     pub unchecked: Vec<Finding>,
     pub rejected: Vec<Finding>,
