@@ -79,10 +79,10 @@ jobs:
           printf 'pending=true\ntag=%s\nsha=%s\nprevious_tag=%s\n' "$tag" "$sha" "$previous_tag" >> "$GITHUB_OUTPUT"
 
   execute:
-    name: Install and use the published release (macos-15)
+    name: Install and use the published release (macOS)
     needs: [select]
     if: ${{ needs.select.outputs.pending == 'true' }}
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 20
     env:
       RELEASE_TAG: ${{ needs.select.outputs.tag }}
