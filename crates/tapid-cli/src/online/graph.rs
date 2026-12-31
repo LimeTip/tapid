@@ -432,11 +432,14 @@ pub(super) fn resolve_package_graph(
             record.optional_dependencies.remove(*name);
             record.peer_dependencies.remove(*name);
         }
+        if ignore_peers {
+            record.peer_dependencies.clear();
+        }
         record.peer_dependencies.retain(|name, range| {
             let local = workspace_members.get(name).is_some_and(|(_, version)| {
-                range
-                    .parse::<Requirement>()
-                    .is_ok_and(|requirement| requirement.matches(version))
+                range.parse::<Requirement>().is_ok_and(|requirement| {
+                    !requirement.is_alias() && requirement.matches(version)
+                })
             });
             if local {
                 local_peers.borrow_mut().insert((
@@ -448,9 +451,6 @@ pub(super) fn resolve_package_graph(
             }
             !local
         });
-        if ignore_peers {
-            record.peer_dependencies.clear();
-        }
         record
             .optional_peer_dependencies
             .retain(|name| record.peer_dependencies.contains_key(name));

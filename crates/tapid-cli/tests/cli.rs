@@ -3239,24 +3239,39 @@ fn a_local_peer_provider_behind_a_registry_package_is_an_error() {
         r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"app","version":"1.0.0","artifact":"unused","dependencies":{"host":"^1","plugin":"1.0.0"}},{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"^2"}},{"registry":"https://registry.npmjs.org","name":"host","version":"1.0.0","artifact":"unused"}]}"#,
     )
     .unwrap();
-    let output = run(
-        &dir,
-        &[
-            "install",
-            "--allow-unverified-registry-artifacts",
-            "--store-dir",
-            dir.join("store").to_str().unwrap(),
-            "--registry-fixture",
-            fixture.to_str().unwrap(),
-        ],
-    );
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("'plugin@1.0.0' requires the peer 'host' from the local workspace package"),
-        "{stderr}"
-    );
-    assert!(!dir.join("tapid.lock").exists());
+    let refused = || {
+        let output = run(
+            &dir,
+            &[
+                "install",
+                "--allow-unverified-registry-artifacts",
+                "--store-dir",
+                dir.join("store").to_str().unwrap(),
+                "--registry-fixture",
+                fixture.to_str().unwrap(),
+            ],
+        );
+        // The archives of this fixture are not valid, so no case gets past them.
+        assert!(!output.status.success());
+        assert!(!dir.join("tapid.lock").exists());
+        String::from_utf8_lossy(&output.stderr)
+            .contains("'plugin@1.0.0' requires the peer 'host' from the local workspace package")
+    };
+    assert!(refused());
+
+    // Ignored peers need no provider.
+    fs::write(dir.join(".npmrc"), "legacy-peer-deps=true").unwrap();
+    assert!(!refused());
+    fs::remove_file(dir.join(".npmrc")).unwrap();
+
+    // An alias asks for a particular package, which the local one is not.
+    let registry = fs::read_to_string(&fixture).unwrap();
+    fs::write(
+        &fixture,
+        registry.replace(r#""host":"^2""#, r#""host":"npm:app@^2""#),
+    )
+    .unwrap();
+    assert!(!refused());
     cleanup(dir);
 }
 
