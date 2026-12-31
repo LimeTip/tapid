@@ -1274,12 +1274,14 @@ where
                 // one everywhere: it is linked beside the package on the other paths too.
                 let (usable, unusable): (Vec<_>, Vec<_>) =
                     found.into_iter().partition(|found| satisfies(found));
-                if usable.len() > 1 {
+                // An optional peer only extends the package, so any version in its range
+                // will do. A required one can hold state that must not be shared wrongly.
+                if usable.len() > 1 && !optional {
                     return Err(ResolveError::RegistryRouting(format!(
                         "ambiguous peer provider for {peer} required by {id}: its parents select different providers"
                     )));
                 }
-                provider = usable.first().copied();
+                provider = usable.last().copied();
                 nearby = provider.is_some();
                 incompatible_nearby = unusable.into_iter().max();
             }

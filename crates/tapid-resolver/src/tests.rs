@@ -1665,6 +1665,34 @@ fn one_package_reached_through_parents_with_different_peer_providers_is_rejected
 }
 
 #[test]
+fn an_optional_peer_with_different_providers_uses_the_newest_that_suits_it() {
+    // Two versions of jest share jest-pnp-resolver, whose peer jest-resolve is optional.
+    let mut resolver = with_peers(package("pnp", "1.0.0", &[]), &[("resolve", "<31")]);
+    resolver
+        .optional_peer_dependencies
+        .insert("resolve".parse().unwrap());
+    let result = resolve_npm(
+        &[("left", "1.0.0"), ("right", "1.0.0"), ("next", "1.0.0")],
+        vec![
+            package("left", "1.0.0", &[("resolve", "29.0.0"), ("pnp", "1.0.0")]),
+            package("right", "1.0.0", &[("resolve", "30.0.0"), ("pnp", "1.0.0")]),
+            package("next", "1.0.0", &[("resolve", "31.0.0"), ("pnp", "1.0.0")]),
+            resolver,
+            package("resolve", "29.0.0", &[]),
+            package("resolve", "30.0.0", &[]),
+            package("resolve", "31.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    assert!(has_edge(
+        &result,
+        &npm_id("pnp", "1.0.0"),
+        &npm_id("resolve", "30.0.0")
+    ));
+    assert!(result.peer_conflicts.is_empty());
+}
+
+#[test]
 fn a_required_peer_looks_past_parents_that_have_no_provider() {
     // The shape of firebase: `compat` depends on `feature` without declaring its
     // peer `app`, which only the shared parent of both provides.
