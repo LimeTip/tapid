@@ -440,13 +440,20 @@ pub(super) fn parse_npm_object(
         }
         let artifact_url = artifact_url.to_owned();
         let mut dependencies = parse_dependencies(version_entry.get("dependencies"))?;
-        let peer_dependencies = parse_dependencies(version_entry.get("peerDependencies"))?;
-        let optional_peer_dependencies = parse_optional_peer_dependencies(
+        let mut peer_dependencies = parse_dependencies(version_entry.get("peerDependencies"))?;
+        let mut optional_peer_dependencies = parse_optional_peer_dependencies(
             &peer_dependencies,
             version_entry.get("peerDependenciesMeta"),
         )?;
-        let optional_dependencies = parse_dependencies(version_entry.get("optionalDependencies"))?;
+        let mut optional_dependencies =
+            parse_dependencies(version_entry.get("optionalDependencies"))?;
         dependencies.retain(|name, _| !optional_dependencies.contains_key(name));
+        // The archive carries its own copies of these, so nothing is selected for them.
+        let bundled = BundledDependencies::parse(version_entry);
+        dependencies.retain(|name, _| !bundled.contains(name));
+        optional_dependencies.retain(|name, _| !bundled.contains(name));
+        peer_dependencies.retain(|name, _| !bundled.contains(name));
+        optional_peer_dependencies.retain(|name| !bundled.contains(name));
         let platform = match (
             parse_platform_list(version_entry.get("os"), "os"),
             parse_platform_list(version_entry.get("cpu"), "cpu"),
@@ -502,6 +509,35 @@ pub(super) fn parse_npm_object(
     }
     artifacts.sort_by_key(|artifact| std::cmp::Reverse(artifact.identity.version.clone()));
     Ok(artifacts)
+}
+
+/// Dependencies that a package ships inside its own archive.
+enum BundledDependencies<'a> {
+    All,
+    Named(BTreeSet<&'a str>),
+}
+
+impl<'a> BundledDependencies<'a> {
+    /// npm accepts both spellings, and `true` for every dependency.
+    fn parse(version: &'a serde_json::Map<String, serde_json::Value>) -> Self {
+        let value = version
+            .get("bundleDependencies")
+            .or_else(|| version.get("bundledDependencies"));
+        match value {
+            Some(serde_json::Value::Bool(true)) => Self::All,
+            Some(serde_json::Value::Array(names)) => {
+                Self::Named(names.iter().filter_map(serde_json::Value::as_str).collect())
+            }
+            _ => Self::Named(BTreeSet::new()),
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Named(names) => names.contains(name),
+        }
+    }
 }
 
 fn parse_platform_list(
@@ -985,6 +1021,53 @@ mod tests {
             artifacts[0].dependencies.get("required"),
             Some(&"3.0.0".to_owned())
         );
+    }
+
+    #[test]
+    fn npm_leaves_out_dependencies_that_the_archive_bundles() {
+        let version = |number: &str, field: &str| {
+            format!(
+                r#""{number}":{{"name":"foo","version":"{number}","dependencies":{{"inside":"1","outside":"1"}},"optionalDependencies":{{"inside-optional":"1"}},"peerDependencies":{{"inside-peer":"1"}},"peerDependenciesMeta":{{"inside-peer":{{"optional":true}}}},{field}"dist":{{"tarball":"https://cdn.example/foo.tgz","integrity":"sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}}}}"#
+            )
+        };
+        let names = r#"["inside","inside-optional","inside-peer"]"#;
+        let body = format!(
+            r#"{{"name":"foo","versions":{{{},{},{},{}}}}}"#,
+            version("1.0.0", ""),
+            version("2.0.0", &format!(r#""bundleDependencies":{names},"#)),
+            version("3.0.0", &format!(r#""bundledDependencies":{names},"#)),
+            version("4.0.0", r#""bundleDependencies":true,"#),
+        );
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let artifacts = NpmRegistry::new(
+            fake(body.as_bytes(), "https://registry.npmjs.org/foo"),
+            origin,
+        )
+        .fetch("foo")
+        .unwrap();
+
+        let selected = artifacts
+            .iter()
+            .map(|artifact| {
+                artifact
+                    .dependencies
+                    .keys()
+                    .chain(artifact.optional_dependencies.keys())
+                    .chain(artifact.peer_dependencies.keys())
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            selected,
+            [
+                vec![],
+                vec!["outside"],
+                vec!["outside"],
+                vec!["inside", "outside", "inside-optional", "inside-peer"],
+            ]
+        );
+        assert!(artifacts[0].optional_peer_dependencies.is_empty());
     }
 
     #[test]
