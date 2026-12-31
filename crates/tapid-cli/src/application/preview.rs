@@ -51,6 +51,7 @@ pub(crate) struct PackageChange {
 #[derive(Debug, Serialize)]
 pub(crate) struct Effects {
     network_allowed: bool,
+    malware_check_requested: bool,
     metadata_source: &'static str,
     metadata_lookups: usize,
     artifact_requests: usize,
@@ -226,12 +227,11 @@ fn inspect(
     } else {
         false
     };
+    let evidence = super::malware::Evidence::of(offline, fixture.is_some());
     let require_clean = |lock: &Lockfile| {
-        config.malware_check().require_clean_lock(
-            config,
-            lock,
-            super::malware::Evidence::of(offline, fixture.is_some()),
-        )
+        config
+            .malware_check()
+            .require_clean_lock(config, lock, evidence)
     };
     let (next, metadata_lookups, metadata_source) = if offline || frozen {
         let lock = previous.as_ref().ok_or_else(|| {
@@ -370,6 +370,10 @@ fn inspect(
         root_changes,
         effects: Effects {
             network_allowed: !offline && !frozen && fixture.is_none(),
+            malware_check_requested: evidence == super::malware::Evidence::Live
+                && malware
+                    .as_ref()
+                    .is_some_and(|report| report.evaluated + report.unchecked_count > 0),
             metadata_source,
             metadata_lookups,
             artifact_requests: 0,

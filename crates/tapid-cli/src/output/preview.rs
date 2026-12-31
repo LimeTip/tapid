@@ -94,11 +94,16 @@ pub(crate) fn report(report: &PreviewReport, operation: &str, json: bool) -> Exi
     }
     let effects = &data["effects"];
     println!(
-        "Effects: network {}; metadata source {}; {} package metadata lookup(s).",
+        "Effects: registry metadata access {}; known-malware check {}; metadata source {}; {} package metadata lookup(s).",
         if effects["network_allowed"] == true {
-            "allowed for registry metadata"
+            "allowed"
         } else {
             "disabled"
+        },
+        if effects["malware_check_requested"] == true {
+            "asked OSV over the network"
+        } else {
+            "sent nothing"
         },
         value(&effects["metadata_source"]),
         effects["metadata_lookups"]
