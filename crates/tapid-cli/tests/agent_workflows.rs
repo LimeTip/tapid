@@ -365,7 +365,7 @@ fn agent_stops_on_precise_failures_without_retry_or_file_mutation() {
         ),
         (
             "peer",
-            r#"{"name":"app","version":"1.0.0","dependencies":{"h3":"1.0.0"}}"#,
+            r#"{"name":"app","version":"1.0.0","dependencies":{"h3":"1.0.0","react":"19.0.0"}}"#,
             "",
             "{}",
             vec![
@@ -385,7 +385,11 @@ fn agent_stops_on_precise_failures_without_retry_or_file_mutation() {
         if label == "peer" {
             let mut fixture: Value =
                 serde_json::from_slice(include_bytes!("fixtures/npm-aliases.json")).unwrap();
+            let mut react = fixture["packages"][0].clone();
+            react["name"] = "react".into();
+            react["version"] = "19.0.0".into();
             fixture["packages"][0]["peerDependencies"] = serde_json::json!({"react":"^18"});
+            fixture["packages"].as_array_mut().unwrap().push(react);
             project
                 .write("registry.json", fixture.to_string().as_bytes())
                 .unwrap();

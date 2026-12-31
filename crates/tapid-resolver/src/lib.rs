@@ -276,6 +276,18 @@ impl Requirement {
             .map_or_else(|| self.matches(version), |tag| tags.contains(tag))
     }
 
+    /// The matching version tagged `latest`, or else the highest matching version.
+    pub fn best_match<'a>(
+        &self,
+        versions: impl IntoIterator<Item = (&'a PackageVersion, &'a BTreeSet<String>)>,
+    ) -> Option<&'a PackageVersion> {
+        versions
+            .into_iter()
+            .filter(|(version, tags)| self.matches_tagged_version(version, tags))
+            .max_by_key(|(version, tags)| (tags.contains(LATEST_TAG), *version))
+            .map(|(version, _)| version)
+    }
+
     /// Validates a pinned selection after the consumer has checked the exact manifest digest.
     /// A tag is never re-resolved during lock replay.
     pub fn matches_locked_version(&self, version: &PackageVersion) -> bool {
@@ -530,6 +542,9 @@ pub struct ResolutionOptions {
     pub frozen: bool,
 }
 
+/// The registry tag for the version that publishers offer by default.
+pub const LATEST_TAG: &str = "latest";
+
 /// Exact version preferences from a previous graph, scoped by registry, local
 /// root name, and actual package name. Preferences never override declared
 /// version requirements.
@@ -541,6 +556,10 @@ pub struct ResolutionPreferences {
     pub refresh_roots: BTreeSet<(PackageSource, PackageName, PackageName)>,
     /// Previously selected direct bindings, ahead of other locked versions.
     pub roots: BTreeMap<(PackageSource, PackageName, PackageName), PackageVersion>,
+    /// Versions tagged `latest` that may not be selected, for example because they are
+    /// too new. Versions below them precede versions above them, which the publisher has
+    /// not made the default.
+    pub withheld_latest: BTreeMap<(PackageSource, PackageName), PackageVersion>,
 }
 
 /// Exact package identities, root selections, and parent-to-child edges for a graph.
@@ -561,6 +580,8 @@ pub struct Resolution {
     pub dependencies: Vec<ResolvedDependency>,
     /// Peer providers bound to each selected package identity.
     pub peer_contexts: BTreeMap<RegistryPackageId, PeerContext>,
+    /// Packages selected only because a required peer had no provider.
+    pub automatic_peers: BTreeSet<RegistryPackageId>,
 }
 
 /// Exact parent-to-child target selected for one dependency edge.
@@ -737,10 +758,7 @@ where
         }
     }
     let candidate_index = candidate_index(metadata);
-    let mut root_constraints: BTreeMap<
-        (Option<String>, PackageSource, PackageName, PackageName),
-        BTreeSet<Requirement>,
-    > = BTreeMap::new();
+    let mut root_constraints = RootConstraints::new();
     for dependency in ds {
         root_constraints
             .entry((
@@ -756,6 +774,50 @@ where
             .insert(dependency.requirement.clone());
     }
 
+    // Requirements only accumulate, and each comes from finite metadata, so this ends.
+    let mut automatic = AutomaticPeers::new();
+    loop {
+        match resolve_attempt(
+            &root_constraints,
+            &candidate_index,
+            &mut target_for_dependency,
+            preferred,
+            &automatic,
+        )? {
+            Attempt::Resolved(resolution) => return Ok(resolution),
+            Attempt::MissingPeers(missing) => {
+                for (key, requirements) in missing {
+                    automatic.entry(key).or_default().extend(requirements);
+                }
+            }
+        }
+    }
+}
+
+type RootConstraints =
+    BTreeMap<(Option<String>, PackageSource, PackageName, PackageName), BTreeSet<Requirement>>;
+
+/// Required peers that nothing in the graph provides, by their target package. Each
+/// requirement keeps one requiring package and the declared name for diagnostics.
+type AutomaticPeers =
+    BTreeMap<(PackageSource, PackageName), BTreeMap<Requirement, (PackageName, RegistryPackageId)>>;
+
+enum Attempt {
+    Resolved(Resolution),
+    MissingPeers(AutomaticPeers),
+}
+
+/// Resolves the graph with the given automatic peers, or reports peers to add.
+fn resolve_attempt<F>(
+    root_constraints: &RootConstraints,
+    candidate_index: &CandidateIndex<'_>,
+    target_for_dependency: &mut F,
+    preferred: &ResolutionPreferences,
+    automatic: &AutomaticPeers,
+) -> Result<Attempt, ResolveError>
+where
+    F: FnMut(&PackageSource, &PackageName) -> Result<(PackageSource, PackageName), String>,
+{
     let mut selected = BTreeSet::new();
     let mut selected_packages = BTreeMap::new();
     let mut roots = Vec::new();
@@ -763,8 +825,11 @@ where
     let mut scoped_bindings = BTreeMap::new();
     let mut queue = Vec::new();
     let mut missing_metadata = BTreeSet::new();
-    let fresh = ResolutionPreferences::default();
-    for ((scope, registry, local_name, name), requirements) in root_constraints {
+    let fresh = ResolutionPreferences {
+        withheld_latest: preferred.withheld_latest.clone(),
+        ..ResolutionPreferences::default()
+    };
+    for ((scope, registry, local_name, name), requirements) in root_constraints.clone() {
         let preferred = if preferred.refresh_roots.contains(&(
             registry.clone(),
             local_name.clone(),
@@ -778,7 +843,7 @@ where
             &registry,
             &name,
             &requirements,
-            &candidate_index,
+            candidate_index,
             preferred,
             preferred
                 .roots
@@ -818,7 +883,67 @@ where
 
     let mut dependencies = BTreeSet::new();
     let mut expanded = BTreeSet::new();
-    while let Some(parent) = queue.pop() {
+    let mut remaining_peers = automatic.iter();
+    let mut automatic_providers = BTreeMap::new();
+    let mut automatic_peers = BTreeSet::new();
+    loop {
+        let Some(parent) = queue.pop() else {
+            // The declared graph is complete, so its versions can serve these peers.
+            let Some(((registry, name), requirements)) = remaining_peers.next() else {
+                break;
+            };
+            let ranges = requirements.keys().cloned().collect::<BTreeSet<_>>();
+            let existing = selected_packages
+                .iter()
+                .filter(
+                    |(id, package): &(&RegistryPackageId, &PackageVersionMetadata)| {
+                        &id.registry == registry
+                            && &id.name == name
+                            && ranges.iter().all(|range| {
+                                range.matches_tagged_version(&package.version, &package.dist_tags)
+                            })
+                    },
+                )
+                .map(|(id, _)| id.clone())
+                .max_by(|left, right| left.version.cmp(&right.version));
+            if let Some(existing) = existing {
+                automatic_providers.insert((registry.clone(), name.clone()), existing);
+                continue;
+            }
+            let (declared, requirer) = requirements.values().next().expect("a peer requirement");
+            match select_package(
+                registry,
+                name,
+                &ranges,
+                candidate_index,
+                preferred,
+                None,
+                || RequirementOrigin {
+                    name: declared.clone(),
+                    package: Some(Box::new(requirer.clone())),
+                },
+            ) {
+                Ok(package) => {
+                    let id = RegistryPackageId::from_source(
+                        registry.clone(),
+                        name.clone(),
+                        package.version.clone(),
+                    );
+                    selected.insert(id.clone());
+                    selected_packages.insert(id.clone(), package);
+                    automatic_providers.insert((registry.clone(), name.clone()), id.clone());
+                    automatic_peers.insert(id.clone());
+                    queue.push(id);
+                }
+                Err(ResolveError::MissingCandidate { .. } | ResolveError::Conflict { .. })
+                    if !candidate_index.contains_key(&(registry.clone(), name.clone())) =>
+                {
+                    missing_metadata.insert((registry.to_string(), name.to_string()));
+                }
+                Err(error) => return Err(error),
+            }
+            continue;
+        };
         if !expanded.insert(parent.clone()) {
             continue;
         }
@@ -836,7 +961,7 @@ where
                 &registry,
                 &actual_name,
                 &requirements,
-                &candidate_index,
+                candidate_index,
                 preferred,
                 None,
                 || RequirementOrigin {
@@ -928,6 +1053,7 @@ where
     }
     let mut peer_contexts = BTreeMap::new();
     let mut peer_edges = Vec::new();
+    let mut missing_peers = AutomaticPeers::new();
     for (id, package) in &selected_packages {
         let mut context = PeerContext::default();
         for (peer, requirement) in &package.peer_dependencies {
@@ -1007,6 +1133,11 @@ where
                     }
                     pending.extend(ancestors.into_iter().flatten());
                 }
+                // Where only some paths supply a provider, the package uses that one
+                // everywhere: it is linked beside the package on the other paths too.
+                if found.len() == 2 {
+                    found.remove(&None);
+                }
                 if found.len() > 1 {
                     return Err(ResolveError::RegistryRouting(format!(
                         "ambiguous peer provider for {peer} required by {id}: its parents select different providers"
@@ -1020,6 +1151,30 @@ where
             }
             if provider.is_none() && package.optional_peer_dependencies.contains(peer) {
                 continue;
+            }
+            // Nothing in the graph provides this required peer, so it is added, as npm
+            // does. A provider that does not match, or that the project declares under
+            // this name from another source, is still an error.
+            if provider.is_none() && candidates.is_none() {
+                let target = target_for_dependency(&id.registry, requirement.package_name(peer))
+                    .map_err(ResolveError::RegistryRouting)?;
+                let known = automatic
+                    .get(&target)
+                    .is_some_and(|requirements| requirements.contains_key(requirement));
+                match automatic_providers.get(&target).filter(|_| known) {
+                    Some(added) => {
+                        provider = Some(added);
+                        provider_target = Some(target.1);
+                        nearby = true;
+                    }
+                    None => {
+                        missing_peers
+                            .entry(target)
+                            .or_default()
+                            .insert(requirement.clone(), (peer.clone(), id.clone()));
+                        continue;
+                    }
+                }
             }
 
             if !provider.is_some_and(|provider| {
@@ -1047,16 +1202,39 @@ where
         }
         peer_contexts.insert(id.clone(), context);
     }
+    if !missing_peers.is_empty() {
+        return Ok(Attempt::MissingPeers(missing_peers));
+    }
     dependencies.extend(peer_edges);
+    if !automatic.is_empty() {
+        // An added peer can lose its last user when a later requirement replaces the
+        // version that needed it.
+        let mut children = BTreeMap::<_, Vec<_>>::new();
+        for edge in &dependencies {
+            children.entry(&edge.parent).or_default().push(&edge.child);
+        }
+        let mut reached = BTreeSet::new();
+        let mut pending = roots.iter().collect::<Vec<_>>();
+        while let Some(id) = pending.pop() {
+            if reached.insert(id.clone()) {
+                pending.extend(children.get(id).into_iter().flatten());
+            }
+        }
+        selected.retain(|id| reached.contains(id));
+        dependencies.retain(|edge| reached.contains(&edge.parent));
+        peer_contexts.retain(|id, _| reached.contains(id));
+        automatic_peers.retain(|id| reached.contains(id));
+    }
 
-    Ok(Resolution {
+    Ok(Attempt::Resolved(Resolution {
         selected: selected.into_iter().collect(),
         roots,
         root_bindings,
         scoped_bindings,
         dependencies: dependencies.into_iter().collect(),
         peer_contexts,
-    })
+        automatic_peers,
+    }))
 }
 
 // Accident and abuse bounds for one resolution, across all fetched packages.
@@ -1151,6 +1329,9 @@ fn select_package(
         .get(&(registry.clone(), name.clone()))
         .map(Vec::as_slice)
         .unwrap_or_default();
+    let withheld_latest = preferred
+        .withheld_latest
+        .get(&(registry.clone(), name.clone()));
     let package = matching
         .iter()
         .copied()
@@ -1167,6 +1348,8 @@ fn select_package(
                     name.clone(),
                     package.version.clone(),
                 )),
+                package.dist_tags.contains(LATEST_TAG),
+                withheld_latest.is_none_or(|latest| &package.version < latest),
                 &package.version,
             )
         })

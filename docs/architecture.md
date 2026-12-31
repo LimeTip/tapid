@@ -59,18 +59,18 @@ The lockfile capability owns offline npm v3 parsing, selection validation, place
 
 ## Peer dependency lifecycle boundary
 
-The resolver supports registry package peer requirements when a compatible provider is selected as a direct project root from the same registry. The provider is not flattened into ordinary dependency metadata; its selected version is captured in the requiring package's peer context, lockfile key, and linker instance. A missing or incompatible root provider fails before transaction commit.
+The resolver binds a registry package's peer requirement to a compatible direct project root from the same registry, else to a provider among the packages around it, else to a package it adds for this purpose ([ADR 0023](adr/0023-automatic-peer-dependencies.md)). The provider is not flattened into ordinary dependency metadata; its selected version is captured in the requiring package's peer context, lockfile key, and linker instance. An incompatible provider fails before transaction commit.
 
-This is deliberately narrower than npm/pnpm. A project's own `peerDependencies` are declarations and are not fetched or installed as ordinary roots. Nested/ancestor provider lookup and multiple placements of one exact package instance under different peer contexts remain unsupported and must fail closed. `tapid add --peer` writes only the peer declaration through the existing atomic lifecycle transaction; it does not imply that the project has installed or supplied that peer at runtime.
+This is deliberately narrower than npm/pnpm. A project's own `peerDependencies` are declarations and are not fetched or installed as ordinary roots. Multiple placements of one exact package instance under different peer contexts remain unsupported and must fail closed. `tapid add --peer` writes only the peer declaration through the existing atomic lifecycle transaction; it does not imply that the project has installed or supplied that peer at runtime.
 
-The supported direct-root slice guarantees these invariants:
+Peer handling guarantees these invariants:
 
 - Peer requirements remain distinct from ordinary dependencies throughout metadata parsing, graph resolution, and lockfile edges.
 - A package's identity includes its peer context. The same registry/name/version under different peer contexts must have distinct lockfile keys and linker instances; unsupported topologies must not be silently conflated.
 - `tapid add --peer` writes the declaration to `peerDependencies`, never `dependencies`; it does not imply that the peer itself should be installed as an ordinary dependency.
 - Resolution, artifact preparation, lockfile writing, and materialization are transactional: any peer validation failure leaves the manifest, lockfile, and installed tree unchanged.
 
-Full npm/pnpm compatibility and automatic peer placement are not claimed.
+Added peers go through the same candidate selection, policy rules, and artifact verification as every other package. Full npm/pnpm compatibility is not claimed.
 
 `tapid-core` must not depend on the CLI, filesystem, network, operating system, registry implementation, process execution, clock, environment, or global mutable state. It must not become a general utility crate or a place to hide ambiguity between focused capabilities.
 

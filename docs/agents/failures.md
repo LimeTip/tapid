@@ -31,7 +31,7 @@ Each result's own `retry` field decides repeat behavior (see the [decision loop]
 | `REGISTRY_METADATA_UNAVAILABLE`, `REGISTRY_TRANSPORT_FAILED` | The registry could not be reached or answered | Check network, proxy and CA variables with `capabilities`; retry later. `outdated` reports these per entry under `data.entries[i].error` with `partial` |
 | `REGISTRY_METADATA_INVALID` | The registry returned unusable metadata | Treat as untrusted; do not retry in a loop |
 | `RESOLUTION_FAILED` | No candidate satisfies the constraints. `context.requirements` lists each origin, `context.available` the candidate versions | Relax or correct the conflicting declaration named in `context` |
-| `PEER_DEPENDENCY_UNSATISFIED` | A peer is `missing` or `incompatible`. `context.peer` names the requirement, status and provider | Add or change a declaration that provides it, using `context.peer.declaration` when present |
+| `PEER_DEPENDENCY_UNSATISFIED` | A peer is `incompatible`, or `missing` where Tapid does not add it. `context.peer` names the requirement, status and provider | Add or change a declaration that provides it, using `context.peer.declaration` when present |
 | `INTEGRITY_MISMATCH` | Bytes or digests differ from the lock or registry. `context.comparison` gives kind, expected and observed | Do not bypass. Investigate the source; never pass `--allow-unverified-registry-artifacts` to clear it |
 | `ARCHIVE_INVALID` | An archive failed validation | Treat the artifact as hostile; do not extract it by other means |
 | `STORE_CONTENT_UNAVAILABLE` | Offline mode needs content the verified store lacks | Populate the store with a networked frozen install, then rerun offline |
