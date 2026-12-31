@@ -1,45 +1,49 @@
 {
   "schema": "tapid-release-intent-v1",
-  "version": "0.0.18",
-  "baseline": "v0.0.17",
-  "prepared_from": "96d74b7cccd20310403017f150033e4126b97ade",
-  "notes": "docs/releases/0.0.18.md",
+  "version": "0.0.19",
+  "baseline": "v0.0.18",
+  "prepared_from": "a833f5f900f1476ae1d3bf5d8ff885e4685f5531",
+  "notes": "docs/releases/0.0.19.md",
   "packages": [
     {
       "name": "tapid-registry-client",
-      "version": "0.0.11"
+      "version": "0.0.12"
     },
     {
       "name": "tapid-advisories",
-      "version": "0.0.4"
-    },
-    {
-      "name": "tapid-manifest",
-      "version": "0.0.12"
+      "version": "0.0.5"
     },
     {
       "name": "tapid-linker",
-      "version": "0.0.10"
+      "version": "0.0.11"
     },
     {
       "name": "tapid-resolver",
-      "version": "0.0.12"
+      "version": "0.0.13"
     },
     {
       "name": "tapid-lockfile",
-      "version": "0.0.16"
+      "version": "0.0.17"
+    },
+    {
+      "name": "tapid-policy",
+      "version": "0.0.7"
+    },
+    {
+      "name": "tapid-provenance",
+      "version": "0.0.2"
     },
     {
       "name": "tapid-runner",
-      "version": "0.0.10"
+      "version": "0.0.11"
     },
     {
       "name": "tapid-security-provider",
-      "version": "0.0.4"
+      "version": "0.0.5"
     },
     {
       "name": "tapid",
-      "version": "0.0.18"
+      "version": "0.0.19"
     }
   ]
 }
