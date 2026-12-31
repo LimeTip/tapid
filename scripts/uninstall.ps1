@@ -117,13 +117,22 @@ if (Get-Item -LiteralPath $receipt -Force -ErrorAction SilentlyContinue) {
         $before = [pscustomobject]@{ Present = $values.present -ceq '1'; Value = $values.before; Kind = $values.kind }
         $after = [pscustomobject]@{ Present = $true; Value = $values.after; Kind = $values.kind }
         $current = Read-UserPath
-        if (Test-PathSnapshot $current $before) { }
-        elseif (Test-PathSnapshot $current $after) {
-            # Re-read immediately before replacing; never infer ownership from equivalence.
-            if (-not (Test-PathSnapshot (Read-UserPath) $after)) { Fail 'user PATH changed during cleanup' }
-            Write-UserPath $before
-        } else { Fail 'user PATH changed since installation; preserving PATH and receipt for cleanup' }
-        if (-not (Test-PathSnapshot (Read-UserPath) $before)) { Fail 'user PATH cleanup read-back verification failed' }
+        $entries = @($current.Value.Split([char]59))
+        $owned = @($entries | Where-Object { $_ -ceq $values.directory }).Count
+        if (Test-PathSnapshot $current $after) { $restored = $before }
+        elseif (@($entries | Where-Object { $_ -ieq $values.directory }).Count -eq 0) { $restored = $current }
+        elseif ($owned -eq 1 -and @($entries | Where-Object { $_ -ieq $values.directory }).Count -eq 1) {
+            # Other programs edited the user PATH since. Remove only the recorded entry and keep the rest.
+            $index = [Array]::IndexOf($entries, $values.directory)
+            $kept = @(for ($i = 0; $i -lt $entries.Count; $i++) { if ($i -ne $index) { $entries[$i] } })
+            $restored = [pscustomobject]@{ Present = $true; Value = $kept -join ';'; Kind = $current.Kind }
+        } else { Fail 'user PATH has several entries for the install directory; preserving PATH and receipt for cleanup' }
+        if (-not (Test-PathSnapshot $current $restored)) {
+            # Re-read immediately before replacing so a concurrent edit is not lost.
+            if (-not (Test-PathSnapshot (Read-UserPath) $current)) { Fail 'user PATH changed during cleanup' }
+            Write-UserPath $restored
+        }
+        if (-not (Test-PathSnapshot (Read-UserPath) $restored)) { Fail 'user PATH cleanup read-back verification failed' }
     }
     $null = Read-PathReceipt $receipt $InstallDir
     Remove-Item -LiteralPath $receipt -Recurse -Force
