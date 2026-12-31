@@ -14,6 +14,10 @@ and GitHub-reviewed records with a `MAL-` alias or CWE-506 are reported malware.
 `low`, `moderate`, `high` or `critical`; otherwise it is unknown. Unsupported
 ranges and non-SemVer versions are returned as limitations, never as clean.
 
+`shared_fix(name, version)` returns the lowest listed fix that no active report in the
+snapshot covers. A live snapshot holds only the reports of the queried version, so
+callers present it as a suggestion.
+
 `query_npm` builds the same snapshot from the live OSV API for exact npm
 name/version pairs, through an injected transport; `https_transport` is the
 production adapter (no credentials, no redirects, one collection deadline). Any

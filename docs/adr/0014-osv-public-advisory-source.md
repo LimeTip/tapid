@@ -83,3 +83,18 @@ it did not produce, which ADR 0011 forbids implying.
   a pipeline can reject stale data.
 - Projects using a private registry for some packages get exit 3 until those
   origins have a source. This is deliberate: unchecked packages are not clean.
+
+## Amendment: fewer false alarms
+
+An audit that fails on everything gets ignored, so the report separates what matters:
+
+- Human output groups advisories by installed package and names one version that
+  clears them. JSON keeps every report.
+- `--ignore-dev` is opt-in. It covers advisories only in packages that nothing but
+  `devDependencies` reaches. Reported malware always fails. When the lock cannot
+  prove the split, nothing is ignored.
+- A workspace member is the project's own source, so it no longer counts as a package
+  from an uncovered origin. Every workspace otherwise got exit 3.
+- A shortened list of example paths no longer makes a complete audit incomplete.
+  Every finding is still delivered, and larger projects otherwise always got exit 3
+  from `--json`, whatever the threshold.

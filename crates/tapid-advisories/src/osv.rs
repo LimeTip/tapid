@@ -278,7 +278,7 @@ impl OsvSnapshot {
             }
             if affected {
                 let mut finding = entry.finding.clone();
-                fixes.sort_by(|a, b| a.version.cmp(&b.version));
+                sort_versions(&mut fixes);
                 fixes.dedup();
                 finding.fixes = fixes;
                 if !check.findings.iter().any(|f| f.id == finding.id) {
@@ -287,6 +287,28 @@ impl OsvSnapshot {
             }
         }
         check
+    }
+
+    /// The lowest listed fix of `name@version` that no active report in this
+    /// snapshot covers. `None` when there is no such version. A live snapshot
+    /// holds only the reports of the queried version, so this is a suggestion.
+    pub fn shared_fix(&self, name: &str, version: &str) -> Option<String> {
+        let active = |finding: &SecurityFindingV2| finding.state == ReportState::Active;
+        let mut candidates = self
+            .check(name, version)
+            .findings
+            .into_iter()
+            .filter(active)
+            .flat_map(|finding| finding.fixes)
+            .collect::<Vec<_>>();
+        sort_versions(&mut candidates);
+        candidates
+            .into_iter()
+            .map(|fix| fix.version)
+            .find(|candidate| {
+                let check = self.check(name, candidate);
+                check.limitations.is_empty() && !check.findings.iter().any(active)
+            })
     }
 
     /// Content digest over every record file name and its bytes.
@@ -303,6 +325,15 @@ impl OsvSnapshot {
     pub fn newest_modified(&self) -> Option<u64> {
         self.newest_modified
     }
+}
+
+fn sort_versions(fixes: &mut [SecurityFix]) {
+    fixes.sort_by_cached_key(|fix| {
+        (
+            semver::Version::parse(&fix.version).ok(),
+            fix.version.clone(),
+        )
+    });
 }
 
 /// Apply the OSV range algorithm: walk events in version order, entering the

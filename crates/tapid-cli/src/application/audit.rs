@@ -1,7 +1,9 @@
 //! Read-only audit entry point. Never opens a store or project transaction.
 use crate::filesystem::{atomic::digest_bytes, read::read_bounded_file};
-use std::path::Path;
-use tapid_lockfile::{ImportedNpmLockfile, Lockfile};
+use std::{collections::BTreeSet, path::Path};
+use tapid_lockfile::{ImportedNpmLockfile, Lockfile, LockfilePackageSource};
+use tapid_manifest::PackageManifest;
+use tapid_protocol::{ReportClassification, ReportState, SecurityFindingV2};
 
 mod collection;
 mod configured;
@@ -10,7 +12,7 @@ mod requests;
 pub(crate) use collection::{AuditEvidence, AuditFailure, Provider};
 pub(crate) use configured::inspect_configured;
 use osv::OsvSource;
-pub(crate) use osv::{OsvAudit, OsvFreshness, query_live as query_osv};
+pub(crate) use osv::{OsvAudit, OsvFinding, OsvFreshness, query_live as query_osv};
 
 pub(crate) struct AuditReport {
     pub(crate) failures: Vec<AuditFailure>,
@@ -27,19 +29,51 @@ pub(crate) struct AuditReport {
     pub(crate) excluded_occurrences: Option<usize>,
     /// Unauthenticated public advisory snapshot results, when one was supplied.
     pub(crate) osv: Option<OsvAudit>,
+    /// Graph keys that only `devDependencies` reach. `None` when the recorded
+    /// inputs cannot tell, which must never read as "development only".
+    pub(crate) development_only: Option<BTreeSet<String>>,
+    /// Advisories in development-only packages do not fail the audit.
+    pub(crate) ignore_dev: bool,
 }
 
 impl AuditReport {
+    pub(crate) fn is_development_only(&self, key: &str) -> Option<bool> {
+        self.development_only
+            .as_ref()
+            .map(|keys| keys.contains(key))
+    }
+
+    /// Reported malware is never ignored: development tools run on the
+    /// developer's machine.
+    pub(crate) fn is_ignored(&self, key: &str, finding: &SecurityFindingV2) -> bool {
+        self.ignore_dev
+            && finding.classification == ReportClassification::Advisory
+            && finding.state == ReportState::Active
+            && self.is_development_only(key) == Some(true)
+    }
+
+    /// Every finding with the graph key of its package.
+    pub(crate) fn findings(&self) -> impl Iterator<Item = (&str, &SecurityFindingV2)> {
+        let evidence = self.evidence.iter().flat_map(|entry| {
+            entry
+                .result
+                .findings
+                .iter()
+                .map(|finding| (entry.key.as_str(), finding))
+        });
+        let osv = self.osv.iter().flat_map(|osv| {
+            osv.findings
+                .iter()
+                .map(|finding| (finding.key.as_str(), &finding.report))
+        });
+        evidence.chain(osv)
+    }
+
     pub(crate) fn with_threshold(mut self, threshold: tapid_policy::AuditThreshold) -> Self {
         self.outcome = tapid_policy::evaluate_audit(
-            self.evidence
-                .iter()
-                .flat_map(|entry| &entry.result.findings)
-                .chain(
-                    self.osv
-                        .iter()
-                        .flat_map(|osv| osv.findings.iter().map(|f| &f.report)),
-                ),
+            self.findings()
+                .filter(|(key, finding)| !self.is_ignored(key, finding))
+                .map(|(_, finding)| finding),
             self.outcome != tapid_policy::AuditOutcome::Incomplete,
             threshold,
         );
@@ -108,7 +142,7 @@ fn inspect_sources(
     let manifest = read_bounded_file(&project.join("package.json"), MAX_INPUT_BYTES)
         .map_err(|_| "AUDIT_MANIFEST_UNREADABLE")?;
     let manifest = std::str::from_utf8(&manifest).map_err(|_| "AUDIT_MANIFEST_INVALID")?;
-    tapid_manifest::PackageManifest::parse(manifest).map_err(|_| "AUDIT_MANIFEST_INVALID")?;
+    let package = PackageManifest::parse(manifest).map_err(|_| "AUDIT_MANIFEST_INVALID")?;
     let bytes = read_bounded_file(&project.join("tapid.lock"), MAX_INPUT_BYTES)
         .map_err(|_| "AUDIT_LOCK_UNREADABLE")?;
     let input = std::str::from_utf8(&bytes).map_err(|_| "AUDIT_LOCK_INVALID")?;
@@ -143,20 +177,36 @@ fn inspect_sources(
                 osv::check(
                     source,
                     freshness,
-                    reachable.occurrences.iter().map(|(key, names)| {
+                    // Workspace members are local project sources, not packages.
+                    reachable.occurrences.iter().filter_map(|(key, names)| {
                         let identity = &graph.nodes()[key];
-                        osv::Subject {
+                        if matches!(identity.source, LockfilePackageSource::Workspace(_)) {
+                            return None;
+                        }
+                        Some(osv::Subject {
                             key,
                             registry: identity.source.registry().map(ToString::to_string),
                             name: identity.name.to_string(),
                             version: identity.version.to_string(),
                             requested_names: names.iter().cloned().collect(),
-                        }
+                        })
                     }),
                     |key| graph.paths_to_key(&roots, key),
                 )
             })
             .transpose()?;
+        // A workspace member's own development dependencies are not recorded.
+        let members = graph
+            .nodes()
+            .values()
+            .any(|key| matches!(key.source, LockfilePackageSource::Workspace(_)));
+        let development_only = (!members)
+            .then(|| {
+                development_only(&package, graph.roots(), &reachable, |roots| {
+                    graph.reachable_from(roots)
+                })
+            })
+            .flatten();
         // A peer with zero or several recorded providers may name a package that
         // was never checked, so it keeps the OSV result incomplete.
         let graph_complete = (reachable.roots_recorded || graph.nodes().is_empty())
@@ -170,6 +220,8 @@ fn inspect_sources(
             outcome,
             threshold,
             osv,
+            development_only,
+            ignore_dev: false,
             format: "native",
             recorded_subjects: graph.nodes().len(),
             reachable_subjects: Some(reachable.occurrences.len()),
@@ -229,6 +281,20 @@ fn inspect_sources(
                 )
             })
             .transpose()?;
+        let recorded_roots = graph
+            .roots
+            .iter()
+            .map(|(name, key)| (name.clone(), key.clone()))
+            .collect::<Vec<_>>();
+        let development_only = graph
+            .workspaces
+            .is_empty()
+            .then(|| {
+                development_only(&package, &recorded_roots, &reachable, |roots| {
+                    graph.reachable_from(roots.into_iter().cloned())
+                })
+            })
+            .flatten();
         let outcome = osv_outcome(outcome, osv.as_ref(), true, threshold);
         let not_checked = osv_not_checked(osv.as_ref(), not_checked);
         Ok(AuditReport {
@@ -238,6 +304,8 @@ fn inspect_sources(
             outcome,
             threshold,
             osv,
+            development_only,
+            ignore_dev: false,
             format: "imported_npm",
             recorded_subjects: graph.packages.len() + graph.workspaces.len(),
             reachable_subjects: Some(reachable.occurrences.len()),
@@ -247,6 +315,52 @@ fn inspect_sources(
             excluded_occurrences: Some(inventory.excluded),
         })
     }
+}
+
+/// Keys that no entry point outside `devDependencies` reaches. `None` when a
+/// declared dependency has no root under its own name, because its package could
+/// then be mistaken for a development one.
+fn development_only<'a>(
+    manifest: &PackageManifest,
+    roots: &'a [(String, String)],
+    reachable: &tapid_lockfile::ReachableLockedGraph,
+    reachable_from: impl FnOnce(Vec<&'a (String, String)>) -> tapid_lockfile::ReachableLockedGraph,
+) -> Option<BTreeSet<String>> {
+    let recorded = |name: &String| roots.iter().any(|(root, _)| root == name);
+    // An optional package may be absent, but an absent alias hides its target name.
+    let optional_aliases = manifest
+        .optional_dependencies()
+        .iter()
+        .filter(|(_, requirement)| requirement.starts_with("npm:"))
+        .map(|(name, _)| name);
+    if !manifest
+        .dependencies()
+        .keys()
+        .chain(optional_aliases)
+        .all(recorded)
+    {
+        return None;
+    }
+    let development = |name: &String| {
+        manifest.dev_dependencies().contains_key(name)
+            && !manifest.dependencies().contains_key(name)
+            && !manifest.optional_dependencies().contains_key(name)
+            && !manifest.peer_dependencies().contains_key(name)
+    };
+    let used = reachable_from(
+        roots
+            .iter()
+            .filter(|(name, _)| !development(name))
+            .collect(),
+    );
+    Some(
+        reachable
+            .occurrences
+            .keys()
+            .filter(|key| !used.occurrences.contains_key(*key))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// Occurrences still unchecked. Signed-provider requests are never sent in OSV mode, so

@@ -23,6 +23,8 @@ pub(crate) struct OsvFinding {
     pub(crate) version: String,
     pub(crate) requested_names: Vec<String>,
     pub(crate) report: SecurityFindingV2,
+    /// The lowest listed version that none of this package's reports cover.
+    pub(crate) shared_fix: Option<String>,
     pub(crate) paths: Vec<LockedGraphPath>,
     pub(crate) paths_truncated: bool,
 }
@@ -158,6 +160,7 @@ fn evaluate(
             continue;
         }
         let found = paths(subject.key);
+        let shared_fix = snapshot.shared_fix(&subject.name, &subject.version);
         for report in result.findings {
             audit.findings.push(OsvFinding {
                 key: subject.key.to_owned(),
@@ -166,6 +169,7 @@ fn evaluate(
                 version: subject.version.clone(),
                 requested_names: subject.requested_names.clone(),
                 report,
+                shared_fix: shared_fix.clone(),
                 paths: found.paths.clone(),
                 paths_truncated: found.truncated,
             });

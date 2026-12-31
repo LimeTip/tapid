@@ -826,3 +826,268 @@ fn osv_clean_audit_reports_no_unchecked_occurrences() {
     assert!(text.contains("Unchecked occurrences: 0"), "{text}");
     assert!(!text.contains("(not checked)"), "{text}");
 }
+
+fn osv_record(id: &str, name: &str, severity: &str, fixed: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","modified":"2026-01-01T00:00:00Z","summary":"Problem {id}","affected":[{{"package":{{"name":"{name}","ecosystem":"npm"}},"ranges":[{{"type":"SEMVER","events":[{{"introduced":"0"}},{{"fixed":"{fixed}"}}]}}]}}],"database_specific":{{"severity":"{severity}"}}}}"#
+    )
+}
+
+/// `server` (a dependency) and `tool` (a development dependency) both use `both`;
+/// only `tool` uses `dev-lib` and only `server` uses `app-lib`.
+fn dev_project(manifest: &str) -> tapid_test_support::TempProject {
+    let project = tapid_test_support::TempProject::new("audit-dev").unwrap();
+    project.write("package.json", manifest.as_bytes()).unwrap();
+    let locked = |name: &str| {
+        tapid_lockfile::LockedPackage::new_with_provenance(
+            NPM,
+            name,
+            "1.0.0",
+            &format!("sha512-{}==", "A".repeat(86)),
+            &format!("sha256-{}", "a".repeat(64)),
+            tapid_lockfile::RegistryIntegrityProvenance::RegistryDeclared,
+        )
+        .unwrap()
+    };
+    let (both, app_lib, dev_lib) = (locked("both"), locked("app-lib"), locked("dev-lib"));
+    let mut server = locked("server");
+    server.add_dependency("both", &both.key()).unwrap();
+    server.add_dependency("app-lib", &app_lib.key()).unwrap();
+    let mut tool = locked("tool");
+    tool.add_dependency("both", &both.key()).unwrap();
+    tool.add_dependency("dev-lib", &dev_lib.key()).unwrap();
+    let mut lock =
+        Lockfile::new(&format!("sha256-{:x}", Sha256::digest(manifest.as_bytes()))).unwrap();
+    let bindings = std::collections::BTreeMap::from([
+        ("server".to_owned(), server.key()),
+        ("tool".to_owned(), tool.key()),
+    ]);
+    lock.insert_packages([both, app_lib, dev_lib, server, tool])
+        .unwrap();
+    lock.set_roots(bindings.values().cloned().collect::<Vec<_>>())
+        .unwrap();
+    lock.set_root_bindings(bindings).unwrap();
+    project
+        .write("tapid.lock", lock.to_json().unwrap().as_bytes())
+        .unwrap();
+    project
+}
+
+const DEV_MANIFEST: &str = r#"{"name":"audit","version":"1.0.0","dependencies":{"server":"1.0.0"},"devDependencies":{"tool":"1.0.0"}}"#;
+
+#[test]
+fn human_audit_prints_one_entry_per_package_with_the_app_first() {
+    let project = dev_project(DEV_MANIFEST);
+    let db = osv_db(&[
+        (
+            "1.json",
+            &osv_record("GHSA-1", "dev-lib", "CRITICAL", "1.2.0"),
+        ),
+        ("2.json", &osv_record("GHSA-2", "app-lib", "LOW", "1.9.0")),
+        ("3.json", &osv_record("GHSA-3", "app-lib", "HIGH", "1.10.0")),
+        ("4.json", &osv_record("GHSA-4", "both", "MODERATE", "2.0.0")),
+    ]);
+    let db_path = db.path().to_str().unwrap();
+    let output = run(project.path(), &["audit", "--advisory-db", db_path]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stdout);
+    let expected = "\
+high: app-lib@1.0.0, 2 advisories, used by the app. Fixed in 1.10.0
+  Path: server -> app-lib
+  GHSA-3 (high), GHSA-2 (low)
+moderate: both@1.0.0, 1 advisory, used by the app. Fixed in 2.0.0
+  Path: server -> both
+  GHSA-4 (moderate)
+critical: dev-lib@1.0.0, 1 advisory, development only. Fixed in 1.2.0
+  Path: tool -> dev-lib
+  GHSA-1 (critical)
+";
+    assert!(text.contains(expected), "{text}");
+
+    // Packages below the threshold are counted, not listed.
+    let output = run(
+        project.path(),
+        &["audit", "--advisory-db", db_path, "--threshold", "high"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("GHSA-4"), "{text}");
+    assert!(text.contains("Below the threshold: 2 advisories"), "{text}");
+}
+
+#[test]
+fn ignored_development_advisories_do_not_fail_but_malware_still_does() {
+    let project = dev_project(DEV_MANIFEST);
+    let dev_only = osv_db(&[(
+        "1.json",
+        &osv_record("GHSA-1", "dev-lib", "CRITICAL", "1.2.0"),
+    )]);
+    let db_path = dev_only.path().to_str().unwrap();
+    let (code, value) = audit_json(project.path(), &["--advisory-db", db_path]);
+    assert_eq!(code, Some(1), "{value}");
+    assert_eq!(value["data"]["findings"][0]["development_only"], true);
+    assert_eq!(value["data"]["ignored_development_findings"], 0);
+
+    let (code, value) = audit_json(project.path(), &["--advisory-db", db_path, "--ignore-dev"]);
+    assert_eq!(code, Some(0), "{value}");
+    assert_eq!(value["data"]["assessment"], "below_threshold");
+    assert_eq!(value["data"]["ignored_development_findings"], 1);
+    assert_eq!(value["data"]["findings"].as_array().unwrap().len(), 1);
+    let output = run(
+        project.path(),
+        &["audit", "--advisory-db", db_path, "--ignore-dev"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("Ignored in development-only packages: 1 advisory"),
+        "{text}"
+    );
+
+    // A package that the app uses too is never ignored.
+    let shared = osv_db(&[("1.json", &osv_record("GHSA-4", "both", "LOW", "2.0.0"))]);
+    let (code, value) = audit_json(
+        project.path(),
+        &[
+            "--advisory-db",
+            shared.path().to_str().unwrap(),
+            "--ignore-dev",
+        ],
+    );
+    assert_eq!(code, Some(1), "{value}");
+    assert_eq!(value["data"]["findings"][0]["development_only"], false);
+
+    // Reported malware runs on the developer's machine, so it always fails.
+    let malware = osv_db(&[(
+        "1.json",
+        &osv_record("MAL-2026-1", "dev-lib", "LOW", "2.0.0"),
+    )]);
+    let malware_path = malware.path().to_str().unwrap();
+    let (code, value) = audit_json(
+        project.path(),
+        &["--advisory-db", malware_path, "--ignore-dev"],
+    );
+    assert_eq!(code, Some(1), "{value}");
+    let output = run(
+        project.path(),
+        &["audit", "--advisory-db", malware_path, "--ignore-dev"],
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("MALWARE: dev-lib@1.0.0, 1 report, development only"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_undecidable_development_split_ignores_nothing() {
+    let db = osv_db(&[("1.json", &osv_record("GHSA-1", "dev-lib", "HIGH", "1.2.0"))]);
+    let db_path = db.path().to_str().unwrap();
+    // The lock has no root for `renamed`, so its target cannot be told apart.
+    let manifest = r#"{"name":"audit","version":"1.0.0","dependencies":{"server":"1.0.0","renamed":"npm:tool@1.0.0"},"devDependencies":{"tool":"1.0.0"}}"#;
+    let project = dev_project(manifest);
+    let (code, value) = audit_json(project.path(), &["--advisory-db", db_path, "--ignore-dev"]);
+    assert_eq!(code, Some(1), "{value}");
+    assert!(value["data"]["findings"][0]["development_only"].is_null());
+    assert_eq!(value["data"]["ignored_development_findings"], 0);
+    let output = run(
+        project.path(),
+        &["audit", "--advisory-db", db_path, "--ignore-dev"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("--ignore-dev had no effect"), "{text}");
+    // Listed in both sections: the app uses it.
+    let both = r#"{"name":"audit","version":"1.0.0","dependencies":{"server":"1.0.0","tool":"1.0.0"},"devDependencies":{"tool":"1.0.0"}}"#;
+    let project = dev_project(both);
+    let (code, value) = audit_json(project.path(), &["--advisory-db", db_path, "--ignore-dev"]);
+    assert_eq!(code, Some(1), "{value}");
+    assert_eq!(value["data"]["findings"][0]["development_only"], false);
+}
+
+#[test]
+fn a_workspace_member_is_project_source_and_not_an_uncovered_package() {
+    let project = tapid_test_support::TempProject::new("audit-workspace").unwrap();
+    let manifest =
+        br#"{"name":"audit","version":"1.0.0","private":true,"workspaces":["packages/*"]}"#;
+    project.write("package.json", manifest).unwrap();
+    project
+        .write(
+            "packages/member/package.json",
+            br#"{"name":"member","version":"1.0.0"}"#,
+        )
+        .unwrap();
+    let installed = run(project.path(), &["install"]);
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let db = osv_db(&[("1.json", &osv_record("GHSA-1", "member", "HIGH", "2.0.0"))]);
+    let (code, value) = audit_json(
+        project.path(),
+        &["--advisory-db", db.path().to_str().unwrap()],
+    );
+    assert_eq!(code, Some(0), "{value}");
+    assert_eq!(value["data"]["reachable_subjects"], 1);
+    assert_eq!(value["data"]["findings"], serde_json::json!([]));
+}
+
+#[test]
+fn truncated_example_paths_do_not_make_a_complete_audit_incomplete() {
+    let project = tapid_test_support::TempProject::new("audit-dense").unwrap();
+    let manifest = br#"{"name":"audit","version":"1.0.0"}"#;
+    project.write("package.json", manifest).unwrap();
+    let locked = |name: &str| {
+        tapid_lockfile::LockedPackage::new_with_provenance(
+            NPM,
+            name,
+            "1.0.0",
+            &format!("sha512-{}==", "A".repeat(86)),
+            &format!("sha256-{}", "a".repeat(64)),
+            tapid_lockfile::RegistryIntegrityProvenance::RegistryDeclared,
+        )
+        .unwrap()
+    };
+    // Three full layers give 512 paths to `lodash-like`.
+    let mut next = vec![locked("lodash-like")];
+    let mut packages = next.clone();
+    for layer in 0..3 {
+        let members = (0..8)
+            .map(|index| {
+                let mut member = locked(&format!("l{layer}-{index}"));
+                for target in &next {
+                    member.add_dependency(target.name(), &target.key()).unwrap();
+                }
+                member
+            })
+            .collect::<Vec<_>>();
+        packages.extend(members.iter().cloned());
+        next = members;
+    }
+    let mut lock = Lockfile::new(&format!("sha256-{:x}", Sha256::digest(manifest))).unwrap();
+    let roots = next.iter().map(|p| p.key()).collect::<Vec<_>>();
+    lock.insert_packages(packages).unwrap();
+    lock.set_roots(roots).unwrap();
+    project
+        .write("tapid.lock", lock.to_json().unwrap().as_bytes())
+        .unwrap();
+    let db = osv_db(&[(
+        "1.json",
+        &osv_record("GHSA-1", "lodash-like", "LOW", "2.0.0"),
+    )]);
+    let db_path = db.path().to_str().unwrap();
+    let (code, value) = audit_json(project.path(), &["--advisory-db", db_path]);
+    assert_eq!(code, Some(1), "{}", value["truncated_fields"]);
+    assert_eq!(value["data"]["coverage"]["complete"], true);
+    assert_eq!(value["data"]["findings"][0]["paths_truncated"], true);
+    assert_eq!(
+        value["truncated_fields"],
+        serde_json::json!(["/data/findings/paths"])
+    );
+    let (code, _) = audit_json(
+        project.path(),
+        &["--advisory-db", db_path, "--threshold", "high"],
+    );
+    assert_eq!(code, Some(0));
+}

@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::{Lockfile, LockfileError, LockfilePackageKey, LockfilePackageSource};
 
@@ -39,12 +39,20 @@ impl LockedGraph {
     /// Traverse the recorded graph once per identity, without explanation limits
     /// or host filtering. Aliases encountered after a cycle are retained too.
     pub fn reachable(&self) -> ReachableLockedGraph {
+        self.reachable_from(&self.roots)
+    }
+
+    /// [`Self::reachable`] limited to selected entry points from [`Self::roots`].
+    pub fn reachable_from<'a>(
+        &self,
+        roots: impl IntoIterator<Item = &'a (String, String)>,
+    ) -> ReachableLockedGraph {
         let mut result = ReachableLockedGraph {
             occurrences: BTreeMap::new(),
             roots_recorded: !self.roots.is_empty(),
             unresolved_peers: BTreeSet::new(),
         };
-        let mut pending = self.roots.clone();
+        let mut pending = roots.into_iter().cloned().collect::<Vec<_>>();
         while let Some((name, key)) = pending.pop() {
             let names = result.occurrences.entry(key.clone()).or_default();
             let first = names.is_empty();
@@ -224,9 +232,10 @@ impl LockedGraph {
     }
 
     /// Explain one exact source/context-qualified key. Other occurrences with
-    /// the same name do not consume the displayed-path limit.
+    /// the same name do not consume the displayed-path limit. Paths are ordered by
+    /// length, and a truncated search still starts with a shortest path.
     pub fn paths_to_key(&self, roots: &[LockedGraphRoot], key: &str) -> LockedGraphPaths {
-        paths_to(self, roots, PathTarget::Key(key))
+        paths_to_key(self, roots, key)
     }
 }
 
@@ -249,11 +258,7 @@ impl crate::ImportedNpmGraph {
     /// Explain one exact imported placement without collapsing equal names or
     /// peer contexts. Uses the same bounds as native graph traversal.
     pub fn paths_to_key(&self, roots: &[LockedGraphRoot], key: &str) -> LockedGraphPaths {
-        paths_to(
-            &crate::npm_import::ImportedPathGraph::new(self),
-            roots,
-            PathTarget::Key(key),
-        )
+        paths_to_key(&crate::npm_import::ImportedPathGraph::new(self), roots, key)
     }
 }
 
@@ -313,6 +318,92 @@ fn paths_to(
         paths: state.paths,
         truncated: state.truncated,
     }
+}
+
+fn paths_to_key(graph: &impl PathGraph, roots: &[LockedGraphRoot], key: &str) -> LockedGraphPaths {
+    let mut found = paths_to(graph, roots, PathTarget::Key(key));
+    if found.truncated
+        && let Some(shortest) = shortest_path(graph, roots, key)
+    {
+        let same = |path: &LockedGraphPath| {
+            path.steps
+                .iter()
+                .map(|step| (&step.key, &step.via))
+                .eq(shortest.steps.iter().map(|step| (&step.key, &step.via)))
+        };
+        if !found.paths.iter().any(same) {
+            found.paths.truncate(MAX_PATHS - 1);
+            found.paths.insert(0, shortest);
+        }
+    }
+    found.paths.sort_by_key(|path| path.steps.len());
+    found
+}
+
+/// Breadth-first search that visits each key once, so it needs no visit budget.
+fn shortest_path(
+    graph: &impl PathGraph,
+    roots: &[LockedGraphRoot],
+    key: &str,
+) -> Option<LockedGraphPath> {
+    let mut steps = BTreeMap::<String, (Option<String>, LockedGraphStep)>::new();
+    let mut pending = VecDeque::new();
+    for root in roots {
+        let Some((_, source_kind)) = graph.node(&root.key) else {
+            continue;
+        };
+        if steps.contains_key(&root.key) {
+            continue;
+        }
+        steps.insert(
+            root.key.clone(),
+            (
+                None,
+                LockedGraphStep {
+                    key: root.key.clone(),
+                    via: Some(root.name.clone()),
+                    edge_kind: Some(root.kind.clone()),
+                    source_kind,
+                },
+            ),
+        );
+        pending.push_back(root.key.clone());
+    }
+    while let Some(current) = pending.pop_front() {
+        if current == key {
+            let mut path = Vec::new();
+            let mut next = Some(current);
+            while let Some(key) = next {
+                let (parent, step) = steps.remove(&key)?;
+                path.push(step);
+                next = parent;
+            }
+            path.reverse();
+            return Some(LockedGraphPath { steps: path });
+        }
+        for edge in graph.outgoing(&current).iter() {
+            let Some((_, source_kind)) = graph.node(&edge.target) else {
+                continue;
+            };
+            if steps.contains_key(&edge.target) {
+                continue;
+            }
+            steps.insert(
+                edge.target.clone(),
+                (
+                    Some(current.clone()),
+                    LockedGraphStep {
+                        key: edge.target.clone(),
+                        via: Some(edge.name.clone()),
+                        edge_kind: Some(edge.kind.to_owned()),
+                        source_kind,
+                    },
+                ),
+            );
+            pending.push_back(edge.target.clone());
+        }
+    }
+    None
 }
 
 /// Display completeness is independent of graph/evidence completeness.

@@ -55,12 +55,12 @@ pub(crate) fn audit_value(
                         .evidence
                         .iter()
                         .take(100)
-                        .map(|e| json!({"key":e.key,"result":e.result,"paths":e.paths,"paths_truncated":e.paths_truncated}))
+                        .map(|e| json!({"key":e.key,"development_only":report.is_development_only(&e.key),"result":e.result,"paths":e.paths,"paths_truncated":e.paths_truncated}))
                         .collect::<Vec<_>>()
                 );
                 // Findings retain the exact signed request, issuer, revision,
                 // check time, expiry and status rather than flattening contexts.
-                result["data"]["findings"] = json!(report.evidence.iter().flat_map(|e| e.result.findings.iter().map(move |f| json!({"key":e.key,"subject":e.result.request.subject,"report":f}))).take(100).collect::<Vec<_>>());
+                result["data"]["findings"] = json!(report.evidence.iter().flat_map(|e| e.result.findings.iter().map(move |f| json!({"key":e.key,"development_only":report.is_development_only(&e.key),"subject":e.result.request.subject,"report":f}))).take(100).collect::<Vec<_>>());
                 result["data"]["coverage"]["advisory"] =
                     json!(if status == 3 { "incomplete" } else { "checked" });
                 result["data"]["coverage"]["reported_malware"] =
@@ -73,6 +73,12 @@ pub(crate) fn audit_value(
             result["data"]["failures"] =
                 json!(report.failures.iter().take(100).collect::<Vec<_>>());
             result["data"]["not_checked"] = json!(report.not_checked);
+            result["data"]["ignored_development_findings"] = json!(
+                report
+                    .findings()
+                    .filter(|(key, finding)| report.is_ignored(key, finding))
+                    .count()
+            );
             let mut truncated = Vec::new();
             if report.failures.len() > 100 {
                 truncated.push("/data/failures".to_owned());
@@ -81,18 +87,12 @@ pub(crate) fn audit_value(
                 if osv.findings.len() > 100 {
                     truncated.push("/data/findings".to_owned());
                 }
-                if osv.findings.iter().any(|f| f.paths_truncated) {
-                    truncated.push("/data/findings/paths".to_owned());
-                }
                 if osv.unsupported.len() > 100 {
                     truncated.push("/data/coverage/unsupported".to_owned());
                 }
                 if osv.limitations.len() > 100 {
                     truncated.push("/data/coverage/limitations".to_owned());
                 }
-            }
-            if report.evidence.iter().any(|e| e.paths_truncated) {
-                truncated.push("/data/evidence/paths".to_owned());
             }
             if report.evidence.len() > 100 {
                 truncated.push("/data/evidence".to_owned());
@@ -111,8 +111,21 @@ pub(crate) fn audit_value(
                 status = 3;
                 result["outcome"] = json!("partial");
                 result["data"]["coverage"]["complete"] = json!(false);
-                truncated.sort_unstable();
-                truncated.dedup();
+            }
+            // Example paths explain a finding; a shortened list hides no finding.
+            if report
+                .osv
+                .iter()
+                .any(|osv| osv.findings.iter().any(|f| f.paths_truncated))
+            {
+                truncated.push("/data/findings/paths".to_owned());
+            }
+            if report.evidence.iter().any(|e| e.paths_truncated) {
+                truncated.push("/data/evidence/paths".to_owned());
+            }
+            truncated.sort_unstable();
+            truncated.dedup();
+            if !truncated.is_empty() {
                 result["truncated_fields"] = json!(truncated);
             }
             result["data"]["lock_format"] = json!(report.format);
@@ -190,6 +203,8 @@ fn osv_data(
                     "requestedNames": f.requested_names,
                 },
                 "report": f.report,
+                "development_only": report.is_development_only(&f.key),
+                "shared_fix": f.shared_fix,
                 "paths": f.paths,
                 "paths_truncated": f.paths_truncated,
             }))

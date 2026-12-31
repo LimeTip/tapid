@@ -95,9 +95,11 @@ Both graph types provide `paths_to_key()` for explaining one exact native key or
 imported placement. Other same-name occurrences do not consume its displayed
 path budget. Paths retain incoming alias names; imported identity, peer targets
 and platform alternatives remain in the original graph rather than being
-coerced into a native identity. Path truncation describes explanation display,
+coerced into a native identity. Paths are ordered by length, and a truncated search
+still starts with a shortest path. Path truncation describes explanation display,
 not security-check coverage or proof of applicability.
 
+`reachable_from()` on both graph types limits reachability to selected entry points.
 `LockedGraph::reachable()` projects native recorded roots without the explanation
 path budget. It retains each exact key and all incoming names, excludes orphan
 records, stops cycles, and includes all candidate peer branches without host

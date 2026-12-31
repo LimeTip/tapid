@@ -35,7 +35,7 @@ tapid license
 tapid status [--project-dir <PATH>] [--workspace <NAME>] [--json]
 tapid capabilities [--json]
 tapid check [PATH] [--online] [--fail-on-findings] [--json]
-tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--advisory-db <DIR> [--max-advisory-age <DAYS>] | --advisory-online] [--json | --result-file <PATH>]
+tapid audit [--project-dir <PATH>] [--threshold <LEVEL>] [--ignore-dev] [--advisory-db <DIR> [--max-advisory-age <DAYS>] | --advisory-online] [--json | --result-file <PATH>]
 tapid explain <PACKAGE>@<VERSION> [--artifact-file <PATH>] [--provenance | --attestations-file <PATH>] [--json]
 tapid manifest validate [PATH]
 tapid lock verify
@@ -671,6 +671,22 @@ and exit 0 otherwise. Incomplete or unchecked coverage always returns exit 3,
 including when every known finding is below the selected threshold. Invalid
 threshold values return exit 2. JSON and result-file reports record the selected
 level in `data.threshold`.
+
+`audit --ignore-dev` stops advisories in development-only packages from failing the
+audit. A package is development-only when only `devDependencies` reach it; one that
+a regular, optional or peer dependency also reaches is never ignored. The advisories
+stay in the JSON report and are counted in human output, and reported malware still
+fails, because development tools run on the developer's machine. If your build
+bundles packages from `devDependencies` into what you ship, do not use this option.
+Tapid cannot make the split for workspaces, or when a declared dependency has no
+entry point of its own in the lock. It then ignores nothing and says so.
+
+With an OSV source, human output has one entry per installed package: the highest
+severity, the number of advisories, whether the app or only development uses it, the
+lowest listed version that none of the known advisories for the installed version
+cover, one short dependency path and the advisory IDs. Malware comes first, then the
+packages that the app uses. Advisories below the threshold are counted, not listed.
+Use `--json` for every summary and revision.
 
 ### Offline OSV advisory snapshot
 
