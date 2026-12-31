@@ -2,9 +2,9 @@
 // tests/real-projects/evaluate.ts, driven by .github/workflows/real-projects.yml.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test from "node:test";
-import { fixturesDir, knownGaps, markdown, parseScript } from "./evaluate.ts";
+import { fixturesDir, knownGaps, markdown, parseScript, prependPath, windowsCommand } from "./evaluate.ts";
 
 const projects = readdirSync(fixturesDir, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
@@ -68,4 +68,26 @@ test("every fixture script parses into plain commands without shell syntax", () 
     for (const [name, script] of Object.entries<string>(scripts))
       assert.doesNotMatch(script, /[|;<>$`]|\|\|/, `${project} ${name}`);
   }
+});
+
+test("windows commands quote words that cmd.exe would split or expand", () => {
+  assert.equal(
+    windowsCommand(["node", "--test", "test/*.test.js"]),
+    'node --test "test/*.test.js"',
+  );
+  assert.equal(
+    windowsCommand(["C:\\Users\\runner work\\tapid.exe", "--version"]),
+    '"C:\\Users\\runner work\\tapid.exe" --version',
+  );
+  assert.equal(windowsCommand(["C:\\a\\tapid.exe", "install"]), "C:\\a\\tapid.exe install");
+});
+
+test("prepending a tool directory selects the PATH spelling the platform uses", () => {
+  assert.deepEqual(prependPath({ Path: "C:\\bin" }, "D:\\tools", true), { Path: `D:\\tools${delimiter}C:\\bin` });
+  assert.deepEqual(prependPath({ Path: "/a", PATH: "/b" }, "/tools", true), { Path: `/tools${delimiter}/a` });
+  assert.deepEqual(prependPath({ Path: "/decoy", PATH: "/bin" }, "/tools", false), {
+    Path: "/decoy",
+    PATH: `/tools${delimiter}/bin`,
+  });
+  assert.deepEqual(prependPath({}, "/tools", false), { PATH: `/tools${delimiter}` });
 });

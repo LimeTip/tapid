@@ -3,7 +3,9 @@ name: Real-project evaluation
 # Installs ordinary JavaScript and TypeScript projects with npm and with Tapid, compares
 # the dependency graphs and runs each project's own build, test and start checks. It uses
 # the public npm registry, so it stays out of the pull request CI gate. It runs nightly,
-# on demand, and on pull requests that change the harness or its fixtures.
+# on demand, and on pull requests that change the harness or its fixtures. Linux x64 is
+# the required baseline; the macOS and Windows runs are informational until they pass
+# consistently, so a failure there is reported without failing the workflow.
 on:
   schedule:
     - cron: '23 3 * * *'
@@ -27,9 +29,20 @@ concurrency:
 
 jobs:
   evaluate:
-    name: Real projects (Ubuntu 24.04, Node 22)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    name: Real projects (${{ matrix.name }}, Node 22)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    continue-on-error: ${{ matrix.informational }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Ubuntu 24.04, runner: ubuntu-24.04, artifact: linux-x64, exe: '', informational: false }
+          - { name: macOS, runner: macos-latest, artifact: macos, exe: '', informational: true }
+          - { name: Windows, runner: windows-latest, artifact: windows, exe: '.exe', informational: true }
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -49,14 +62,14 @@ jobs:
         run: |
           node --version
           npm --version
-          target/debug/tapid --version
+          target/debug/tapid${{ matrix.exe }} --version
           node --experimental-strip-types tests/real-projects/evaluate.ts \
-            --tapid target/debug/tapid --out "$RUNNER_TEMP/real-projects"
+            --tapid target/debug/tapid${{ matrix.exe }} --out "$RUNNER_TEMP/real-projects"
       - name: Retain evaluation results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: real-project-evaluation
+          name: real-project-evaluation-${{ matrix.artifact }}
           path: ${{ runner.temp }}/real-projects
           retention-days: 30
           if-no-files-found: warn

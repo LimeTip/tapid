@@ -80,8 +80,11 @@ pub(super) fn toolchain_identity() -> Result<String, ExecutionError> {
     toolchain::identity(&system_runtime_paths(true))
 }
 
+// /bin is listed because Alpine and other non-merged-usr systems keep their shell there; on
+// merged-usr systems it canonicalizes to /usr/bin and is deduplicated.
 fn system_runtime_paths(managed_tree: bool) -> Vec<std::path::PathBuf> {
     let mut paths = [
+        "/bin",
         "/usr/bin",
         "/usr/lib",
         "/usr/lib64",

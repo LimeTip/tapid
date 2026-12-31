@@ -5,6 +5,13 @@ use std::os::unix::fs::OpenOptionsExt;
 
 #[path = "managed_filesystem.rs"]
 mod filesystem;
+
+/// `statfs.f_type` is a signed word on glibc and an unsigned one on musl, so compare
+/// filesystem magic numbers as one fixed-width signed value.
+#[allow(clippy::unnecessary_cast)]
+fn filesystem_magic(stat: &libc::statfs) -> i64 {
+    stat.f_type as i64
+}
 use std::{
     path::PathBuf,
     process::Child,
@@ -70,7 +77,7 @@ pub(super) fn probe_cgroup_delegation() -> CgroupProbe {
     };
     let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statfs(path.as_ptr(), &mut stat) } != 0
-        || stat.f_type != libc::CGROUP2_SUPER_MAGIC as libc::c_long
+        || filesystem_magic(&stat) != libc::CGROUP2_SUPER_MAGIC
     {
         return CgroupProbe::NotCgroupV2;
     }
@@ -142,7 +149,7 @@ impl Cgroup {
         let group = Self { path, directory };
         let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::fstatfs(group.directory.as_raw_fd(), &mut stat) } != 0
-            || stat.f_type != libc::CGROUP2_SUPER_MAGIC as libc::c_long
+            || filesystem_magic(&stat) != libc::CGROUP2_SUPER_MAGIC
         {
             return Err(unsupported("delegation is not cgroup v2"));
         }

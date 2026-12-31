@@ -49,19 +49,43 @@ export const knownGaps: Record<string, Record<string, string>> = {};
 const sha = (path: string) =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
 
+// Windows launches npm, tsc and vite as .cmd shims, which Node refuses to spawn without a
+// shell. Fixture scripts contain only plain words, so quoting each word is sufficient.
+export function windowsCommand(argv: string[]): string {
+  return argv.map((word) => (/^[\w.:\\/=@+-]+$/.test(word) ? word : `"${word}"`)).join(" ");
+}
+
+// Windows matches environment names case-insensitively (`Path`) and Node uses the first match,
+// so collapse every spelling into one key. POSIX names are exact, so only `PATH` counts there.
+export function prependPath(
+  env: NodeJS.ProcessEnv,
+  dir: string,
+  windows = platform() === "win32",
+): NodeJS.ProcessEnv {
+  const isPath = (name: string) => (windows ? name.toUpperCase() === "PATH" : name === "PATH");
+  const keys = Object.keys(env).filter(isPath);
+  const current = keys.map((name) => env[name]).find((value) => value !== undefined) ?? "";
+  const rest = Object.fromEntries(Object.entries(env).filter(([name]) => !isPath(name)));
+  return { ...rest, [keys[0] ?? "PATH"]: `${dir}${delimiter}${current}` };
+}
+
 function exec(
   argv: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs = 600_000,
 ): { ok: boolean; output: string } {
-  const result = spawnSync(argv[0], argv.slice(1), {
+  const options = {
     cwd,
     env,
-    encoding: "utf8",
+    encoding: "utf8" as const,
     timeout: timeoutMs,
     maxBuffer: 64 * 1024 * 1024,
-  });
+  };
+  const result =
+    platform() === "win32"
+      ? spawnSync(windowsCommand(argv), { ...options, shell: true })
+      : spawnSync(argv[0], argv.slice(1), options);
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   return { ok: result.status === 0, output: output.trim() };
 }
@@ -148,10 +172,7 @@ function runScript(
   env: NodeJS.ProcessEnv,
 ): string {
   const bin = join(root, "node_modules", ".bin");
-  return mustScript(scriptCommand(root, script), root, {
-    ...env,
-    PATH: `${bin}${delimiter}${env.PATH}`,
-  });
+  return mustScript(scriptCommand(root, script), root, prependPath(env, bin));
 }
 
 function scriptCommand(root: string, script: string): string {
@@ -172,7 +193,7 @@ async function startAndProbe(
   const [program, ...args] = parseScript(command)[0];
   const child = spawn(program, args, {
     cwd: root,
-    env: { ...env, PORT: port, PATH: `${bin}${delimiter}${env.PATH}` },
+    env: { ...prependPath(env, bin), PORT: port },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let log = "";
