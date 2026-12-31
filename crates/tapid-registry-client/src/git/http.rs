@@ -15,6 +15,8 @@ pub(super) fn fetch(spec: &GitDependency) -> Result<FetchedPack, String> {
     let client = crate::tls::with_extra_roots(
         reqwest::blocking::Client::builder()
             .no_proxy()
+            // Pack bytes are used exactly as sent.
+            .no_gzip()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(120)),
     )

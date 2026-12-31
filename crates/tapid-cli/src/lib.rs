@@ -6,6 +6,7 @@ mod filesystem;
 mod online;
 mod output;
 mod package_spec;
+mod parallel;
 mod registry;
 mod run;
 mod transport;

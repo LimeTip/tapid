@@ -772,6 +772,76 @@ fn transaction_stages_tree_without_publishing_it_and_rolls_back_on_drop() {
 }
 
 #[test]
+fn transaction_takes_over_an_unpacked_tree_and_verifies_it_after_the_move() {
+    let project = tapid_test_support::TempProject::new("take-over-tree").unwrap();
+    let store = Store::new(project.path().join("store"));
+    let unpack = |name: &str, contents: &[u8]| {
+        let tree = store.root().join(name);
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("package.json"), contents).unwrap();
+        tree
+    };
+    let source = unpack("unpacked", b"moved");
+    let digest = tapid_archive::canonical_tree_digest(&source)
+        .unwrap()
+        .parse::<ArtifactDigest>()
+        .unwrap();
+    let mut transaction = store.transaction();
+
+    let staged = transaction.stage_unpacked_tree(&digest, &source).unwrap();
+    assert!(!source.exists());
+    assert_eq!(fs::read(staged.join("package.json")).unwrap(), b"moved");
+    // The same tree is staged once, and the second copy stays with the caller.
+    let again = unpack("again", b"moved");
+    assert_eq!(
+        transaction.stage_unpacked_tree(&digest, &again).unwrap(),
+        staged
+    );
+    assert!(again.exists());
+
+    let publication = transaction.publish().unwrap();
+    publication.commit().unwrap();
+    assert!(store.verified_tree_path(&digest).is_ok());
+}
+
+#[test]
+fn an_unpacked_tree_with_other_contents_is_refused_and_removed() {
+    let project = tapid_test_support::TempProject::new("refuse-tree").unwrap();
+    let store = Store::new(project.path().join("store"));
+    let source = store.root().join("unpacked");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("package.json"), b"expected").unwrap();
+    let digest = tapid_archive::canonical_tree_digest(&source)
+        .unwrap()
+        .parse::<ArtifactDigest>()
+        .unwrap();
+    fs::write(source.join("package.json"), b"tampered").unwrap();
+    let mut transaction = store.transaction();
+
+    assert!(matches!(
+        transaction.stage_unpacked_tree(&digest, &source),
+        Err(IngestError::TreeDigestMismatch { .. })
+    ));
+    let left = fs::read_dir(store.root().join(".staging"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert!(left.is_empty(), "{left:?}");
+    transaction.publish().unwrap().commit().unwrap();
+    assert!(store.verified_tree_path(&digest).is_err());
+
+    let file = store.root().join("file");
+    fs::write(&file, b"not a tree").unwrap();
+    assert!(
+        store
+            .transaction()
+            .stage_unpacked_tree(&digest, &file)
+            .is_err()
+    );
+    assert!(file.exists());
+}
+
+#[test]
 fn verified_tree_lookup_does_not_deadlock_when_caller_holds_read_guard() {
     let root = root();
     let _ = fs::remove_dir_all(&root);

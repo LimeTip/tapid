@@ -75,6 +75,9 @@ impl From<io::Error> for ExtractError {
 /// On validation or extraction failure, attempt to remove the newly created
 /// staging directory. Cleanup can fail; return the original processing error
 /// even if staging removal fails.
+///
+/// The extracted files are not flushed to disk. A caller that keeps them must do that
+/// before it records them as durable, as a store publication does for each staged tree.
 pub fn extract_to(
     bytes: &[u8],
     format: ArchiveFormat,
@@ -368,7 +371,6 @@ fn extract_entries(
         io::copy(&mut entry, &mut out)?;
         apply_portable_file_mode(archive_mode, &target)?;
         files.insert(normalized, executable);
-        out.sync_all()?;
     }
     Ok(files
         .into_iter()
@@ -403,8 +405,7 @@ fn write_executable_manifest(destination: &Path, executable_paths: &[String]) ->
         .write(true)
         .create_new(true)
         .open(destination.join(EXECUTABLE_MANIFEST))?;
-    std::io::Write::write_all(&mut manifest, contents.as_bytes())?;
-    manifest.sync_all()
+    std::io::Write::write_all(&mut manifest, contents.as_bytes())
 }
 
 #[cfg(unix)]
