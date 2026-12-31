@@ -644,17 +644,7 @@ fn resolves_peer_requirements_from_root_providers_without_installing_peer_as_roo
         Some(&expected_context)
     );
 
-    let mut missing = package("plugin", "1.0.0", &[]);
-    missing.peer_dependencies = BTreeMap::from([("react".parse().unwrap(), req("^18.0.0"))]);
-    let metadata = registry("https://registry.npmjs.org", vec![missing]);
-    let error = resolve_graph(
-        &[dep("https://registry.npmjs.org", "plugin", "1.0.0")],
-        &[metadata],
-        Default::default(),
-    )
-    .unwrap_err();
-    assert!(matches!(error, ResolveError::PeerDependency { .. }));
-    assert!(error.to_string().contains("peer dependency unresolved"));
+    assert!(result.automatic_peers.is_empty());
 }
 
 #[test]
@@ -1214,6 +1204,7 @@ fn locked_preferences_preserve_transitives_but_never_override_ranges_or_origins(
             (other, "child".parse().unwrap(), "2.0.0".parse().unwrap()),
         ]),
         roots: BTreeMap::new(),
+        ..ResolutionPreferences::default()
     };
     for (range, expected) in [("*", "1.0.0"), ("^2", "2.0.0")] {
         let resolution = resolve_graph_with_preferences(
@@ -1256,6 +1247,7 @@ fn root_preferences_do_not_cross_alias_target_changes() {
             ),
             "1.0.0".parse().unwrap(),
         )]),
+        ..ResolutionPreferences::default()
     };
 
     let resolution = resolve_graph_with_preferences(
@@ -1355,6 +1347,7 @@ fn refreshed_alias_roots_keep_same_package_transitive_preferences() {
             "selected".parse().unwrap(),
             "foo".parse().unwrap(),
         )]),
+        ..ResolutionPreferences::default()
     };
     for (range, expected) in [("npm:foo@*", "2.0.0"), ("npm:foo@1", "1.0.0")] {
         let resolution = resolve_graph_with_preferences(
@@ -1591,12 +1584,14 @@ fn a_required_peer_looks_past_parents_that_have_no_provider() {
         conflict.to_string().contains("ambiguous peer provider"),
         "{conflict}"
     );
-    // `compat` installed directly has no `app` above it.
-    let root = resolve_npm(&[("compat", "1.0.0"), ("suite", "1.0.0")], graph(None)).unwrap_err();
-    assert!(
-        root.to_string().contains("ambiguous peer provider"),
-        "{root}"
-    );
+    // `compat` installed directly has no `app` above it, so `suite` supplies the only one.
+    let root = resolve_npm(&[("compat", "1.0.0"), ("suite", "1.0.0")], graph(None)).unwrap();
+    assert!(has_edge(
+        &root,
+        &npm_id("feature", "1.0.0"),
+        &npm_id("app", "1.0.0")
+    ));
+    assert!(root.automatic_peers.is_empty());
 }
 
 #[test]
@@ -1618,56 +1613,308 @@ fn an_optional_peer_stays_unbound_when_only_a_distant_ancestor_provides_it() {
 }
 
 #[test]
-fn a_dependency_cycle_without_a_peer_provider_still_fails() {
-    let error = resolve_npm(
+fn a_missing_peer_below_a_dependency_cycle_is_added() {
+    let result = resolve_npm(
         &[("a", "1.0.0")],
         vec![
             package("a", "1.0.0", &[("b", "1.0.0")]),
             package("b", "1.0.0", &[("a", "1.0.0"), ("plugin", "1.0.0")]),
             with_peers(package("plugin", "1.0.0", &[]), &[("react", "*")]),
+            package("react", "18.2.0", &[]),
         ],
     )
-    .unwrap_err();
-    assert!(
-        error.to_string().contains("peer dependency unresolved"),
-        "{error}"
+    .unwrap();
+    assert_eq!(
+        result.automatic_peers,
+        BTreeSet::from([npm_id("react", "18.2.0")])
     );
 }
 
 #[test]
-fn a_peer_with_no_provider_anywhere_still_fails() {
-    let error = resolve_npm(
-        &[("framework", "1.0.0")],
+fn a_required_peer_with_no_provider_is_added_with_its_dependencies() {
+    let mut graph = vec![
+        package("framework", "1.0.0", &[("plugin", "1.0.0")]),
+        with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+    ];
+    // Without its metadata the caller must fetch it, never guess.
+    let missing = resolve_npm(&[("framework", "1.0.0")], graph.clone()).unwrap_err();
+    assert!(
+        matches!(&missing, ResolveError::MissingMetadata { packages }
+            if packages == &[("https://registry.npmjs.org".into(), "react".into())]),
+        "{missing:?}"
+    );
+
+    graph.extend([
+        package("react", "18.2.0", &[("scheduler", "1.0.0")]),
+        package("react", "19.0.0", &[]),
+        with_peers(package("scheduler", "1.0.0", &[]), &[("clock", "*")]),
+        package("clock", "1.0.0", &[]),
+    ]);
+    let result = resolve_npm(&[("framework", "1.0.0")], graph).unwrap();
+    let react = npm_id("react", "18.2.0");
+    assert_eq!(
+        result.automatic_peers,
+        BTreeSet::from([react.clone(), npm_id("clock", "1.0.0")])
+    );
+    assert_eq!(result.roots, [npm_id("framework", "1.0.0")]);
+    assert_eq!(result.selected.len(), 5);
+    assert!(has_edge(&result, &npm_id("plugin", "1.0.0"), &react));
+    assert!(has_edge(
+        &result,
+        &npm_id("scheduler", "1.0.0"),
+        &npm_id("clock", "1.0.0")
+    ));
+    assert_eq!(
+        result.peer_contexts[&npm_id("plugin", "1.0.0")],
+        tapid_core::PeerContext::default()
+            .with("react".parse().unwrap(), "18.2.0".parse().unwrap())
+    );
+}
+
+#[test]
+fn one_added_peer_satisfies_every_package_that_requires_it() {
+    let graph = |right: &str| {
         vec![
-            package("framework", "1.0.0", &[("plugin", "1.0.0")]),
-            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
-        ],
-    )
-    .unwrap_err();
+            with_peers(package("left", "1.0.0", &[]), &[("vite", "^6 || ^7")]),
+            with_peers(package("right", "1.0.0", &[]), &[("vite", right)]),
+            package("vite", "6.0.0", &[]),
+            package("vite", "7.0.0", &[]),
+        ]
+    };
+    let roots = [("left", "1.0.0"), ("right", "1.0.0")];
+    let result = resolve_npm(&roots, graph("^6")).unwrap();
+    assert_eq!(
+        result.automatic_peers,
+        BTreeSet::from([npm_id("vite", "6.0.0")])
+    );
 
+    let conflict = resolve_npm(&roots, graph("^5")).unwrap_err();
     assert!(
-        error.to_string().contains("peer dependency unresolved"),
-        "{error}"
+        matches!(&conflict, ResolveError::Conflict { name, .. } if name == "vite"),
+        "{conflict:?}"
     );
 }
 
 #[test]
-fn a_peer_supplied_under_only_one_parent_is_rejected() {
+fn a_missing_peer_reuses_a_version_that_is_already_selected() {
+    // `runner` depends on vite, so `plugin` must not bring a second, newer copy.
+    let result = resolve_npm(
+        &[("plugin", "1.0.0"), ("runner", "1.0.0")],
+        vec![
+            with_peers(package("plugin", "1.0.0", &[]), &[("vite", "*")]),
+            package("runner", "1.0.0", &[("vite", "^6")]),
+            package("vite", "6.0.0", &[]),
+            package("vite", "7.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    assert!(result.automatic_peers.is_empty());
+    assert!(has_edge(
+        &result,
+        &npm_id("plugin", "1.0.0"),
+        &npm_id("vite", "6.0.0")
+    ));
+}
+
+#[test]
+fn an_added_peer_that_is_replaced_leaves_nothing_behind() {
+    // react 19 is tried first and needs `clock`; the peer of `dom` then rules it out.
+    let result = resolve_npm(
+        &[("plugin", "1.0.0")],
+        vec![
+            with_peers(
+                package("plugin", "1.0.0", &[]),
+                &[("react", "*"), ("dom", "*")],
+            ),
+            with_peers(package("dom", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+            with_peers(package("react", "19.0.0", &[]), &[("clock", "*")]),
+            package("clock", "1.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        result.selected,
+        [
+            npm_id("dom", "1.0.0"),
+            npm_id("plugin", "1.0.0"),
+            npm_id("react", "18.2.0"),
+        ]
+    );
+    assert_eq!(result.automatic_peers.len(), 2);
+    assert_eq!(result.peer_contexts.len(), 3);
+}
+
+#[test]
+fn requirements_of_a_replaced_peer_do_not_block_the_install() {
+    let graph = |clock: &str, helper: &[(&str, &str)]| {
+        vec![
+            with_peers(
+                package("plugin", "1.0.0", &[]),
+                &[("react", "*"), ("dom", "*")],
+            ),
+            with_peers(package("dom", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            with_peers(package("react", "18.2.0", &[]), helper),
+            with_peers(package("react", "19.0.0", &[]), &[("clock", clock)]),
+            package("clock", "1.0.0", &[]),
+        ]
+    };
+    // No version of `clock` suits react 19, which `dom` rules out anyway.
+    let result = resolve_npm(&[("plugin", "1.0.0")], graph("^9.0.0", &[])).unwrap();
+    assert_eq!(result.selected.len(), 3);
+    assert!(result.selected.contains(&npm_id("react", "18.2.0")));
+
+    // Nor may it narrow the range that react 18 has for the same peer.
+    let result = resolve_npm(
+        &[("plugin", "1.0.0")],
+        graph("^9.0.0", &[("clock", "^1.0.0")]),
+    )
+    .unwrap();
+    assert!(has_edge(
+        &result,
+        &npm_id("react", "18.2.0"),
+        &npm_id("clock", "1.0.0")
+    ));
+
+    // An unmet peer of the version that stays is still an error.
+    let error =
+        resolve_npm(&[("plugin", "1.0.0")], graph("*", &[("clock", "^9.0.0")])).unwrap_err();
+    assert!(
+        matches!(&error, ResolveError::MissingCandidate { name, .. } if name == "clock"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn packages_that_require_each_other_as_peers_resolve_together() {
+    let result = resolve_npm(
+        &[("native", "1.0.0")],
+        vec![
+            with_peers(
+                package("native", "1.0.0", &[("lists", "1.0.0")]),
+                &[("react", "*")],
+            ),
+            with_peers(
+                package("lists", "1.0.0", &[]),
+                &[("native", "1.0.0"), ("react", "*")],
+            ),
+            with_peers(package("react", "19.0.0", &[]), &[("native", "*")]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(result.selected.len(), 3);
+    assert_eq!(
+        result.automatic_peers,
+        BTreeSet::from([npm_id("react", "19.0.0")])
+    );
+}
+
+#[test]
+fn optional_and_incompatible_peers_are_not_replaced() {
+    let mut optional = with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]);
+    optional.optional_peer_dependencies = BTreeSet::from(["react".parse().unwrap()]);
+    let result = resolve_npm(
+        &[("plugin", "1.0.0")],
+        vec![optional, package("react", "18.2.0", &[])],
+    )
+    .unwrap();
+    assert_eq!(result.selected.len(), 1);
+
+    // The project chose react 19. Adding 18 beside it would hide the conflict.
     let error = resolve_npm(
+        &[("plugin", "1.0.0"), ("react", "19.0.0")],
+        vec![
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
+            package("react", "18.2.0", &[]),
+            package("react", "19.0.0", &[]),
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, ResolveError::PeerDependency { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_latest_tag_precedes_higher_versions() {
+    let tagged = |version: &str| {
+        let mut value = package("native", version, &[]);
+        value.dist_tags = BTreeSet::from([LATEST_TAG.into()]);
+        value
+    };
+    let packages = || {
+        vec![
+            package("native", "0.88.0", &[]),
+            tagged("0.89.0"),
+            package("native", "0.90.0", &[]),
+            package("native", "1000.0.0", &[]),
+        ]
+    };
+    let selected = |range: &str, packages, preferred: &ResolutionPreferences| {
+        resolve_graph_with_preferences(
+            &[dep("https://registry.npmjs.org", "native", range)],
+            &[registry("https://registry.npmjs.org", packages)],
+            Default::default(),
+            |registry, _| Ok(registry.clone()),
+            preferred,
+        )
+        .unwrap()
+        .roots[0]
+            .version
+            .to_string()
+    };
+    let none = ResolutionPreferences::default();
+    assert_eq!(selected("*", packages(), &none), "0.89.0");
+    assert_eq!(selected(">=0.88.0", packages(), &none), "0.89.0");
+    // The tag never overrides the declared range or an existing selection.
+    assert_eq!(selected(">=0.90.0", packages(), &none), "1000.0.0");
+    let locked = ResolutionPreferences {
+        versions: BTreeSet::from([(
+            "https://registry.npmjs.org".parse().unwrap(),
+            "native".parse().unwrap(),
+            "0.90.0".parse().unwrap(),
+        )]),
+        ..ResolutionPreferences::default()
+    };
+    assert_eq!(selected("*", packages(), &locked), "0.90.0");
+
+    // While policy holds the tagged version back, an earlier one is chosen instead of
+    // one that the publisher has not made the default.
+    let mut held = packages();
+    held.remove(1);
+    let withheld = ResolutionPreferences {
+        withheld_latest: BTreeMap::from([(
+            (
+                "https://registry.npmjs.org".parse().unwrap(),
+                "native".parse().unwrap(),
+            ),
+            "0.89.0".parse().unwrap(),
+        )]),
+        ..ResolutionPreferences::default()
+    };
+    assert_eq!(selected("*", held, &withheld), "0.88.0");
+}
+
+#[test]
+fn a_peer_supplied_under_only_one_parent_is_used_under_both() {
+    let result = resolve_npm(
         &[("left", "1.0.0"), ("right", "1.0.0")],
         vec![
             package("left", "1.0.0", &[("react", "18.2.0"), ("plugin", "1.0.0")]),
             package("right", "1.0.0", &[("plugin", "1.0.0")]),
             with_peers(package("plugin", "1.0.0", &[]), &[("react", "^18.0.0")]),
             package("react", "18.2.0", &[]),
+            package("react", "18.3.0", &[]),
         ],
     )
-    .unwrap_err();
-
-    assert!(
-        error.to_string().contains("ambiguous peer provider"),
-        "{error}"
-    );
+    .unwrap();
+    assert!(result.automatic_peers.is_empty());
+    assert!(has_edge(
+        &result,
+        &npm_id("plugin", "1.0.0"),
+        &npm_id("react", "18.2.0")
+    ));
 }
 
 #[test]

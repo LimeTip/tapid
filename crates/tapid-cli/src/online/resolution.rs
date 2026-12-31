@@ -260,6 +260,10 @@ where
                 if let Some(dependency) = package.optional_dependencies.get_mut(name.as_str()) {
                     *dependency = overridden_requirement(name, dependency, requirement);
                 }
+                // A missing peer is installed, so an override must decide its version.
+                if let Some(dependency) = package.peer_dependencies.get_mut(name.as_str()) {
+                    *dependency = overridden_requirement(name, dependency, requirement);
+                }
             }
         }
         let registry = package.registry.to_string();
@@ -408,6 +412,26 @@ where
         }
     }
     Ok(())
+}
+
+/// Versions tagged `latest` that policy or their metadata makes unusable.
+fn withheld_latest(
+    records: &BTreeMap<PackageRecordKey, PackageRecord>,
+    normalized: &NormalizedRecords,
+) -> BTreeMap<(PackageSource, PackageName), PackageVersion> {
+    records
+        .iter()
+        .filter(|(key, record)| {
+            record.dist_tags.contains(tapid_resolver::LATEST_TAG)
+                && normalized.get(*key).is_some_and(Result::is_err)
+        })
+        .map(|(_, record)| {
+            (
+                (record.registry.clone(), record.name.clone()),
+                record.version.clone(),
+            )
+        })
+        .collect()
 }
 
 fn overridden_requirement(name: &PackageName, previous: &str, replacement: &Requirement) -> String {
@@ -694,6 +718,7 @@ where
         #[cfg(test)]
         RESOLVER_METADATA_BUILD_COUNT.set(RESOLVER_METADATA_BUILD_COUNT.get() + 1);
 
+        preferred.withheld_latest = withheld_latest(&records, &normalized);
         let attempt = tapid_resolver::resolve_graph_with_targets(
             &roots,
             &metadata,

@@ -501,8 +501,16 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_bin_map_declares_no_commands() {
+        let manifest =
+            PackageManifest::parse(r#"{"name":"big-integer","version":"1.6.52","bin":{}}"#)
+                .unwrap();
+        assert!(manifest.bin().unwrap().targets().is_empty());
+    }
+
+    #[test]
     fn rejects_malformed_bin_values_commands_and_targets() {
-        for bin in ["null", "[]", "true", "{}"] {
+        for bin in ["null", "[]", "true"] {
             assert!(
                 PackageManifest::parse(&format!(
                     r#"{{"name":"tool","version":"1.0.0","bin":{bin}}}"#

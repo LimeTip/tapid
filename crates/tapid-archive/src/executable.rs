@@ -17,7 +17,11 @@ pub fn validate_executable_archive(
         return Err(ExtractError::ArchiveTooLarge);
     }
     validate_initial_metadata(bytes, ArchiveFormat::TarGz, limits.validation)?;
-    validate_archive(bytes, ArchiveFormat::TarGz, limits.validation)?;
+    let limits = ArchiveLimits {
+        identical_repeats: false,
+        ..limits
+    };
+    validate_archive(bytes, ArchiveFormat::TarGz, limits)?;
     let remaining = Cell::new(PARSER_METADATA_LIMIT);
     let mut archive = tar::Archive::new(ParserBudgetReader {
         reader: flate2::read::MultiGzDecoder::new(Cursor::new(bytes)),
