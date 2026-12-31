@@ -387,10 +387,9 @@ mod tests {
     fn a_locked_version_is_still_the_one_to_compare_with() {
         let packages = [release("1.0.0", 90), release("1.0.1", 2)];
         let owners = [("1.0.0", "owner"), ("1.0.1", "stranger")];
-        assert_eq!(
-            select(&built_in(), "^1", &packages, &owners, &["1.0.0"]).unwrap(),
-            "1.0.0"
-        );
+        // The lock does not satisfy the request, so fresh metadata is fetched.
+        let error = select(&built_in(), "1.0.1", &packages, &owners, &["1.0.0"]).unwrap_err();
+        assert!(error.contains("PROVENANCE_SOURCE_CHANGED"), "{error}");
     }
 
     #[test]
