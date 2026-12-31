@@ -141,18 +141,79 @@ test("Unix single-file installer authenticates its native bootstrap before execu
   } finally { await f.cleanup(); }
 });
 
-test("Unix installer requires consent before changing startup files", shellOptions, async () => {
+/** The indented command that the installer prints for the current terminal. */
+function printedCommand(stdout: string): string {
+  const commands = stdout.split("\n").filter(line => line.startsWith("  ")).map(line => line.trim());
+  equal(commands.length, 1, stdout);
+  return commands[0];
+}
+
+test("Unix default install by pipe makes tapid available in new terminals", { skip: platform === "win32" }, async (context) => {
+  for (const [name, files, modes] of [
+    ["zsh", [".zprofile", ".zshrc"], ["-lc", "-ic"]],
+    ["bash", [".profile", ".bashrc"], ["-lc", "-ic"]],
+    ["fish", [".config/fish/config.fish"], ["-lc", "-ic"]],
+    ["sh", [".profile"], ["-lc"]],
+  ] as const) await context.test(name, async (subtest) => {
+    const executable = await run("/bin/sh", ["-c", `command -v ${name}`]).then(result => result.stdout.trim(), () => "");
+    if (!executable) { subtest.skip(`${name} is unavailable`); return; }
+    const f = await fixture();
+    const home = join(f.directory, "piped-home");
+    try {
+      await mkdir(home);
+      const env: Record<string, string | undefined> = { ...f.env, HOME: home, SHELL: executable };
+      for (const variable of ["ZDOTDIR", "XDG_CONFIG_HOME", "TAPID_INSTALL_DIR"]) delete env[variable];
+      const install = () => run("/bin/sh", ["-c", 'cat "$1" | /bin/sh', "pipe", f.installer], { env });
+      const result = await install();
+      for (const file of files) ok(result.stdout.includes(`~/${file}`), result.stdout);
+      const command = printedCommand(result.stdout);
+      equal((await run(executable, ["-c", `${command}; command -v tapid`], { env: { ...env, PATH: "/usr/bin:/bin" } })).stdout.trim(), join(home, ".local/bin/tapid"));
+      for (const mode of modes) {
+        const fresh = await run(executable, [mode, "command -v tapid"], { env: { HOME: home, PATH: "/usr/bin:/bin", TERM: "dumb" } });
+        equal(fresh.stdout.trim().split("\n").at(-1), join(home, ".local/bin/tapid"), mode);
+      }
+      const before = await Promise.all(files.map(file => readFile(join(home, file), "utf8")));
+      env.PATH = `${env.PATH}:${join(home, ".local/bin")}`;
+      match((await install()).stdout, /Run tapid --version/);
+      equal(JSON.stringify(await Promise.all(files.map(file => readFile(join(home, file), "utf8")))), JSON.stringify(before));
+      await run("/bin/sh", [join(root, "scripts/uninstall.sh")], { env });
+      for (const file of files) equal(await readFile(join(home, file), "utf8"), "");
+    } finally { await f.cleanup(); }
+  });
+});
+
+test("Unix installer leaves startup files unchanged for an opt-out or a custom directory", shellOptions, async () => {
   const f = await fixture();
-  const home = join(f.directory, "consent-home");
+  const home = join(f.directory, "opt-out-home");
   try {
     await mkdir(home);
     const profile = join(home, ".profile");
     await writeFile(profile, "# user configuration\n");
-    const result = await f.installShell(["--install-dir", shellPath(join(home, ".local", "bin")), "--shell", "posix"], { HOME: shellPath(home) });
-    equal(await readFile(profile, "utf8"), "# user configuration\n");
-    match(result.stdout, /Persistent PATH was not changed/);
-    match(result.stdout, /export PATH=/);
+    for (const args of [["--install-dir", shellPath(join(home, ".local", "bin")), "--no-modify-path"], ["--install-dir", shellPath(join(home, "custom"))]]) {
+      const result = await f.installShell([...args, "--shell", "posix"], { HOME: shellPath(home) });
+      equal(await readFile(profile, "utf8"), "# user configuration\n");
+      match(result.stdout, /PATH was not changed/);
+      match(printedCommand(result.stdout), /^export PATH=/);
+    }
   } finally { await f.cleanup(); }
+});
+
+test("Unix default install succeeds and explains itself when a startup file is unsafe to change", { skip: platform === "win32" }, async () => {
+  for (const [name, link] of [["zsh", ".zshrc"], ["bash", ".profile"]] as const) {
+    const f = await fixture();
+    const home = join(f.directory, "dotfiles-home");
+    try {
+      await mkdir(home);
+      const managed = join(f.directory, "managed-dotfile");
+      await writeFile(managed, "# dotfiles repository\n");
+      await symlink(managed, join(home, link));
+      const result = await run("/bin/sh", [f.installer], { env: { ...f.env, HOME: home, SHELL: `/bin/${name}`, ZDOTDIR: undefined, TAPID_INSTALL_DIR: undefined } });
+      equal((await run(join(home, ".local/bin/tapid"), ["--version"])).stdout.trim(), "tapid 1.2.3");
+      equal(await readFile(managed, "utf8"), "# dotfiles repository\n");
+      match(result.stdout, /could not be updated safely/);
+      equal(printedCommand(result.stdout), 'export PATH="$HOME/.local/bin:$PATH"');
+    } finally { await f.cleanup(); }
+  }
 });
 
 test("Unix activation guidance quotes custom paths and preserves empty PATH segments", shellOptions, async () => {
@@ -160,12 +221,10 @@ test("Unix activation guidance quotes custom paths and preserves empty PATH segm
   const install = join(f.directory, "bin 'quoted' $(touch injected) space");
   try {
     const result = await f.installShell(["--install-dir", shellPath(install)]);
-    const command = result.stdout.split("\n").find(line => line.startsWith("To enable Tapid"))!.split("run: ")[1];
+    const command = printedCommand(result.stdout);
     for (const [setup, expected] of [["unset PATH", shellPath(install)], ["PATH=", `${shellPath(install)}:`], ["PATH=:/other:", `${shellPath(install)}::/other:`]]) {
       const activated = await run(shell!, ["-c", `${setup}; ${command}; printf '%s' "$PATH"`], { cwd: f.directory, env: f.env });
       equal(activated.stdout, expected);
-      const repeated = await run(shell!, ["-c", `${setup}; ${command}; ${command}; printf '%s' "$PATH"`], { cwd: f.directory, env: f.env });
-      equal(repeated.stdout, expected);
     }
     await rejects(() => readFile(join(f.directory, "injected")), { code: "ENOENT" });
   } finally { await f.cleanup(); }
@@ -189,7 +248,7 @@ test("Unix auto selection leaves startup files unchanged for unknown or unset pr
     await writeFile(join(home, ".profile"), "# untouched\n");
     for (const preference of ["", "/bin/unknown-shell"]) {
       const result = await f.installShell(["--install-dir", shellPath(join(home, ".local", "bin")), "--configure-path"], { HOME: shellPath(home), SHELL: preference });
-      match(result.stdout, /Persistent PATH was not changed/);
+      match(result.stdout, /PATH was not changed/);
       equal(await readFile(join(home, ".profile"), "utf8"), "# untouched\n");
     }
   } finally { await f.cleanup(); }
@@ -1276,7 +1335,7 @@ test("Fish no-consent guidance activates the current shell independently of star
   try {
     const result = await f.installShell(["--shell", "fish", "--shell-mode", "login"], { XDG_CONFIG_HOME: join(f.directory, "untouched") });
     await rejects(() => readFile(join(f.directory, "untouched", "fish", "config.fish")), { code: "ENOENT" });
-    const command = result.stdout.split("\n").find(line => line.startsWith("To enable Tapid"))!.split("run: ")[1];
+    const command = printedCommand(result.stdout);
     const probe = await run(executable, ["--no-config", "-c", command + "; command -s tapid"], { env: { ...f.env, PATH: "/usr/bin:/bin" } });
     equal(probe.stdout.trim(), shellPath(join(f.install, "tapid")));
   } finally { await f.cleanup(); }
