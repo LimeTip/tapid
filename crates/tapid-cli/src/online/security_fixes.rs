@@ -6,9 +6,9 @@
 //! chooses again.
 use super::{
     BTreeMap, BTreeSet, PackageRecord, PackageVersion, ProvenanceHold, ReleaseAgeHold,
-    source_review::Records,
+    current_platform_matches, resolution::normalize_record, source_review::Records,
 };
-use crate::registry::RegistryConfig;
+use crate::{application::outcome::ExclusionReason, registry::RegistryConfig};
 use tapid_advisories::FixQuery;
 use tapid_policy::release_age::{Candidate, Verdict};
 
@@ -46,7 +46,7 @@ impl<'a> SecurityFixReview<'a> {
                 }
                 self.asked.insert(key);
                 // What the project gets while this version waits.
-                if let Some(older) = newest_usable_below(&record.version, &versions) {
+                if let Some(older) = newest_usable_below(record, &versions) {
                     let query = FixQuery {
                         name: name.to_owned(),
                         version: record.version.to_string(),
@@ -91,21 +91,31 @@ fn waits_only_for_age(record: &PackageRecord) -> bool {
         && record.published_at.is_some()
 }
 
+/// The version a project would select instead of `held`. When `held` is for another
+/// platform, as a lockfile can record, so may the older version be.
 fn newest_usable_below<'r>(
-    version: &PackageVersion,
+    held: &PackageRecord,
     versions: &[&'r PackageRecord],
 ) -> Option<&'r PackageVersion> {
-    versions
+    let mut older = versions
         .iter()
+        .filter(|record| record.version < held.version)
+        // A project on stable releases does not get a prerelease instead.
         .filter(|record| {
-            record.release_age_hold == ReleaseAgeHold::None
-                && record.provenance_hold == ProvenanceHold::None
+            record.version.prerelease().is_none() || held.version.prerelease().is_some()
+        })
+        .collect::<Vec<_>>();
+    older.sort_unstable_by(|a, b| b.version.cmp(&a.version));
+    older
+        .into_iter()
+        .find(|record| match normalize_record(record) {
+            Ok(_) => true,
+            Err(rejection) => {
+                rejection.reason == ExclusionReason::PlatformMismatch
+                    && !current_platform_matches(&held.platform)
+            }
         })
         .map(|record| &record.version)
-        .filter(|older| *older < version)
-        // A project on stable releases does not get a prerelease instead.
-        .filter(|older| older.prerelease().is_none() || version.prerelease().is_some())
-        .max()
 }
 
 #[cfg(test)]
@@ -117,6 +127,7 @@ mod tests {
     use crate::application::security_fixes::SecurityFixLookup;
     use std::sync::mpsc;
     use tapid_advisories::{OnlineError, ReviewedFix};
+    use tapid_registry_client::PackagePlatform;
     use tapid_resolver::Dependency;
 
     const NOW: i64 = 1_800_000_000;
@@ -138,6 +149,15 @@ mod tests {
             version: version.into(),
             reviewed_at,
         }
+    }
+
+    fn judged(mut packages: Vec<PackageRecord>, config: &RegistryConfig) -> Records {
+        super::super::apply_release_age(&mut packages, config, &BTreeSet::new(), NOW);
+        let key = |r: &PackageRecord| {
+            let (source, name) = (r.registry.to_string(), r.name.to_string());
+            (source, name, r.version.to_string())
+        };
+        packages.into_iter().map(|r| (key(&r), r)).collect()
     }
 
     struct Outcome {
@@ -267,6 +287,36 @@ mod tests {
     }
 
     #[test]
+    fn a_fix_is_compared_with_the_version_this_platform_can_use() {
+        let elsewhere = PackagePlatform {
+            os: vec!["no-such-os".into()],
+            ..PackagePlatform::unrestricted()
+        };
+        let mut records = releases();
+        records[0].platform = elsewhere.clone();
+        records.push(timed("pkg", "0.9.0", NOW - 90 * 24 * HOUR));
+        let fix = || advisory("critical", "1.0.1", NOW - HOUR);
+        let outcome = install("", ">=0.9.0", records.clone(), fix());
+        assert_eq!(outcome.asked[0], "pkg 0.9.0<1.0.1");
+
+        // A lockfile can hold packages for other platforms, which `check` compares alike.
+        for record in &mut records {
+            record.platform = elsewhere.clone();
+        }
+        let answer = fix();
+        let lookup = SecurityFixLookup::answering(move |queries| {
+            let named = |query: &FixQuery| query.older == "1.0.0" && query.version == "1.0.1";
+            let answer = |query| named(query).then(|| answer.clone()).into_iter().collect();
+            Ok(queries.iter().map(answer).collect())
+        });
+        let config = RegistryConfig::from_toml("")
+            .unwrap()
+            .with_security_fixes(&lookup);
+        let released = SecurityFixReview::new(&config, NOW).release(&judged(records, &config));
+        assert_eq!(released[0].version.to_string(), "1.0.1");
+    }
+
+    #[test]
     fn nothing_is_asked_when_no_public_advisory_could_release_a_version() {
         let rename = |change: &dyn Fn(&mut PackageRecord)| {
             let mut records = releases();
@@ -306,21 +356,7 @@ mod tests {
         let config = RegistryConfig::from_toml("")
             .unwrap()
             .with_security_fixes(&lookup);
-        let mut packages = releases();
-        super::super::apply_release_age(&mut packages, &config, &BTreeSet::new(), NOW);
-        let records = packages
-            .into_iter()
-            .map(|r| {
-                (
-                    (
-                        r.registry.to_string(),
-                        r.name.to_string(),
-                        r.version.to_string(),
-                    ),
-                    r,
-                )
-            })
-            .collect::<Records>();
+        let records = judged(releases(), &config);
         for _ in 0..2 {
             assert!(
                 SecurityFixReview::new(&config, NOW)

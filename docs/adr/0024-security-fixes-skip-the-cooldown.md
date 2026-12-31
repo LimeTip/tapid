@@ -25,8 +25,8 @@ Once a graph is resolved, or cannot be, Tapid asks OSV about packages that have 
 inside the cooldown. A version stops waiting only when all of these hold:
 
 - An active `GHSA-` advisory, reviewed by GitHub, covers the newest older version that is
-  not held back. That is the version the project would get instead. For a stable version,
-  the older one is stable too.
+  not held back and can be installed on this platform. That is the version the project
+  would get instead. For a stable version, the older one is stable too.
 - The severity is high or critical. Others can wait a day.
 - This is the exact lowest version that fixes it. "Fixed in 1.3.0 and later" admits 1.3.0
   alone, so a malicious 1.3.1 published on top of the fix still waits.
