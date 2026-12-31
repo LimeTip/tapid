@@ -46,6 +46,10 @@ tapid --json audit --advisory-db /trusted/osv-npm --max-advisory-age 2 --thresho
 `--max-advisory-age DAYS` makes the audit incomplete (exit 3) when the newest record
 is older than that. One malformed record fails the whole load.
 
+`--ignore-dev` keeps advisories in development-only packages from failing the audit.
+Reported malware still fails. Do not use it when the build ships code from
+`devDependencies`.
+
 ## Read the result
 
 Check in this order:
@@ -66,9 +70,12 @@ Fields worth knowing (OSV modes):
 | `data.findings[].report` | `id`, `severity`, `state`, `summary`, `fixes[].version`. Withdrawn reports are not active findings |
 | `data.findings[].subject.package` | Registry, name and exact version |
 | `data.findings[].paths` | Bounded dependency paths from the roots. `paths_truncated` marks a shortened list |
+| `data.findings[].development_only` | `true` when only `devDependencies` reach the package, `false` when the app does too, `null` when the lock cannot tell |
+| `data.findings[].shared_fix` | Lowest listed version that none of the known reports for the installed version cover. Null when there is none. A suggestion: audit again after updating |
+| `data.ignored_development_findings` | Advisories that `--ignore-dev` kept from failing the audit. They stay in `data.findings` |
 | `data.advisory_source` | Snapshot `digest`, `records`, `newest_modified` (Unix seconds) and `stale` |
 | `data.live_requests` | 0 for a snapshot; null for the API |
-| `truncated_fields` | JSON pointers to values shortened by display limits. Findings, evidence and failures cap at 100 each; a truncated result is incomplete and exits 3 |
+| `truncated_fields` | JSON pointers to values shortened by display limits. Findings, evidence and failures cap at 100 each; a result shortened there is incomplete and exits 3. A shortened `paths` list is only marked, because every finding is still present |
 
 Example, offline snapshot with one HIGH record matching `parent`:
 
@@ -85,7 +92,8 @@ exit 0   data.assessment: "below_threshold"   data.coverage.complete: true
 - Only packages from `https://registry.npmjs.org` are matched. Packages from other
   registry origins, copied sources and Git sources land in `data.coverage.unsupported`
   (reason `origin_not_covered`) and force exit 3, because a private package that
-  shares a public name is a different package. JSR is not covered.
+  shares a public name is a different package. JSR is not covered. Workspace members
+  are the project's own source and are not counted; their dependencies are checked.
 - Imported npm locks audit with the same sources. Workspace sources and platform
   alternatives that cannot be represented exactly are excluded and counted in
   `data.graph_coverage.excluded_occurrences`.

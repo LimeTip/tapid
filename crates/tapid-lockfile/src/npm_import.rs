@@ -322,6 +322,25 @@ impl ImportedNpmGraph {
     /// All recorded entry points and their transitive placements, without host
     /// selection or explanation limits. Workspace sources remain distinct.
     pub fn reachable(&self) -> crate::ReachableLockedGraph {
+        let members = self.workspaces.iter().map(|(key, manifest)| {
+            (
+                manifest["name"].as_str().unwrap_or_default().to_owned(),
+                key.clone(),
+            )
+        });
+        self.reachable_from(
+            self.roots
+                .iter()
+                .map(|(name, key)| (name.clone(), key.clone()))
+                .chain(members),
+        )
+    }
+
+    /// [`Self::reachable`] limited to selected `(incoming name, placement)` roots.
+    pub fn reachable_from(
+        &self,
+        roots: impl IntoIterator<Item = (String, String)>,
+    ) -> crate::ReachableLockedGraph {
         use crate::graph::PathGraph;
         let graph = ImportedPathGraph::new(self);
         let mut result = crate::ReachableLockedGraph {
@@ -329,17 +348,7 @@ impl ImportedNpmGraph {
             roots_recorded: true,
             unresolved_peers: BTreeSet::new(),
         };
-        let mut pending = self
-            .roots
-            .iter()
-            .map(|(name, key)| (name.clone(), key.clone()))
-            .collect::<Vec<_>>();
-        pending.extend(self.workspaces.iter().map(|(key, manifest)| {
-            (
-                manifest["name"].as_str().unwrap_or_default().to_owned(),
-                key.clone(),
-            )
-        }));
+        let mut pending = roots.into_iter().collect::<Vec<_>>();
         while let Some((name, key)) = pending.pop() {
             let names = result.occurrences.entry(key.clone()).or_default();
             let first = names.is_empty();

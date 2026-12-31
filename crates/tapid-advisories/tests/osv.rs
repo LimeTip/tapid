@@ -174,3 +174,39 @@ fn bounds_compare_by_semver_precedence_ignoring_build_metadata() {
     assert!(db.check("a", "2.0.0").findings.is_empty());
     assert!(db.check("a", "0.9.0").findings.is_empty());
 }
+
+#[test]
+fn a_shared_fix_clears_every_advisory_in_semver_order() {
+    let record = |id: &str, events: &str| {
+        format!(
+            r#"{{"id":"{id}","modified":"2026-01-01T00:00:00Z","summary":"s","affected":[{{"package":{{"name":"p","ecosystem":"npm"}},"ranges":[{{"type":"SEMVER","events":[{events}]}}]}}]}}"#
+        )
+    };
+    let first = record("GHSA-1", r#"{"introduced":"0"},{"fixed":"1.9.0"}"#);
+    let second = record("GHSA-2", r#"{"introduced":"0"},{"fixed":"1.10.0"}"#);
+    let again = record(
+        "GHSA-3",
+        r#"{"introduced":"0"},{"fixed":"1.8.0"},{"introduced":"1.10.0"},{"fixed":"1.11.0"}"#,
+    );
+    let (_dir, db) = snapshot(&[("1.json", &first), ("2.json", &second)]);
+    assert_eq!(db.shared_fix("p", "1.0.0").as_deref(), Some("1.10.0"));
+    assert_eq!(db.shared_fix("p", "1.10.0"), None);
+    // 1.10.0 fixes the first two, but the third report covers it again.
+    let (_dir, db) = snapshot(&[("1.json", &first), ("2.json", &second), ("3.json", &again)]);
+    assert_eq!(db.shared_fix("p", "1.0.0").as_deref(), Some("1.11.0"));
+    assert_eq!(
+        db.check("p", "1.0.0").findings[2]
+            .fixes
+            .iter()
+            .map(|fix| fix.version.as_str())
+            .collect::<Vec<_>>(),
+        ["1.8.0", "1.11.0"]
+    );
+    // The only fix of the installed version is itself covered by a later report.
+    let later = record("GHSA-5", r#"{"introduced":"1.9.0"},{"fixed":"2.0.0"}"#);
+    let (_dir, db) = snapshot(&[("1.json", &first), ("5.json", &later)]);
+    assert_eq!(db.shared_fix("p", "1.0.0").as_deref(), Some("2.0.0"));
+    let unfixed = record("GHSA-4", r#"{"introduced":"0"}"#);
+    let (_dir, db) = snapshot(&[("1.json", &first), ("4.json", &unfixed)]);
+    assert_eq!(db.shared_fix("p", "1.0.0"), None);
+}

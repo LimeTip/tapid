@@ -522,3 +522,85 @@ fn reachable_inventory_retains_peer_candidates_but_reports_ambiguous_applicabili
             .contains(&(consumer_key, "provider".into()))
     );
 }
+
+/// A dense dev-only graph exhausts the explanation budget before the short path.
+fn dense_lock() -> (Lockfile, String) {
+    let npm = "https://registry.npmjs.org";
+    let target = package(npm, "target");
+    let layers = (0..5)
+        .map(|layer| {
+            (0..8)
+                .map(|index| package(npm, &format!("a{layer}-{index}")))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut packages = Vec::new();
+    for (layer, members) in layers.iter().enumerate() {
+        for member in members {
+            let mut member = member.clone();
+            for next in layers.get(layer + 1).into_iter().flatten() {
+                member.add_dependency(next.name(), &next.key()).unwrap();
+            }
+            packages.push(member);
+        }
+    }
+    let mut dev = package(npm, "dev-tool");
+    for member in &layers[0] {
+        dev.add_dependency(member.name(), &member.key()).unwrap();
+    }
+    let mut app = package(npm, "server");
+    app.add_dependency("target", &target.key()).unwrap();
+    let roots = BTreeMap::from([
+        ("dev-tool".to_owned(), dev.key()),
+        ("server".to_owned(), app.key()),
+    ]);
+    let key = target.key();
+    packages.extend([dev, app, target]);
+    let mut lock = Lockfile::new(&format!("sha256-{}", "a".repeat(64))).unwrap();
+    lock.insert_packages(packages).unwrap();
+    lock.set_roots(roots.values().cloned().collect::<Vec<_>>())
+        .unwrap();
+    lock.set_root_bindings(roots).unwrap();
+    (lock, key)
+}
+
+#[test]
+fn an_exact_key_keeps_its_shortest_path_when_the_search_is_truncated() {
+    let (lock, target) = dense_lock();
+    let graph = lock.graph().unwrap();
+    let roots = graph
+        .roots()
+        .iter()
+        .map(|(name, key)| tapid_lockfile::LockedGraphRoot {
+            name: name.clone(),
+            key: key.clone(),
+            kind: "recorded".into(),
+        })
+        .collect::<Vec<_>>();
+    let paths = graph.paths_to_key(&roots, &target);
+    assert!(paths.truncated);
+    assert_eq!(
+        paths.paths[0]
+            .steps
+            .iter()
+            .map(|step| step.via.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        ["server", "target"]
+    );
+    assert_eq!(
+        paths.paths[0].steps[1].edge_kind.as_deref(),
+        Some("dependency")
+    );
+}
+
+#[test]
+fn reachability_can_start_from_selected_roots() {
+    let (lock, target) = dense_lock();
+    let graph = lock.graph().unwrap();
+    let app = graph.reachable_from(graph.roots().iter().filter(|(name, _)| name == "server"));
+    assert_eq!(app.occurrences.len(), 2);
+    assert!(app.occurrences.contains_key(&target));
+    let dev = graph.reachable_from(graph.roots().iter().filter(|(name, _)| name == "dev-tool"));
+    assert_eq!(dev.occurrences.len(), 41);
+    assert!(!dev.occurrences.contains_key(&target));
+}

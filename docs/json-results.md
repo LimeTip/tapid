@@ -411,14 +411,22 @@ cover (`data.coverage.unsupported`). A nonzero count always means exit 3. Zero d
 by itself mean complete coverage: a stale snapshot or recorded limitation also exits 3.
 Check `data.coverage.complete` and the exit status.
 JSON displays at most 100 evidence records, findings and failures each; scalar
-text uses the existing sanitization and 4096-byte bound. Display truncation sets
+text uses the existing sanitization and 4096-byte bound. Shortening any of these sets
 `truncated_fields`, incomplete coverage and exit 3. Provider evidence does not
 establish whether transport was live (`live_requests: null` in that case).
 
 Native and imported evidence also includes bounded exact-instance dependency `paths` from the
-shared lock graph traversal and `paths_truncated`. Path display limitations never
-remove an occurrence from security collection; truncated path output makes the
-delivered JSON result partial.
+shared lock graph traversal and `paths_truncated`. Paths are ordered by length and
+start with a shortest one. Path display limitations never remove an occurrence from
+security collection. A shortened path list sets `paths_truncated` and
+`truncated_fields`, and does not change the outcome, coverage or exit status.
+
+Findings and evidence carry `development_only`: `true` when only `devDependencies`
+reach the package, `false` when another entry point does, and `null` when the lock
+cannot tell. OSV findings also carry `shared_fix`, the lowest listed version that no
+known report for the installed version covers, or `null`.
+`data.ignored_development_findings` counts the advisories that `--ignore-dev` kept
+from failing the audit. They remain in `data.findings`.
 
 ## Run child output and receipts
 

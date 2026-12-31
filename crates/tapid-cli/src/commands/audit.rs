@@ -12,6 +12,10 @@ pub(crate) struct Args {
     /// Minimum advisory severity that fails CI; malware and unknown severity always fail.
     #[arg(long, value_enum, default_value = "any")]
     pub(crate) threshold: Threshold,
+    /// Do not fail on advisories in packages that only devDependencies use.
+    /// They stay in the report, and reported malware always fails.
+    #[arg(long)]
+    pub(crate) ignore_dev: bool,
     /// Directory of OSV advisory records, such as the extracted OSV npm archive.
     /// Unsigned public data, read offline; it must be outside the project.
     #[arg(long, value_name = "DIR", conflicts_with = "provider_config")]
@@ -144,7 +148,10 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
     } else {
         crate::application::audit::inspect(&args.project_dir)
     }
-    .map(|report| report.with_threshold(args.threshold.into()));
+    .map(|mut report| {
+        report.ignore_dev = args.ignore_dev;
+        report.with_threshold(args.threshold.into())
+    });
     if json {
         return crate::output::json::audit(&args.project_dir, report);
     }
@@ -209,7 +216,7 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                         ));
                         println!("{line}");
                         if let Some(path) = evidence.paths.first() {
-                            let (path, path_shortened) = crate::output::json::text(
+                            let (path, _) = crate::output::json::text(
                                 path.steps
                                     .iter()
                                     .map(|step| step.via.as_deref().unwrap_or(&step.key))
@@ -217,13 +224,9 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                                     .join(" -> "),
                             );
                             println!("Example dependency path: {path}");
-                            if path_shortened {
-                                status = 3;
-                            }
                         }
                         if evidence.paths_truncated {
                             println!("Dependency path search truncated");
-                            status = 3;
                         }
                         if shortened {
                             status = 3;
@@ -281,6 +284,11 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
             for failure in report.failures.iter().take(100) {
                 println!("Security check failed: {}", failure.code);
             }
+            if report.ignore_dev && report.development_only.is_none() {
+                println!(
+                    "--ignore-dev had no effect: this lock does not show which packages only development uses"
+                );
+            }
             println!("Unchecked occurrences: {}", report.not_checked);
             if report.evidence.is_empty() && report.failures.is_empty() && report.osv.is_none() {
                 println!("Artifact analysis: not checked. Live requests: 0");
@@ -324,42 +332,11 @@ fn osv_summary(
     if osv.stale {
         println!("Advisory snapshot is older than --max-advisory-age");
     }
-    for finding in osv.findings.iter().take(100) {
-        let (line, shortened) = crate::output::json::text(format!(
-            "{} revision {}: {:?} {:?}; {}@{}; severity {}; fixes {}; {}",
-            finding.report.id,
-            finding.report.revision,
-            finding.report.classification,
-            finding.report.state,
-            finding.name,
-            finding.version,
-            finding.report.severity.as_deref().unwrap_or("unknown"),
-            finding
-                .report
-                .fixes
-                .iter()
-                .map(|f| f.version.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
-            finding.report.summary,
-        ));
+    let (lines, complete) = crate::output::audit::osv_findings(report, osv);
+    for line in lines {
         println!("{line}");
-        if let Some(path) = finding.paths.first() {
-            let (path, _) = crate::output::json::text(
-                path.steps
-                    .iter()
-                    .map(|step| step.via.as_deref().unwrap_or(&step.key))
-                    .collect::<Vec<_>>()
-                    .join(" -> "),
-            );
-            println!("Example dependency path: {path}");
-        }
-        if shortened {
-            status = 3;
-        }
     }
-    if osv.findings.len() > 100 {
-        println!("Findings display truncated at 100 reports");
+    if !complete {
         status = 3;
     }
     println!("Checked packages: {}", osv.checked);

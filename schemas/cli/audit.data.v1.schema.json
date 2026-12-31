@@ -18,6 +18,7 @@
     "evidence": {"type": "array", "items": {"type": "object"}},
     "failures": {},
     "not_checked": {},
+    "ignored_development_findings": {"type": "integer", "minimum": 0},
     "lock_format": {},
     "recorded_subjects": {"type": "integer", "minimum": 0},
     "reachable_subjects": {"type": "integer", "minimum": 0},

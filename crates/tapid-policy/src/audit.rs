@@ -22,7 +22,8 @@ impl AuditThreshold {
         }
     }
 
-    fn matches(self, finding: &SecurityFindingV2) -> bool {
+    /// Whether one active report is at or above this floor.
+    pub fn matches(self, finding: &SecurityFindingV2) -> bool {
         if finding.state == ReportState::Withdrawn {
             return false;
         }

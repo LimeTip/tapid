@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::Read,
     path::Path,
@@ -278,7 +278,7 @@ impl OsvSnapshot {
             }
             if affected {
                 let mut finding = entry.finding.clone();
-                fixes.sort_by(|a, b| a.version.cmp(&b.version));
+                sort_versions(&mut fixes);
                 fixes.dedup();
                 finding.fixes = fixes;
                 if !check.findings.iter().any(|f| f.id == finding.id) {
@@ -287,6 +287,32 @@ impl OsvSnapshot {
             }
         }
         check
+    }
+
+    /// The lowest listed fix of `name@version` that no active report in this
+    /// snapshot covers. `None` when there is no such version. A live snapshot
+    /// holds only the reports of the queried version, so this is a suggestion.
+    pub fn shared_fix(&self, name: &str, version: &str) -> Option<String> {
+        let active_fixes = |check: PackageCheck| {
+            check
+                .findings
+                .into_iter()
+                .filter(|finding| finding.state == ReportState::Active)
+                .flat_map(|finding| finding.fixes)
+                .filter_map(|fix| Some((semver::Version::parse(&fix.version).ok()?, fix.version)))
+        };
+        let mut candidates = active_fixes(self.check(name, version)).collect::<BTreeSet<_>>();
+        while let Some((_, candidate)) = candidates.pop_first() {
+            let check = self.check(name, &candidate);
+            let covered = |finding: &SecurityFindingV2| finding.state == ReportState::Active;
+            if check.limitations.is_empty() && !check.findings.iter().any(covered) {
+                return Some(candidate);
+            }
+            // Another report can start at the candidate. Its fixes are always later
+            // versions, so this ends.
+            candidates.extend(active_fixes(check));
+        }
+        None
     }
 
     /// Content digest over every record file name and its bytes.
@@ -303,6 +329,15 @@ impl OsvSnapshot {
     pub fn newest_modified(&self) -> Option<u64> {
         self.newest_modified
     }
+}
+
+fn sort_versions(fixes: &mut [SecurityFix]) {
+    fixes.sort_by_cached_key(|fix| {
+        (
+            semver::Version::parse(&fix.version).ok(),
+            fix.version.clone(),
+        )
+    });
 }
 
 /// Apply the OSV range algorithm: walk events in version order, entering the
