@@ -833,22 +833,23 @@ fn osv_record(id: &str, name: &str, severity: &str, fixed: &str) -> String {
     )
 }
 
+fn locked(name: &str) -> tapid_lockfile::LockedPackage {
+    tapid_lockfile::LockedPackage::new_with_provenance(
+        NPM,
+        name,
+        "1.0.0",
+        &format!("sha512-{}==", "A".repeat(86)),
+        &format!("sha256-{}", "a".repeat(64)),
+        tapid_lockfile::RegistryIntegrityProvenance::RegistryDeclared,
+    )
+    .unwrap()
+}
+
 /// `server` (a dependency) and `tool` (a development dependency) both use `both`;
 /// only `tool` uses `dev-lib` and only `server` uses `app-lib`.
 fn dev_project(manifest: &str) -> tapid_test_support::TempProject {
     let project = tapid_test_support::TempProject::new("audit-dev").unwrap();
     project.write("package.json", manifest.as_bytes()).unwrap();
-    let locked = |name: &str| {
-        tapid_lockfile::LockedPackage::new_with_provenance(
-            NPM,
-            name,
-            "1.0.0",
-            &format!("sha512-{}==", "A".repeat(86)),
-            &format!("sha256-{}", "a".repeat(64)),
-            tapid_lockfile::RegistryIntegrityProvenance::RegistryDeclared,
-        )
-        .unwrap()
-    };
     let (both, app_lib, dev_lib) = (locked("both"), locked("app-lib"), locked("dev-lib"));
     let mut server = locked("server");
     server.add_dependency("both", &both.key()).unwrap();
@@ -1038,17 +1039,6 @@ fn truncated_example_paths_do_not_make_a_complete_audit_incomplete() {
     let project = tapid_test_support::TempProject::new("audit-dense").unwrap();
     let manifest = br#"{"name":"audit","version":"1.0.0"}"#;
     project.write("package.json", manifest).unwrap();
-    let locked = |name: &str| {
-        tapid_lockfile::LockedPackage::new_with_provenance(
-            NPM,
-            name,
-            "1.0.0",
-            &format!("sha512-{}==", "A".repeat(86)),
-            &format!("sha256-{}", "a".repeat(64)),
-            tapid_lockfile::RegistryIntegrityProvenance::RegistryDeclared,
-        )
-        .unwrap()
-    };
     // Three full layers give 512 paths to `lodash-like`.
     let mut next = vec![locked("lodash-like")];
     let mut packages = next.clone();
@@ -1090,4 +1080,38 @@ fn truncated_example_paths_do_not_make_a_complete_audit_incomplete() {
         &["--advisory-db", db_path, "--threshold", "high"],
     );
     assert_eq!(code, Some(0));
+}
+
+#[test]
+fn a_shortened_path_line_does_not_make_a_human_audit_incomplete() {
+    let project = tapid_test_support::TempProject::new("audit-long-path").unwrap();
+    let manifest = br#"{"name":"audit","version":"1.0.0"}"#;
+    project.write("package.json", manifest).unwrap();
+    let mut packages = vec![locked("lodash-like")];
+    for index in 0..30 {
+        let mut parent = locked(&format!("p{index}-{}", "x".repeat(190)));
+        let target = packages.last().unwrap();
+        parent.add_dependency(target.name(), &target.key()).unwrap();
+        packages.push(parent);
+    }
+    let mut lock = Lockfile::new(&format!("sha256-{:x}", Sha256::digest(manifest))).unwrap();
+    let root = packages.last().unwrap().key();
+    lock.insert_packages(packages).unwrap();
+    lock.set_roots(vec![root]).unwrap();
+    project
+        .write("tapid.lock", lock.to_json().unwrap().as_bytes())
+        .unwrap();
+    let db = osv_db(&[(
+        "1.json",
+        &osv_record("GHSA-1", "lodash-like", "LOW", "2.0.0"),
+    )]);
+    let output = run(
+        project.path(),
+        &["audit", "--advisory-db", db.path().to_str().unwrap()],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("GHSA-1 (low)"), "{stdout}");
+    let path = stdout.lines().find(|line| line.starts_with("  Path: "));
+    assert_eq!(path.unwrap().len(), 4096);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
 }

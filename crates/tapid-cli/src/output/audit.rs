@@ -5,6 +5,7 @@ use tapid_protocol::{ReportClassification, ReportState};
 
 /// Packages printed before the display is cut.
 const MAX_PACKAGES: usize = 100;
+const PATH_LABEL: &str = "  Path: ";
 
 /// Lines for the findings that fail the audit, then counts of the rest. The flag is
 /// false when a display limit hid findings.
@@ -42,7 +43,8 @@ pub(crate) fn osv_findings(report: &AuditReport, osv: &OsvAudit) -> (Vec<String>
     for findings in packages.iter().take(MAX_PACKAGES) {
         for line in package_lines(report, findings) {
             let (line, shortened) = super::json::text(line);
-            complete &= !shortened;
+            // A path is only an example. Anything else may name a finding.
+            complete &= !shortened || line.starts_with(PATH_LABEL);
             lines.push(line);
         }
     }
@@ -100,7 +102,7 @@ fn package_lines(report: &AuditReport, findings: &[&OsvFinding]) -> Vec<String> 
             .map(|step| step.via.as_deref().unwrap_or(&step.key))
             .collect::<Vec<_>>()
             .join(" -> ");
-        lines.push(format!("  Path: {path}"));
+        lines.push(format!("{PATH_LABEL}{path}"));
     }
     let reports = findings
         .iter()
