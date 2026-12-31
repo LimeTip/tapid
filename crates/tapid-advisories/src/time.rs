@@ -22,9 +22,15 @@ pub(crate) fn rfc3339_utc_seconds(value: &str) -> Option<u64> {
     }
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    let days_in_month = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
     if year < 1970
         || !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+        || !(1..=days_in_month).contains(&day)
         || hour > 23
         || minute > 59
         || second > 60
@@ -68,6 +74,8 @@ mod tests {
             "2024-01-01T00:00:00+01:00",
             "2024-01-01 00:00:00Z",
             "2024-13-01T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
             "2024-01-01T00:00:00.Z",
             "1969-12-31T23:59:59Z",
             "",

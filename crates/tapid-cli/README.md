@@ -291,10 +291,20 @@ unsigned OSV data says a held-back version fixes an advisory in the version you 
 exact name and locked version of those packages to api.osv.dev. If a registry has times but they cannot be fetched
 (the package's full document exceeds the 96 MiB response bound), new versions are held back
 under `enforce` and named in the output, and an exception allows one. Versions already in `tapid.lock`, offline and frozen
-replay never change. A new version that fixes an advisory skips the cooldown only when
-`tapid install` is given the security provider inputs of `tapid audit`
+replay never change.
+
+A security fix does not wait when an advisory reviewed by GitHub rates the problem high or
+critical, covers the older version you would get instead, and names this exact version as
+the lowest fix. The review must be newer than the version, and every other rule still
+applies. Tapid sends the name and both versions of public npm packages with a version inside
+the cooldown to `api.osv.dev`. If it gives no answer, the fix waits and the install says so. Set
+`security-fixes = "wait"` to ask nothing and let fixes wait too. See
+[ADR 0024](../../docs/adr/0024-security-fixes-skip-the-cooldown.md). A signed security
+provider, given to `tapid install` with the inputs of `tapid audit`
 (`--provider-config`, `--inventory-consent`, `--provider-trust`, `--replay-state`,
-`--credential-mode`) and the version is the lowest fix; otherwise it waits. `tapid install` accepts `--release-age`,
+`--credential-mode`), can also name the lowest fix, at any severity.
+
+`tapid install` accepts `--release-age`,
 `--min-release-age` and `--release-age-bypass NAME@VERSION=REASON`. Without a
 terminal, or when `CI` is set, these flags may only tighten the committed policy;
 weakening needs a reviewed change to `tapid.toml`. `add`, `update` and `remove` take no
@@ -643,7 +653,7 @@ Windows contained runs with network access disabled require one administrator se
 
 | Check | What is reported | What is sent |
 | --- | --- | --- |
-| Release age | Versions published less than 24 hours ago, as blocked | Package names, to `registry.npmjs.org` |
+| Release age | Versions published less than 24 hours ago, as blocked, except [security fixes](#release-age-cooldown) | Package names, to `registry.npmjs.org`; for packages with such a version, names and versions to `api.osv.dev` |
 | Lost provenance | Versions from the last 30 days without the provenance earlier versions had, as blocked | The same request |
 | Known vulnerabilities | Active advisories and malware reports from [OSV](https://osv.dev), listed separately because `tapid install` does not block on them | Package names and versions, to `api.osv.dev` |
 

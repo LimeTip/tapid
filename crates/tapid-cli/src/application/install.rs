@@ -464,6 +464,7 @@ fn load_reporting_config(
         .with_release_age_sink(&overrides.release_age_sink)
         .with_provenance_sink(&overrides.provenance_sink)
         .with_malware_check(&overrides.malware_check)
+        .with_security_fixes(&overrides.security_fixes)
         .with_fix_index(overrides.fix_index.clone()))
 }
 

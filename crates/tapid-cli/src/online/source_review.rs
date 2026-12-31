@@ -312,6 +312,7 @@ mod tests {
             &Default::default(),
             seed,
             config.organization_exceptions(),
+            |_| Vec::new(),
             |resolution, records| review.review(resolution, records),
             |_| {},
             |selected| {

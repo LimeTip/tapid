@@ -31,7 +31,9 @@ pub(crate) struct ExecutionOverrides {
     pub(crate) provenance_sink: crate::registry::ProvenanceSink,
     /// Asks about known malware once per version and collects what the rule did.
     pub(crate) malware_check: super::malware::MalwareCheck,
-    /// Fixed versions from authenticated advisory evidence; empty keeps the fast path closed.
+    /// Asks which versions inside the cooldown fix a serious advisory.
+    pub(crate) security_fixes: super::security_fixes::SecurityFixLookup,
+    /// Fixed versions from authenticated advisory evidence.
     pub(crate) fix_index: tapid_policy::release_age::FixIndex,
 }
 impl ExecutionOverrides {

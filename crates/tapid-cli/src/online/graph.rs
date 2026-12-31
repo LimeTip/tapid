@@ -386,10 +386,12 @@ pub(super) fn resolve_package_graph(
         }
     }
     resolving.set(true);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut fixes = security_fixes::SecurityFixReview::new(registry_config, now);
     let mut sources = source_review::SourceReview {
         config: registry_config,
         locked: &locked_versions,
-        now: time::OffsetDateTime::now_utc().unix_timestamp(),
+        now,
         signer: source_review::registry_signer(registry_config, &configured_origins),
         answers: BTreeMap::new(),
     };
@@ -406,6 +408,7 @@ pub(super) fn resolve_package_graph(
         &preferred,
         seed,
         registry_config.organization_exceptions(),
+        |records| fixes.release(records),
         |resolution, records| sources.review(resolution, records),
         |fetched| progress(crate::application::install::Progress::Metadata(fetched)),
         |selected| {

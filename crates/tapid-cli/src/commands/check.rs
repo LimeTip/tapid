@@ -137,6 +137,9 @@ fn print_findings(path: &str, findings: &LockfileFindings, report: &CheckReport)
             NotChecked::OtherSource => "not recorded as coming from registry.npmjs.org",
             NotChecked::VersionNotFound => "version not found on registry.npmjs.org",
             NotChecked::PublicationTimeUnknown => "publication time unknown",
+            NotChecked::SecurityFixUnknown => {
+                "OSV could not say whether this is a security fix that need not wait"
+            }
             NotChecked::AdvisoryUnsupported => "an advisory could not be evaluated",
         };
         println!("  - {}: not fully checked, {reason}", identity(package));
