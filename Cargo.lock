@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "tapid"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -1775,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-advisories"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "reqwest",
  "semver",
@@ -1820,7 +1820,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-linker"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "proptest",
  "sha2 0.10.9",
@@ -1830,7 +1830,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-lockfile"
-version = "0.0.16"
+version = "0.0.17"
 dependencies = [
  "proptest",
  "serde",
@@ -1856,7 +1856,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-policy"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -1874,7 +1874,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-provenance"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.23.1",
  "der",
@@ -1898,7 +1898,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-registry-client"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "httpdate",
  "reqwest",
@@ -1926,7 +1926,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-resolver"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "proptest",
  "semver",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-runner"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "libc",
  "serde",
@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-security-provider"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "fs4",
  "libc",

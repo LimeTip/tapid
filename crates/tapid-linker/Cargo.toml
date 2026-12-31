@@ -2,7 +2,7 @@
 name = "tapid-linker"
 readme = "README.md"
 description = "Deterministic node_modules layout planning for Tapid"
-version = "0.0.10"
+version = "0.0.11"
 edition.workspace = true
 license.workspace = true
 license-file.workspace = true
