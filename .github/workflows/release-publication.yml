@@ -98,20 +98,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           targets: ${{ matrix.target }}
-      - name: Install pinned cross-compilation tools
-        if: matrix.builder == 'zigbuild'
-        shell: bash
-        run: |
-          set -euo pipefail
-          # zig is unzipped from a SHA-256 pinned download (tools/release/zig-pin.env); no Python or pip runs.
-          # cargo-zigbuild comes from the crates.io checksum plus its own lockfile.
-          . tools/release/zig-pin.env
-          curl --proto '=https' --tlsv1.2 -sSfL "$ZIG_WHEEL_URL" -o "$RUNNER_TEMP/zig.whl"
-          echo "$ZIG_WHEEL_SHA256  $RUNNER_TEMP/zig.whl" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/zig.whl" 'ziglang/*' -d "$RUNNER_TEMP/zig-dist"
-          test "$("$RUNNER_TEMP/zig-dist/ziglang/zig" version)" = "$ZIG_VERSION"
-          cargo install cargo-zigbuild --locked --version 0.25.1 --root "$RUNNER_TEMP/zigbuild"
-          printf '%s\n%s\n' "$RUNNER_TEMP/zig-dist/ziglang" "$RUNNER_TEMP/zigbuild/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         if: matrix.builder == 'zigbuild'
         with:

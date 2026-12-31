@@ -849,6 +849,8 @@ test("cross-build tooling is pinned by hash and the workflows inspect the archiv
   // The release build and the pull request check run the same script.
   const publication = await text(".github/workflows/release-publication.yml");
   assert(publication.includes('tools/release/cross-build.sh "$TARGET" staging'));
+  // The script owns the toolchain setup. A second unzip into the same directory stops on an overwrite prompt.
+  assert(!publication.includes("zig-pin.env"));
   assert(!publication.includes("cargo zigbuild"));
   const check = await text(".github/workflows/release-cross-build-check.yml");
   assert(check.includes("tools/release/cross-build.sh aarch64-apple-darwin"));
