@@ -4247,6 +4247,79 @@ fn install_adds_a_missing_peer_and_replays_it() {
 }
 
 #[test]
+fn install_warns_when_an_indirect_dependency_gets_a_peer_outside_its_range() {
+    let dir = temp_dir("indirect-peer-mismatch");
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"demo","version":"1.0.0","dependencies":{"app":"1.0.0","react":"18.2.0"}}"#,
+    )
+    .unwrap();
+    let fixture = dir.join("registry.json");
+    let artifact = "base64:H4sIAGAyj2oC/+3NsQoCMQyA4c4+hWSWmki5wbcpUg8V2+OqLuK7W3U4cBYR/L/lT7JkiJtD7NNyeNXva8nuw7TpQni2ea9qsGl+3M26lbm5ui8411Mc23v3n66S4zHJWralyEIuaay7kttuXr3KbeYAAAAAAAAAAAAAAAAAAL/oDtGfbE0AKAAA";
+    let integrity = "sha512-Z12EKCpZh3kuBL3pKV8o2ZuPciIuehb1HyMTRvu6Al6OCWioeFUYjtqd4t0Hr2/7GRSqyuzJ99duHhJSIFKIZQ==";
+    let package = |name: &str, version: &str| {
+        serde_json::json!({
+            "registry": "https://registry.npmjs.org", "name": name, "version": version,
+            "integrity": integrity, "artifact": artifact,
+        })
+    };
+    let mut app = package("app", "1.0.0");
+    app["dependencies"] = serde_json::json!({"plugin": "^1.0.0", "react": "^18.0.0"});
+    let mut plugin = package("plugin", "1.0.0");
+    plugin["peerDependencies"] = serde_json::json!({"react": "^19.0.0"});
+    fs::write(
+        &fixture,
+        serde_json::json!({"packages": [
+            app, plugin, package("react", "18.2.0"), package("react", "19.0.0"),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let store = dir.join("store");
+    let store = store.to_str().unwrap();
+    let online = [
+        "--store-dir",
+        store,
+        "--registry-fixture",
+        fixture.to_str().unwrap(),
+    ];
+
+    let output = run(&dir, &[&["--json", "install"], &online[..]].concat());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{result}");
+    assert_eq!(
+        result["warnings"],
+        serde_json::json!(["PEER_DEPENDENCY_MISMATCH"])
+    );
+    assert_eq!(
+        result["warning_details"],
+        serde_json::json!([{
+            "code": "PEER_DEPENDENCY_MISMATCH",
+            "package": {"source": "https://registry.npmjs.org", "name": "plugin", "version": "1.0.0"},
+            "peer": "react",
+            "requirement": "^19.0.0",
+            "provider": {"source": "https://registry.npmjs.org", "name": "react", "version": "18.2.0"},
+        }])
+    );
+    let lock = fs::read_to_string(dir.join("tapid.lock")).unwrap();
+    assert!(lock.contains("|plugin@1.0.0|peer=name=react;version=18.2.0|"));
+    assert!(!lock.contains("react@19.0.0"));
+
+    fs::remove_dir_all(dir.join("node_modules")).unwrap();
+    let replay = run(
+        &dir,
+        &["install", "--offline", "--frozen", "--store-dir", store],
+    );
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(fs::read_to_string(dir.join("tapid.lock")).unwrap(), lock);
+    cleanup(dir);
+}
+
+#[test]
 fn a_missing_peer_never_replaces_a_workspace_package_of_the_same_name() {
     let dir = temp_dir("automatic-peer-workspace-name");
     fs::write(

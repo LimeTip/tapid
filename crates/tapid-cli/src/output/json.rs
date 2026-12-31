@@ -130,10 +130,10 @@ fn envelope(operation: &str, outcome: &str, changes: Option<&OperationOutcome>) 
                 }),
                 Warning::PeerDependencyMismatch(conflict) => json!({
                     "code": warning.code(),
-                    "package": conflict.package.to_string(),
+                    "package": package_identity(&conflict.package),
                     "peer": conflict.peer.as_str(),
                     "requirement": conflict.requirement,
-                    "provider": conflict.provider.to_string(),
+                    "provider": package_identity(&conflict.provider),
                 }),
                 Warning::UpdateGraphChange { package, reason } => {
                     json!({"code": warning.code(), "package": package, "reason": reason})
@@ -203,6 +203,11 @@ fn lifecycle_report(report: &crate::application::outcome::LifecycleReport) -> Va
                 "hooks": hooks.into_iter().map(|h| json!({"hook": h.hook, "authorization": h.authorization,
                     "disposition": h.disposition, "reason": h.reason})).collect::<Vec<_>>()})
         }).collect::<Vec<_>>()})
+}
+
+fn package_identity(id: &tapid_registry_client::RegistryPackageId) -> Value {
+    json!({"source": id.registry.to_string(), "name": id.name.as_str(),
+        "version": id.version.to_string()})
 }
 
 fn lifecycle_identity(identity: &crate::application::outcome::LifecycleIdentity) -> Value {
