@@ -2,7 +2,7 @@
 name = "tapid-runner"
 readme = "README.md"
 description = "Policy-aware package execution foundations for Tapid"
-version = "0.0.10"
+version = "0.0.11"
 edition.workspace = true
 license.workspace = true
 license-file.workspace = true
@@ -14,7 +14,7 @@ authors.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 sha2 = "0.10"
 tapid-core = { version = "0.0.8", path = "../tapid-core" }
-tapid-policy = { version = "0.0.6", path = "../tapid-policy" }
+tapid-policy = { version = "0.0.7", path = "../tapid-policy" }
 toml = "1.1.5"
 
 [target.'cfg(windows)'.dependencies]
