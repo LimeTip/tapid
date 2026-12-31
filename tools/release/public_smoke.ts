@@ -21,9 +21,24 @@ export type SmokeIdentity = {
 type Options = { tag?: string; releaseId?: string; commit?: string; runnerSha: string; run: string; platforms: string[];
   expectedLatest?: { tag: string; commit: string }; expectedSelectedCommit?: string };
 type PublicFetch = (url: string, options: RequestInit) => Promise<Response>;
+type Clock = { now(): number; sleep(ms: number): Promise<void> };
+const systemClock: Clock = { now: Date.now, sleep: ms => new Promise(done => setTimeout(done, ms)) };
+/** GitHub limits anonymous API requests per address and hour, and hosted runners share addresses. */
+const RATE_LIMIT_BUDGET_MS = 61 * 60_000;
+class PublicEndpointError extends Error {
+  readonly retryAfterMs?: number;
+  constructor(response: Response, now: number) {
+    super(`public endpoint unavailable: ${response.status}`);
+    if (response.status !== 403 && response.status !== 429) return;
+    const retryAfter = response.headers.get('retry-after'), reset = response.headers.get('x-ratelimit-reset');
+    const seconds = /^\d{1,6}$/.test(retryAfter ?? '') ? Number(retryAfter)
+      : response.headers.get('x-ratelimit-remaining') === '0' && /^\d{1,12}$/.test(reset ?? '') ? Math.max(0, Number(reset) - now / 1000) : undefined;
+    if (seconds !== undefined) this.retryAfterMs = Math.ceil(seconds) * 1000 + 5_000;
+  }
+}
 
 /** Every hop is HTTPS and credential-free; the deadline also bounds body reads. */
-async function publicResponse(url: string, fetcher: PublicFetch, timeout: number, headers?: HeadersInit): Promise<Response> {
+async function publicResponse(url: string, fetcher: PublicFetch, timeout: number, headers?: HeadersInit, clock = systemClock): Promise<Response> {
   const signal = AbortSignal.timeout(timeout);
   for (let hop = 0; hop <= 3; hop++) {
     const parsed = new URL(url);
@@ -39,14 +54,28 @@ async function publicResponse(url: string, fetcher: PublicFetch, timeout: number
     }
     if (!response.ok || !response.body) {
       await response.body?.cancel();
-      throw Error(`public endpoint unavailable: ${response.status}`);
+      throw new PublicEndpointError(response, clock.now());
     }
     return response;
   }
   throw Error('public redirect limit exceeded');
 }
-async function publicJson(path: string, fetcher: PublicFetch): Promise<any> {
-  const response = await publicResponse(`https://api.github.com/repos/LimeTip/tapid/${path}`, fetcher, 30_000, { accept: 'application/vnd.github+json' });
+async function publicMetadata(path: string, fetcher: PublicFetch, clock: Clock): Promise<Response> {
+  let budget = RATE_LIMIT_BUDGET_MS;
+  while (true) {
+    try {
+      return await publicResponse(`https://api.github.com/repos/LimeTip/tapid/${path}`, fetcher, 30_000, { accept: 'application/vnd.github+json' }, clock);
+    } catch (error) {
+      const wait = error instanceof PublicEndpointError ? error.retryAfterMs : undefined;
+      if (wait === undefined || wait > budget) throw error;
+      budget -= wait;
+      console.error(`GitHub's anonymous rate limit is used up; waiting ${Math.ceil(wait / 1000)} seconds`);
+      await clock.sleep(wait);
+    }
+  }
+}
+async function publicJson(path: string, fetcher: PublicFetch, clock: Clock): Promise<any> {
+  const response = await publicMetadata(path, fetcher, clock);
   const chunks: Uint8Array[] = []; let size = 0;
   const reader = response.body!.getReader();
   try {
@@ -70,7 +99,7 @@ function commit(value: unknown): asserts value is string {
 function releaseProtocol(value: string): PublicReleaseIdentity['protocol'] {
   return compareStableVersions(value.slice(1), '0.0.10')! > 0 ? 'record-v1' : 'legacy';
 }
-async function identity(metadata: any, fetcher: PublicFetch): Promise<PublicReleaseIdentity> {
+async function identity(metadata: any, fetcher: PublicFetch, clock: Clock): Promise<PublicReleaseIdentity> {
   tag(metadata.tag_name);
   if (metadata.draft !== false || metadata.prerelease !== false || !Number.isSafeInteger(metadata.id) || metadata.id <= 0) throw Error('release must be public stable');
   if (metadata.immutable !== true) throw Error('release must be immutable');
@@ -84,21 +113,21 @@ async function identity(metadata: any, fetcher: PublicFetch): Promise<PublicRele
     if (typeof asset.name !== 'string' || !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > max) throw Error('invalid public asset');
   }
   if (protocol === 'record-v1' && JSON.stringify(metadata.assets.map((a: any) => a.name).sort()) !== JSON.stringify(expectedAssets(metadata.tag_name, omittedFromNames(metadata.tag_name.slice(1), metadata.assets.map((a: any) => a.name))))) throw Error('public asset inventory mismatch');
-  const source = await publicJson(`commits/${metadata.tag_name}`, fetcher);
+  const source = await publicJson(`commits/${metadata.tag_name}`, fetcher, clock);
   commit(source.sha);
   return { tag: metadata.tag_name, releaseId: metadata.id, commit: source.sha, protocol,
     assets: metadata.assets.map(({ id, name, size }: any) => ({ id, name, size })) };
 }
-export async function capturePublicIdentity(options: Options, fetcher: PublicFetch = fetch): Promise<SmokeIdentity> {
+export async function capturePublicIdentity(options: Options, fetcher: PublicFetch = fetch, clock = systemClock): Promise<SmokeIdentity> {
   commit(options.runnerSha);
   if (!/^\d+\/\d+$/.test(options.run) || !options.platforms.length || options.platforms.some(p => !['Linux', 'macOS', 'Windows'].includes(p)) || new Set(options.platforms).size !== options.platforms.length) throw Error('invalid smoke run identity');
   if (options.tag) tag(options.tag);
-  const latest = await identity(await publicJson('releases/latest', fetcher), fetcher);
+  const latest = await identity(await publicJson('releases/latest', fetcher, clock), fetcher, clock);
   let selected = latest;
   if (options.tag && options.tag !== latest.tag) {
-    const metadata = await publicJson(`releases/tags/${options.tag}`, fetcher);
+    const metadata = await publicJson(`releases/tags/${options.tag}`, fetcher, clock);
     if (metadata.tag_name !== options.tag) throw Error('selected public tag mismatch');
-    selected = await identity(metadata, fetcher);
+    selected = await identity(metadata, fetcher, clock);
   }
   if ((options.releaseId || options.commit) && (options.releaseId !== String(selected.releaseId) || options.commit !== selected.commit)) throw Error('coordinator public identity mismatch');
   if ((options.expectedLatest && (options.expectedLatest.tag !== latest.tag || options.expectedLatest.commit !== latest.commit)) ||
@@ -259,6 +288,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     report.status = 'failed';
     // Do not record transport headers, environment variables, or signed redirect URLs.
     report.failure = error instanceof Error ? error.message.slice(0, 2048) : 'public validation failed';
+    console.error(`public readback failed: ${report.failure}`);
     process.exitCode = 1;
   } finally { await writeFile(reportPath, JSON.stringify(report, null, 2)); }
 }

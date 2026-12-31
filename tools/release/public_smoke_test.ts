@@ -23,6 +23,32 @@ test('empty selection captures one public stable identity for selected and lates
   strictEqual(result.selected.commit, sha);
   strictEqual(api.urls.length, 2);
 });
+test('public metadata waits for the shared anonymous rate limit to reset', async () => {
+  const api = transport();
+  const waits: number[] = [];
+  const now = 1_000_000_000_000;
+  const refusals = [
+    new Response('{}', { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now / 1000 + 120) } }),
+    new Response('{}', { status: 429, headers: { 'retry-after': '30' } }),
+  ];
+  const clock = { now: () => now, sleep: async (ms: number) => { waits.push(ms); } };
+  const options = { runnerSha: sha, run: '123/1', platforms: ['Linux', 'Windows'] };
+  const result = await capturePublicIdentity(options, async (url, init) => refusals.shift() ?? api.fetch(url, init), clock);
+  strictEqual(result.latest.tag, 'v1.2.3');
+  deepStrictEqual(waits, [125_000, 35_000]);
+
+  // A refusal that is not a rate limit, or a wait past one hourly window, still fails at once.
+  for (const headers of [{}, { 'x-ratelimit-remaining': '7', 'x-ratelimit-reset': String(now / 1000 + 60) },
+    { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now / 1000 + 7200) }, { 'retry-after': 'soon' }]) {
+    waits.length = 0;
+    await rejects(capturePublicIdentity(options, async () => new Response('{}', { status: 403, headers }), clock), /unavailable: 403/);
+    deepStrictEqual(waits, []);
+  }
+  // A limit that never clears does not wait forever.
+  waits.length = 0;
+  await rejects(capturePublicIdentity(options, async () => new Response('{}', { status: 429, headers: { 'retry-after': '1500' } }), clock), /unavailable: 429/);
+  deepStrictEqual(waits, [1_505_000, 1_505_000]);
+});
 test('public identity fails closed for invalid inventory and release state', async () => {
   for (const metadata of [
     { ...release(), draft: true }, { ...release(), prerelease: true },
