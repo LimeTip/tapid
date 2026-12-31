@@ -420,6 +420,14 @@ pub(super) fn resolve_package_graph(
         .collect::<BTreeSet<PackageRecordKey>>();
     let (shared_overrides, overrides_everywhere) =
         nested_overrides::split_shared(&nested, &overrides);
+    let ignore_peers = super::npmrc::legacy_peer_deps(project);
+    let prepare = |record: &mut PackageRecord, active: &nested_overrides::Active| {
+        nested_overrides::apply(record, &shared_overrides, active);
+        if ignore_peers {
+            record.peer_dependencies.clear();
+            record.optional_peer_dependencies.clear();
+        }
+    };
     let (resolution, (records, candidate_exclusions)) =
         nested_overrides::settle(&nested, |active| {
             resolution::resolve_with_preferences(
@@ -429,7 +437,7 @@ pub(super) fn resolve_package_graph(
                 |registry, name| {
                     let mut records = fetch_records(registry, name)?;
                     for record in &mut records {
-                        nested_overrides::apply(record, &shared_overrides, active);
+                        prepare(record, active);
                     }
                     Ok(records)
                 },
@@ -437,7 +445,7 @@ pub(super) fn resolve_package_graph(
                 seed.iter()
                     .cloned()
                     .map(|mut record| {
-                        nested_overrides::apply(&mut record, &shared_overrides, active);
+                        prepare(&mut record, active);
                         record
                     })
                     .collect(),

@@ -3181,6 +3181,45 @@ fn a_folder_dependency_is_linked_replayed_and_removed() {
 }
 
 #[test]
+fn legacy_peer_deps_in_npmrc_ignores_peers_of_installed_packages() {
+    let dir = temp_dir("legacy-peer-deps");
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"demo","version":"1.0.0","dependencies":{"is-char":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let mut registry: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/npm-aliases.json")).unwrap();
+    let mut package = registry["packages"][0].clone();
+    package["name"] = "is-char".into();
+    package["version"] = "1.0.0".into();
+    named_archives::set_named_archive(&mut package);
+    package["dependencies"] = serde_json::json!({});
+    package["peerDependencies"] = serde_json::json!({"not-published": "^1"});
+    registry["packages"] = serde_json::json!([package]);
+    let fixture = dir.join("registry.json");
+    fs::write(&fixture, registry.to_string()).unwrap();
+    let store = dir.join("store");
+    let install = |extra: &[&str]| {
+        let common = ["install", "--store-dir", store.to_str().unwrap()];
+        run(&dir, &[&common, extra].concat())
+    };
+    let online = ["--registry-fixture", fixture.to_str().unwrap()];
+
+    assert!(!install(&online).status.success());
+    fs::write(dir.join(".npmrc"), "legacy-peer-deps=true\n").unwrap();
+    for arguments in [&online[..], &["--frozen", "--offline"]] {
+        let output = install(arguments);
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    cleanup(dir);
+}
+
+#[test]
 fn a_nested_override_is_installed_and_replayed() {
     let dir = temp_dir("nested-override");
     let artifact = "base64:H4sIAGAyj2oC/+3NsQoCMQyA4c4+hWSWmki5wbcpUg8V2+OqLuK7W3U4cBYR/L/lT7JkiJtD7NNyeNXva8nuw7TpQni2ea9qsGl+3M26lbm5ui8411Mc23v3n66S4zHJWralyEIuaay7kttuXr3KbeYAAAAAAAAAAAAAAAAAAL/oDtGfbE0AKAAA";

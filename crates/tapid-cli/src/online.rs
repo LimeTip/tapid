@@ -18,6 +18,7 @@ pub(crate) use locked_rules::{PublicNpmRules, check_public_npm};
 mod npm_import;
 pub(crate) use npm_import::{fetch_imported, imported_workspace_manifests};
 mod nested_overrides;
+mod npmrc;
 mod resolution;
 mod update;
 #[cfg(test)]

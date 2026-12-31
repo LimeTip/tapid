@@ -210,8 +210,15 @@ mod tests {
     use super::super::tests::named_record;
     use super::*;
 
+    /// A name, a version and its dependencies.
+    type Package = (
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+    );
+
     /// Returns the selected version of each `parent>dependency` edge.
-    fn edges(manifest: &str, packages: &[(&str, &str, &[(&str, &str)])]) -> Vec<String> {
+    fn edges(manifest: &str, packages: &[Package]) -> Vec<String> {
         let manifest = PackageManifest::parse(manifest).unwrap();
         let rules = manifest_nested_overrides(&manifest).unwrap();
         let everywhere = manifest_overrides(&manifest).unwrap();
@@ -247,7 +254,7 @@ mod tests {
         edges
     }
 
-    const GLOB: [(&str, &str, &[(&str, &str)]); 7] = [
+    const GLOB: [Package; 7] = [
         ("mocha", "10.0.0", &[("glob", "^8")]),
         ("mocha", "11.0.0", &[("glob", "^8")]),
         ("other", "1.0.0", &[("glob", "^7")]),
@@ -338,7 +345,7 @@ mod tests {
     #[test]
     fn graphs_that_select_each_other_still_settle() {
         // The override selects a glob without `inner`, which carries the overridden edge.
-        let packages: [(&str, &str, &[(&str, &str)]); 5] = [
+        let packages: [Package; 5] = [
             ("mocha", "11.0.0", &[("inner", "*"), ("other", "*")]),
             ("other", "1.0.0", &[]),
             ("inner", "1.0.0", &[("glob", "^8")]),

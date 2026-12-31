@@ -882,7 +882,7 @@ mod tests {
         let project = TempProject::new("folder-dependencies").unwrap();
         let manifest = |path: &str, text: &str| {
             project
-                .write(&format!("{path}package.json"), text.as_bytes())
+                .write(format!("{path}package.json"), text.as_bytes())
                 .unwrap();
         };
         let discover = |dependencies: &str| {
