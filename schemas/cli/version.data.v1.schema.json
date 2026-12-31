@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://tapid.dev/schemas/cli/version.data.v1.schema.json","title":"`data` of the version result","type":"object","required":["name","version"],"properties":{"name":{"const":"tapid"},"version":{"type":"string","minLength":1}}}

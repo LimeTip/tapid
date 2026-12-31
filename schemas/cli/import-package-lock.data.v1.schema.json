@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://tapid.dev/schemas/cli/import-package-lock.data.v1.schema.json","title":"`data` of `import-package-lock` success","type":"object","required":["format","verification"],"properties":{"format":{"const":"npm_v3"},"verification":{"const":"pending"}}}

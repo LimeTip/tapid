@@ -22,6 +22,19 @@ const step = (section: string, name: string) => {
   return matches[0];
 };
 
+// GitHub rejects a workflow that repeats a job name, and a called release workflow only shows that at release time.
+test('no workflow repeats a job name', async () => {
+  const names = (await readdir(new URL('../../.github/workflows/', import.meta.url))).filter(name => /\.ya?ml$/.test(name));
+  assert(names.includes('release-publication.yml'));
+  for (const name of names) {
+    // The jobs mapping ends at the next top-level key.
+    const jobs = (await source(`.github/workflows/${name}`)).split(/^jobs:\n/m)[1]?.split(/^[A-Za-z]/m)[0];
+    assert(jobs, `${name} has no jobs`);
+    const found = [...jobs.matchAll(/^  ([A-Za-z_][\w-]*):/gm)].map(match => match[1].toLowerCase());
+    assert.deepEqual(found, [...new Set(found)], `${name} repeats a job name`);
+  }
+});
+
 test('release contracts use a verified PowerShell runtime before executing tests', async () => {
   const owner = job(await workflow('ci'), 'release-contract');
   const provision = step(owner, 'Provision verified PowerShell');
@@ -493,7 +506,7 @@ function assertWindowsHandoff(ci: string) {
   assert.doesNotMatch(download + verify, /\n        if:/);
   const fixture = verifier.slice(verifier.indexOf('      - name: Install and reject archive fixtures'));
   // Fixture snapshot includes the TypeScript signer; installer/security assertions and cleanup are retained.
-  assert.equal(createHash('sha256').update(fixture).digest('hex'), '3fa2d311751b9ef3a8d66ed82e627051e7e10d5bb7620e00bb22b4771debaaca');
+  assert.equal(createHash('sha256').update(fixture).digest('hex'), '8959ca12e3bdab0a2c698f94bb45418de970fce8d769e2bbd93bb9a7dd44b4ea');
 }
 
 test('Windows-only consumer handoff retains real verifier and same-attempt fail-closed ownership', async () => {
@@ -670,4 +683,16 @@ test('stable consumer shell gate rejects failure cancellation skipped abandoned 
   for (const result of ['failure', 'cancelled', 'skipped', 'abandoned', '']) {
     await assert.rejects(execFileAsync('bash', ['-c', command], { env: { CONSUMER_RESULT: result } }));
   }
+});
+
+test('architecture lane provisions Cargo before fixtures and retains the repository check', async () => {
+  const owner = job(await workflow('ci'), 'release-contract');
+  const rust = step(owner, 'Install Rust toolchain');
+  assert.match(rust, /uses: dtolnay\/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable/);
+  const fixtures = step(owner, 'Test release helpers and workflows');
+  assert.match(fixtures, /run: node --experimental-strip-types --test tools\/check_architecture_test\.ts tools\/release\/\*_test\.ts/);
+  const check = step(owner, 'Check source architecture');
+  assert.match(check, /run: node --experimental-strip-types tools\/check_architecture\.ts/);
+  assert(owner.indexOf(rust) < owner.indexOf(fixtures));
+  assert(owner.indexOf(fixtures) < owner.indexOf(check));
 });

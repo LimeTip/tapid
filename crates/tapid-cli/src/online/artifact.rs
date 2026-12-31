@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct ArtifactFetcher<'a> {
     pub(super) store: &'a Store,
     pub(super) config: &'a crate::registry::RegistryConfig,
-    pub(super) transports: BTreeMap<(String, String), HttpsTransport>,
+    pub(super) transports: super::routing::TransportCache,
     pub(super) allowed_origins: Vec<String>,
 }
 

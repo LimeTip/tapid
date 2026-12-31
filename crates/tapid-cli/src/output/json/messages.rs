@@ -29,6 +29,12 @@ pub(super) fn for_code(code: &str) -> &'static str {
             "tapid.lock does not match package.json. Run install to update it."
         }
         "LOCK_WORKSPACE_MISMATCH" => "tapid.lock does not match the workspace layout.",
+        "NPM_LOCKFILE_INVALID" => "An npm lockfile is invalid. It was not checked.",
+        "NPM_LOCKFILE_MISSING" => "No npm lockfile was found. Nothing was checked.",
+        "NPM_LOCKFILE_UNREADABLE" => "An npm lockfile cannot be read. It was not checked.",
+        "NPM_LOCKFILE_UNSUPPORTED" => {
+            "An npm lockfile uses an unsupported lockfileVersion. It was not checked."
+        }
         "REGISTRY_CONFIGURATION_INVALID" => "The registry configuration is invalid.",
         "REGISTRY_AUTH_MISSING" => "A registry requires credentials that are not configured.",
         "REGISTRY_METADATA_INVALID" => "A registry returned metadata that failed validation.",

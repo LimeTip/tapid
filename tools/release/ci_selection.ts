@@ -1,6 +1,9 @@
 // Chooses which CI lanes a pull request needs from the files it changes.
 // Main pushes, manual runs and the full-ci label always select every lane.
 // Unknown paths select every lane, so a new file can only make CI do more.
+// macOS lanes never enter nativeOs or consumerOs: hosted macOS runners can be
+// unavailable for days, so they run in the separate CI macOS workflow and
+// neither CI gate nor release preflight waits for them.
 import { appendFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -12,6 +15,8 @@ export type Selection = Lanes & {
   extended: boolean;
   nativeOs: string[];
   consumerOs: string[];
+  /** The CI macOS workflow runs its native and consumer lanes when this is true. */
+  macosLanes: boolean;
   release: boolean;
 };
 
@@ -55,7 +60,7 @@ export function selectCi(paths: string[], { event, draft, fullLabel }: CiEvent):
   if (pullRequest && paths.length === 0) Object.assign(lanes, all);
   // Draft pull requests keep the Ubuntu lane and cheap compile checks only.
   const native = { linux: lanes.linux && !(pullRequest && draft), macos: lanes.macos && !(pullRequest && draft), windows: lanes.windows && !(pullRequest && draft) };
-  const consumerOs = [native.linux && 'ubuntu-latest', native.macos && 'macos-latest', native.windows && 'windows-latest'].filter((os): os is string => Boolean(os));
+  const consumerOs = [native.linux && 'ubuntu-latest', native.windows && 'windows-latest'].filter((os): os is string => Boolean(os));
   return {
     full: full && !(pullRequest && draft),
     rust: lanes.rust,
@@ -64,6 +69,7 @@ export function selectCi(paths: string[], { event, draft, fullLabel }: CiEvent):
     ...native,
     nativeOs: ['ubuntu-latest', ...consumerOs.filter(os => os !== 'ubuntu-latest')],
     consumerOs,
+    macosLanes: native.macos,
     // Both ARM release targets build when either Linux or Windows is selected.
     release: native.linux || native.windows,
   };
@@ -86,6 +92,7 @@ async function main() {
     `linux=${selected.linux}`, `macos=${selected.macos}`, `windows=${selected.windows}`,
     `native_os=${JSON.stringify(selected.nativeOs)}`,
     `consumer=${selected.consumerOs.length > 0}`, `consumer_os=${JSON.stringify(selected.consumerOs)}`,
+    `macos_lanes=${selected.macosLanes}`,
     `release=${selected.release}`,
   ];
   await appendFile(output, `${lines.join('\n')}\n`);

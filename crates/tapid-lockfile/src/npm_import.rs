@@ -4,9 +4,11 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use tapid_core::{ArtifactDigest, PackageIntegrity, PackageName, PackageVersion};
 
+mod inventory;
 mod json;
 mod parse;
 mod workspace;
+pub use inventory::{NpmInventoryError, NpmLockInventory, NpmLockedPackage};
 pub use parse::NpmImportError;
 
 /// Imported locks retain npm placement and constraints until and after verification.

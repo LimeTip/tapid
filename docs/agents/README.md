@@ -11,6 +11,7 @@ the executable reference for the import, install and edit sequence.
 | Read | When |
 | --- | --- |
 | This page | First contact: contract, quick start, the decision loop |
+| [Bootstrap recipes](../agent-bootstrap.md) | Installing one approved release for a single isolated task |
 | [Command cheat sheet](commands.md) | Choosing a command; its JSON support, side effects, exit statuses and retry classes |
 | [Failure reasons](failures.md) | A result has `outcome: failure` or `partial`, or `tapid run` refused to start |
 | [Audit](audit.md) | Checking locked packages against advisories, or interpreting audit exit 3 |

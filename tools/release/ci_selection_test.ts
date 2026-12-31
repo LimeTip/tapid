@@ -58,8 +58,11 @@ test('ready pull requests run only the lanes their changes select', () => {
   assert.equal(windows.extended, true); assert.equal(windows.linux, false); assert.equal(windows.macos, false);
 
   const shared = selectCi(['docs/testing.md', 'crates/tapid-core/src/lib.rs'], ready);
-  assert.deepEqual(shared.nativeOs, ['ubuntu-latest', 'macos-latest', 'windows-latest']);
-  assert.deepEqual(shared.consumerOs, ['ubuntu-latest', 'macos-latest', 'windows-latest']);
+  // macOS runs in its own workflow, so neither list can make CI gate wait for a Mac runner.
+  assert.deepEqual(shared.nativeOs, ['ubuntu-latest', 'windows-latest']);
+  assert.deepEqual(shared.consumerOs, ['ubuntu-latest', 'windows-latest']);
+  assert.equal(shared.macosLanes, true);
+  assert.equal(selectCi(['docs/testing.md'], ready).macosLanes, false);
   assert.equal(shared.release, true);
   assert.equal(selectCi(['crates/tapid-runner/src/macos_restricted.rs'], ready).release, false);
   assert.equal(shared.full, false);
@@ -75,7 +78,8 @@ test('main, manual runs, the full-ci label and an empty diff run everything; dra
   ]) {
     const selected = selectCi(['docs/testing.md'], event);
     assert.equal(selected.full, true, event.event);
-    assert.deepEqual(selected.nativeOs, ['ubuntu-latest', 'macos-latest', 'windows-latest']);
+    assert.deepEqual(selected.nativeOs, ['ubuntu-latest', 'windows-latest']);
+    assert.equal(selected.macosLanes, true, event.event);
   }
   assert.equal(selectCi([], ready).full, true, 'an unknown diff must not skip anything');
   const draft = selectCi(['crates/tapid-core/src/lib.rs'], { ...ready, draft: true });
@@ -103,6 +107,7 @@ test('command writes GitHub outputs from the changed paths and event', async () 
     assert(lines.includes('consumer=true'));
     assert(lines.includes('windows=true'));
     assert(lines.includes('macos=false'));
+    assert(lines.includes('macos_lanes=false'));
     assert(lines.includes('extended=false'));
     assert(lines.includes('release=true'));
     await assert.rejects(execFileAsync(process.execPath, ['--experimental-strip-types', new URL('./ci_selection.ts', import.meta.url).pathname], {

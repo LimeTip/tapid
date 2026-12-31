@@ -116,6 +116,14 @@ pub(super) fn parse(bytes: &[u8], target: &str) -> Result<ReleaseRecord, Error> 
     selected.ok_or_else(|| Error::TargetNotFound(target.into()))
 }
 
+/// The version in a record's header. Call it only on a record whose signature has been verified.
+pub(super) fn version(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let header: Vec<_> = text.lines().next()?.split('\t').collect();
+    (header.len() == 2 && header[0] == "tapid-release-v1" && stable_version(header[1]))
+        .then(|| header[1].to_owned())
+}
+
 pub(super) fn signature_url(record_url: &str) -> String {
     format!("{record_url}.sig")
 }

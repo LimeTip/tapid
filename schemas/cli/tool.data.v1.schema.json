@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/tool.data.v1.schema.json",
+  "title": "`data` of tool install, list, update and remove",
+  "type": "object",
+  "required": ["tools", "bin_dir"],
+  "properties": {
+    "bin_dir": {"type": "string"},
+    "tools": {"type": "array", "items": {"type": "object", "required": ["name", "version", "requirement", "environment", "lockfile", "commands"], "properties": {"name": {"type": "string"}, "version": {"type": "string"}, "requirement": {"type": "string"}, "environment": {"type": "string"}, "lockfile": {"type": "string"}, "commands": {"type": "array", "items": {"type": "object", "required": ["name", "target"], "properties": {"name": {"type": "string"}, "target": {"type": "string"}}}}}}}
+  }
+}

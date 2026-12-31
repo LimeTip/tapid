@@ -104,6 +104,7 @@ A shared type belongs in `tapid-core` only when it is a stable domain value with
 - `tapid-advisories`: offline matching of caller-supplied public OSV advisory
   snapshots against exact npm-registry versions. Results are unauthenticated and
   labelled as such; origin applicability stays with the caller. See ADR 0014.
+- `tapid-provenance`: offline verification of npm SLSA provenance bundles against a pinned Sigstore root. No I/O. See ADR 0017.
 - `tapid-transparency`: append-only transparency records and verification foundations.
 - `tapid-test-support`: fixtures, fake registries, adversarial inputs, and shared test utilities. Production crates must not depend on it.
 
@@ -208,7 +209,15 @@ Registry transport remains a real I/O seam, separate from local verified storage
 
 Consequential, cross-cutting, or difficult-to-reverse decisions require an ADR in `docs/adr/`. An ADR records context, decision, alternatives, consequences, and enforcement or follow-up.
 
-Node.js 22.7.0 or later is required. `node --experimental-strip-types tools/check_architecture.ts` scans tracked production Rust files. Tests and top-level generated or build output trees are excluded, while ordinary production modules named `build` or `generated` remain in scope. Eight hundred physical lines is an advisory review trigger, not a pass/fail rule. When a file exceeds it, review cohesion, interface depth, change locality, and navigability before deciding whether splitting improves the module. A cohesive file may remain larger without an exception. The checker separately enforces a 100 physical line entrypoint threshold for `crates/tapid-cli/src/main.rs`; a temporary exception must document any existing migration debt.
+Node.js 22.7.0 or later and Cargo are required. `node --experimental-strip-types tools/check_architecture.ts` scans tracked production Rust files. Tests and top-level generated or build output trees are excluded, while ordinary production modules named `build` or `generated` remain in scope. Eight hundred physical lines is an advisory review trigger, not a pass/fail rule. When a file exceeds it, review cohesion, interface depth, change locality, and navigability before deciding whether splitting improves the module. A cohesive file may remain larger without an exception. The checker separately enforces a 100 physical line entrypoint threshold for `crates/tapid-cli/src/main.rs`; a temporary exception must document any existing migration debt.
+
+The same command inspects root workspace declarations with `cargo metadata --manifest-path <root>/Cargo.toml --no-deps --format-version 1 --offline --locked`. Cargo must be able to read the workspace manifests; input failures fail the check. It inspects manifest declarations only: with `--no-deps`, Cargo does not read or validate `Cargo.lock`. It does not compile crates or execute build scripts. For normal and build dependencies:
+
+- Members other than the CLI (`tapid`) and `tapid-test-support` cannot depend on `tapid`.
+- Members other than `tapid-test-support` cannot depend on `tapid-test-support`.
+- `tapid-core` permits only the explicit direct dependency allowlist `base64`, `semver`, and `url`.
+
+Dev dependencies are permitted. All root workspace members are inspected, including non-default members, inactive target declarations, optional dependencies, workspace inheritance, and renamed packages by their underlying package name. The separate `tests/integration` workspace is a test harness outside this production member set. Source-size exceptions cannot waive dependency violations. These checks constrain direct declarations; they do not prove semantic purity, restrict every transitive dependency, or detect standard-library I/O. The existing release-contract CI lane runs both fixture tests and the repository check with an explicitly provisioned Rust toolchain.
 
 When a capability or crate interface changes, update its implementation and focused tests, then update the documentation that describes the changed contract. Update this document when capability ownership or dependency direction changes. Write or supersede an ADR for a consequential decision, not for every interface edit. Private refactors with unchanged contracts do not require documentation churn. Do not expand scaffold crates or `tapid-core` horizontally without an exercised user or protocol behavior.
 

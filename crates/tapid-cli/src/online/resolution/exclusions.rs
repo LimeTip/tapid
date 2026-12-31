@@ -103,6 +103,7 @@ pub(super) fn with_exclusions(
     normalized: &NormalizedRecords,
     registry: &str,
     name: &str,
+    organization: crate::registry::OrganizationExceptions,
 ) -> OperationalError {
     let evidence = candidate_exclusions(normalized, Some((registry, name)));
     if evidence.is_empty() {
@@ -124,6 +125,53 @@ pub(super) fn with_exclusions(
         shown += 1;
     }
     summary.push_str(&format!("; {} omitted", group.total_candidates - shown));
+    // Read the complete state, not the bounded display sample above.
+    let (mut release_age, mut times_unavailable, mut provenance) = (false, false, false);
+    for ((source, package, _), record) in normalized {
+        if (source.as_str(), package.as_str()) != (registry, name) {
+            continue;
+        }
+        if let Err(rejection) = record {
+            match rejection.reason {
+                crate::application::outcome::ExclusionReason::ReleaseAgeCooldown => {
+                    release_age = true;
+                    provenance |= rejection.also_provenance;
+                }
+                crate::application::outcome::ExclusionReason::ReleaseAgeTimesUnavailable => {
+                    times_unavailable = true;
+                }
+                crate::application::outcome::ExclusionReason::ProvenanceDowngrade => {
+                    provenance = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    let exception = |from_organization: bool, rule: &str| {
+        if from_organization {
+            "ask an organization admin to add an exception".to_owned()
+        } else {
+            format!("add an expiring exception to [policy.{rule}] in tapid.toml")
+        }
+    };
+    if times_unavailable {
+        summary.push_str(&format!(
+            "; release age: this package's publication times could not be fetched (response too large), so its new versions are held back. To allow one, {}",
+            exception(organization.release_age, "release-age")
+        ));
+    }
+    if release_age {
+        summary.push_str(&format!(
+            "; release age: versions newer than the cooldown are held back. Wait, or {}",
+            exception(organization.release_age, "release-age")
+        ));
+    }
+    if provenance {
+        summary.push_str(&format!(
+            "; provenance: versions without provenance are held back because an earlier version had it (PROVENANCE_DOWNGRADE). Check the release, or {}",
+            exception(organization.provenance, "provenance")
+        ));
+    }
     error = error.context(summary);
     let context = error.diagnostic.get_or_insert_with(Default::default);
     if context.package.is_none() {

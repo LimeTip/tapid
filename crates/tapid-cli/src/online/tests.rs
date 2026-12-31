@@ -60,6 +60,7 @@ fn fetched_locked_versions_fill_missing_registry_urls_without_changing_pins() {
             |_, _| Ok(vec![fetched.clone(), named_record("plugin", "2.0.0", &[])]),
             &tapid_resolver::ResolutionPreferences::default(),
             vec![pinned.clone(), named_record("dep", "1.0.0", &[])],
+            Default::default(),
             |_| {},
         )
         .unwrap();
@@ -119,6 +120,7 @@ fn fetched_locked_versions_refresh_only_peer_metadata() {
             named_record("dep", "1.0.0", &[]),
             named_record("react", "18.3.0", &[]),
         ],
+        Default::default(),
         |_| {},
     )
     .unwrap();
@@ -228,6 +230,8 @@ fn custom_private_origins_use_the_npm_metadata_protocol() {
         registry.registry().unwrap(),
         &"private-package".parse().unwrap(),
         false,
+        &std::collections::BTreeSet::new(),
+        None,
     )
     .err()
     .unwrap();
@@ -695,6 +699,11 @@ fn named_record(name: &str, version: &str, dependencies: &[(&str, &str)]) -> Pac
         optional_dependencies: BTreeMap::new(),
         platform: PackagePlatform::unrestricted(),
         fixture: false,
+        published_at: None,
+        release_age_hold: ReleaseAgeHold::None,
+        publication_times_unavailable: false,
+        has_attestation: false,
+        provenance_hold: false,
     }
 }
 
@@ -1199,6 +1208,7 @@ fn dist_tag_peers_fetch_metadata_for_locked_root_providers() {
         },
         &tapid_resolver::ResolutionPreferences::default(),
         seed,
+        Default::default(),
         |_| {},
     )
     .unwrap();
@@ -1542,6 +1552,7 @@ fn candidate_exclusions_count_without_retaining_unbounded_history() {
                 |_, _| panic!("seeded observation needs no fetch"),
                 &Default::default(),
                 seed,
+                Default::default(),
                 |_| {},
             )
             .unwrap();
@@ -1616,6 +1627,7 @@ fn terminal_conflict_exclusions_ignore_unrelated_history_and_other_origins() {
             |_, _| Ok(candidates.clone()),
             &Default::default(),
             seed.clone(),
+            Default::default(),
             |_| {},
         )
         .err()
@@ -1684,6 +1696,7 @@ fn candidate_exclusions_keep_primary_reason_and_dependency_category() {
             optional,
             peer,
         ],
+        Default::default(),
         |_| {},
     )
     .unwrap();
@@ -1773,4 +1786,764 @@ fn all_excluded_long_versions_have_bounded_human_summary() {
             serde_json::json!(["version"])
         );
     }
+}
+
+#[test]
+fn metadata_route_mismatch_fails_before_transport_creation() {
+    let config = crate::registry::RegistryConfig::from_toml(
+        "[registries.'@acme']\nurl='https://private.example'\n",
+    )
+    .unwrap();
+    let mut transports = BTreeMap::new();
+    let error = metadata_transport_for_package(
+        &mut transports,
+        &config,
+        &NPM.parse().unwrap(),
+        &"@acme/target".parse().unwrap(),
+        &config.configured_origins(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.kind, ErrorKind::RegistryConfiguration);
+    assert!(error.to_string().contains("registry identity mismatch"));
+    assert!(transports.is_empty());
+}
+
+fn release_age_config(toml: &str) -> crate::registry::RegistryConfig {
+    crate::registry::RegistryConfig::from_toml(toml).unwrap()
+}
+
+fn timed(name: &str, version: &str, published_at: Option<i64>) -> PackageRecord {
+    let mut record = named_record(name, version, &[]);
+    record.published_at = published_at;
+    record
+}
+
+const NOW: i64 = 1_800_000_000;
+
+#[test]
+fn release_age_holds_young_candidates_out_of_resolution() {
+    let config = release_age_config(
+        "[policy.release-age]\nmode='enforce'\nunknown-publication-time='deny'\n",
+    );
+    let mut records = vec![
+        timed("pkg", "1.0.0", Some(NOW - 10 * 86_400)),
+        timed("pkg", "1.1.0", Some(NOW - 3_600)),
+        timed("pkg", "1.2.0", None),
+    ];
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
+    let reasons: Vec<_> = records
+        .iter()
+        .map(|record| normalize_record(record).err().map(|e| e.reason))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            None,
+            Some(crate::application::outcome::ExclusionReason::ReleaseAgeCooldown),
+            Some(crate::application::outcome::ExclusionReason::ReleaseAgeCooldown),
+        ]
+    );
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "pkg".parse().unwrap(),
+        "*".parse().unwrap(),
+    )];
+    let (resolution, _, exclusions) =
+        resolve_with_fetch(&roots, |_, _| Ok(records.clone())).unwrap();
+    assert_eq!(resolution.selected[0].version.to_string(), "1.0.0");
+    assert!(!exclusions.is_empty());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["held_back"], 2);
+}
+
+fn fix_result(name: &str, fixes: &[&str]) -> tapid_protocol::SecurityResultV2 {
+    serde_json::from_value(serde_json::json!({
+        "version":"2",
+        "request":{"version":"2","subject":{"package":{"registry":NPM,"name":name,"version":"1.0.0"},
+            "requestedName":name,"placement":"node_modules/x","peers":{},
+            "platform":{"os":"linux","cpu":"x64","libc":null}},
+            "check":{"kind":"advisory"},"coverage":["advisory"],"audience":{"visibility":"public"}},
+        "issuer":"issuer","sequence":1,"status":"findings","scanner":"s","scannerVersion":"1",
+        "ruleVersion":"1","scope":"package_version","coverage":["advisory"],"sourceRevision":"r",
+        "checkedAt":1,"issuedAt":1,"expiresAt":2,
+        "findings":[{"id":"ADV-1","revision":"1","classification":"advisory","state":"active",
+            "summary":"s","severity":"high","fixes":fixes.iter().map(|v| serde_json::json!({"version":v})).collect::<Vec<_>>()}],
+        "limitations":[]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_project_without_policy_gets_the_built_in_cooldown() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    assert!(config.release_age().is_some());
+    let mut records = vec![
+        timed("pkg", "1.0.0", Some(NOW - 10 * 86_400)),
+        timed("pkg", "1.1.0", Some(NOW - 3_600)),
+        timed("pkg", "1.2.0", None),
+    ];
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    assert!(normalize_record(&records[1]).is_err());
+    // No publication time: allowed, and reported as unchecked rather than passed silently.
+    assert!(normalize_record(&records[2]).is_ok());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["source"], "default");
+    assert_eq!(report["unchecked_count"], 1);
+    assert_eq!(report["held_back"], 1);
+
+    let off = release_age_config("[policy.release-age]\nmode='off'\n");
+    assert!(off.release_age().is_none());
+}
+
+#[test]
+fn an_agent_sees_why_every_candidate_was_held_back_and_how_to_proceed() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![timed("pkg", "1.0.0", Some(NOW - 60))];
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "pkg".parse().unwrap(),
+        "*".parse().unwrap(),
+    )];
+    let error = resolution::resolve_with_fetch_routed_and_overrides(
+        &roots,
+        |parent, _| Ok(parent.clone()),
+        &BTreeMap::new(),
+        |_, _| Ok(records.clone()),
+        |_| {},
+    )
+    .err()
+    .expect("every candidate is held back");
+    let message = error.to_string();
+    assert!(message.contains("release age"), "{message}");
+    assert!(message.contains("tapid.toml"), "{message}");
+    let context = serde_json::to_value(error.diagnostic.as_ref().unwrap()).unwrap();
+    let reasons =
+        context["candidate_exclusions"]["packages"][0]["candidates"][0]["reason_code"].clone();
+    assert_eq!(reasons, "release_age_cooldown");
+}
+
+#[test]
+fn advisory_hints_are_off_by_default_and_never_change_the_hold() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    assert_eq!(
+        config.release_age().unwrap().advisory_hints(),
+        tapid_policy::release_age::AdvisoryHints::Off
+    );
+    let hinted = release_age_config("[policy.release-age]\nmode='enforce'\nadvisory-hints='osv'\n");
+    assert_eq!(
+        hinted.release_age().unwrap().advisory_hints(),
+        tapid_policy::release_age::AdvisoryHints::Osv
+    );
+    // The hint setting does not touch the verdict: a young version is still held back.
+    let mut records = vec![timed("pkg", "1.1.0", Some(NOW - 60))];
+    apply_release_age(&mut records, &hinted, &BTreeSet::new(), NOW);
+    assert!(normalize_record(&records[0]).is_err());
+    assert!(
+        crate::registry::RegistryConfig::from_toml(
+            "[policy.release-age]\nmode='enforce'\nadvisory-hints='unsigned-release'\n"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn versions_whose_times_could_not_be_fetched_are_held_back_and_named() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![timed("pkg", "1.0.0", None), timed("pkg", "1.1.0", None)];
+    for record in &mut records {
+        record.publication_times_unavailable = true;
+    }
+    let locked: BTreeSet<_> = [(
+        records[0].registry.clone(),
+        records[0].name.clone(),
+        records[0].version.clone(),
+    )]
+    .into();
+    apply_release_age(&mut records, &config, &locked, NOW);
+    // The locked version stays; the new one is held back, not passed as unchecked.
+    assert!(normalize_record(&records[0]).is_ok());
+    let rejection = normalize_record(&records[1]).err().unwrap();
+    assert_eq!(
+        rejection.reason,
+        crate::application::outcome::ExclusionReason::ReleaseAgeTimesUnavailable
+    );
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["times_unavailable_count"], 1);
+    assert_eq!(report["unchecked_count"], 0);
+    assert_eq!(
+        report["rejected"][0]["code"],
+        "POLICY_RELEASE_AGE_TIMES_UNAVAILABLE"
+    );
+
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "pkg".parse().unwrap(),
+        "1.1.0".parse().unwrap(),
+    )];
+    let error = resolution::resolve_with_fetch_routed_and_overrides(
+        &roots,
+        |parent, _| Ok(parent.clone()),
+        &BTreeMap::new(),
+        |_, _| Ok(records.clone()),
+        |_| {},
+    )
+    .err()
+    .expect("the only candidate is held back");
+    let message = error.to_string();
+    assert!(
+        message.contains("publication times could not be fetched"),
+        "{message}"
+    );
+    assert!(message.contains("tapid.toml"), "{message}");
+}
+
+#[test]
+fn versions_in_the_existing_lock_are_never_held_back() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![timed("pkg", "1.1.0", Some(NOW - 60))];
+    let locked: BTreeSet<_> = [(
+        records[0].registry.clone(),
+        records[0].name.clone(),
+        records[0].version.clone(),
+    )]
+    .into();
+    apply_release_age(&mut records, &config, &locked, NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["kept_locked"], 1);
+    assert_eq!(report["held_back"], 0);
+}
+
+#[test]
+fn authenticated_fix_evidence_releases_only_the_lowest_fixed_version() {
+    let mut index = tapid_policy::release_age::FixIndex::default();
+    index.add_result(&fix_result("pkg", &["1.0.1"]));
+    let config = crate::registry::RegistryConfig::from_toml("")
+        .unwrap()
+        .with_fix_index(index);
+    let mut records = vec![
+        timed("pkg", "1.0.1", Some(NOW - 60)),
+        // A later version inside the fix range still waits out the cooldown.
+        timed("pkg", "1.0.2", Some(NOW - 60)),
+    ];
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    assert!(normalize_record(&records[1]).is_err());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["fast_path"][0]["version"], "1.0.1");
+}
+
+#[test]
+fn release_age_warn_mode_keeps_candidates_and_off_runs_nothing() {
+    let warn = release_age_config("[policy.release-age]\nmode='warn'\n");
+    let mut records = vec![timed("pkg", "1.1.0", Some(NOW))];
+    apply_release_age(&mut records, &warn, &BTreeSet::new(), NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    let report = serde_json::to_value(warn.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["warned"][0]["version"], "1.1.0");
+
+    let off = release_age_config("[policy.release-age]\nmode='off'\n");
+    assert!(off.release_age().is_none());
+    assert!(off.release_age_report().is_none());
+}
+
+#[test]
+fn release_age_flag_layer_cannot_weaken_committed_policy_when_unattended() {
+    use tapid_policy::release_age::{Invocation, Overlay};
+    let mut config = release_age_config("[policy.release-age]\nmode='enforce'\n");
+    let weaken = Overlay {
+        bypasses: vec![("pkg".into(), "1.1.0".into(), "because".into())],
+        ..Overlay::default()
+    };
+    assert!(
+        config
+            .layer_release_age(&weaken, Invocation::Unattended)
+            .is_err()
+    );
+    assert!(
+        config
+            .layer_release_age(&weaken, Invocation::Interactive)
+            .is_ok()
+    );
+    let mut records = vec![timed("pkg", "1.1.0", Some(NOW))];
+    apply_release_age(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(normalize_record(&records[0]).is_ok());
+    let report = serde_json::to_value(config.release_age_report().unwrap()).unwrap();
+    assert_eq!(report["bypasses"][0]["source"], "flag");
+    assert_eq!(report["bypasses"][0]["reason"], "because");
+}
+
+#[test]
+fn release_age_configuration_rejects_unknown_fields_and_bad_values() {
+    for bad in [
+        "[policy.release-age]\nmode='enforce'\nextra=1\n",
+        "[policy.release-age]\nmode='maybe'\n",
+        "[policy.release-age]\nmode='enforce'\ncooldown-seconds=0\n",
+        "[policy.release-age]\nmode='enforce'\n[[policy.release-age.exceptions]]\npackage='a'\nversion='^1'\nreason='r'\nexpires='2030-01-01T00:00:00Z'\n",
+        "[policy.unknown]\nmode='enforce'\n",
+    ] {
+        assert!(
+            crate::registry::RegistryConfig::from_toml(bad).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+fn provenance_record(version: &str, published_at: Option<i64>, attested: bool) -> PackageRecord {
+    let mut record = timed("pkg", version, published_at);
+    record.has_attestation = attested;
+    record
+}
+
+fn provenance_exclusion(
+    record: &PackageRecord,
+) -> Option<crate::application::outcome::ExclusionReason> {
+    normalize_record(record).err().map(|e| e.reason)
+}
+
+const DAY: i64 = 86_400;
+
+#[test]
+fn a_version_that_lost_provenance_is_held_back_and_resolution_falls_back() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
+        provenance_record("1.1.0", Some(NOW - 20 * DAY), true),
+        // Published later with no attestation: the takeover pattern.
+        provenance_record("1.1.1", Some(NOW - 10 * DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert_eq!(
+        provenance_exclusion(&records[2]),
+        Some(crate::application::outcome::ExclusionReason::ProvenanceDowngrade)
+    );
+    assert!(provenance_exclusion(&records[1]).is_none());
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "pkg".parse().unwrap(),
+        "*".parse().unwrap(),
+    )];
+    let (resolution, _, exclusions) =
+        resolve_with_fetch(&roots, |_, _| Ok(records.clone())).unwrap();
+    assert_eq!(resolution.selected[0].version.to_string(), "1.1.0");
+    assert!(!exclusions.is_empty());
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["source"], "default");
+    assert_eq!(report["held_back"], 1);
+    assert_eq!(report["rejected"][0]["version"], "1.1.1");
+    assert_eq!(report["rejected"][0]["attested_before"], "1.1.0");
+}
+
+#[test]
+fn packages_that_never_had_provenance_are_not_affected() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 30 * DAY), false),
+        provenance_record("1.1.0", Some(NOW - 10 * DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(records.iter().all(|r| provenance_exclusion(r).is_none()));
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["held_back"], 0);
+    assert_eq!(report["unchecked_count"], 0);
+}
+
+#[test]
+fn order_is_registry_time_not_semver_so_a_late_patch_in_the_line_is_judged() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("2.1.0", Some(NOW - 30 * DAY), true),
+        // A lower patch in the same line, published after the attested release.
+        provenance_record("2.0.9", Some(NOW - 5 * DAY), false),
+        // Published before any attested release in its line stays allowed.
+        provenance_record("2.0.0", Some(NOW - 90 * DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[0]).is_none());
+    assert!(provenance_exclusion(&records[1]).is_some());
+    assert!(provenance_exclusion(&records[2]).is_none());
+}
+
+#[test]
+fn a_security_backport_to_an_older_major_is_not_a_downgrade() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("7.5.4", Some(NOW - 60 * DAY), true),
+        // semver 5.7.2 and 6.3.1 were published after attested 7.x releases, without provenance.
+        provenance_record("6.3.1", Some(NOW - 5 * DAY), false),
+        provenance_record("5.7.2", Some(NOW - 4 * DAY), false),
+        // The same line as the attested release still counts, including a 0.x minor.
+        provenance_record("7.5.5", Some(NOW - 3 * DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+    assert!(provenance_exclusion(&records[2]).is_none());
+    assert!(provenance_exclusion(&records[3]).is_some());
+
+    let mut zero = vec![
+        provenance_record("0.4.0", Some(NOW - 30 * DAY), true),
+        provenance_record("0.4.1", Some(NOW - 10 * DAY), false),
+        provenance_record("0.3.9", Some(NOW - 5 * DAY), false),
+    ];
+    apply_provenance(&mut zero, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&zero[1]).is_some());
+    assert!(provenance_exclusion(&zero[2]).is_none());
+}
+
+#[test]
+fn a_new_highest_version_without_provenance_is_held_back_across_lines() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.4.0", Some(NOW - 60 * DAY), true),
+        // A stolen token publishes a new major, which `latest` would pick up.
+        provenance_record("2.0.0", Some(NOW - 2 * DAY), false),
+        // A later patch in the attested line is judged against 1.4.0 as well.
+        provenance_record("1.4.1", Some(NOW - DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_some());
+    assert!(provenance_exclusion(&records[2]).is_some());
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["rejected"][0]["attested_before"], "1.4.0");
+
+    // A backport to an older major is not the highest version and its line never had
+    // provenance, so it passes.
+    let mut backport = vec![
+        provenance_record("7.5.4", Some(NOW - 60 * DAY), true),
+        provenance_record("6.3.1", Some(NOW - 5 * DAY), false),
+    ];
+    apply_provenance(&mut backport, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&backport[1]).is_none());
+}
+
+#[test]
+fn a_candidate_with_no_publication_time_is_reported_unchecked_not_held_back() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
+        provenance_record("1.1.0", None, false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["unchecked_count"], 1);
+    assert_eq!(report["unchecked"][0]["version"], "1.1.0");
+}
+
+#[test]
+fn versions_in_the_existing_lock_are_never_held_back_by_provenance() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
+        provenance_record("1.0.1", Some(NOW - 20 * DAY), false),
+    ];
+    let locked: BTreeSet<_> = [(
+        records[1].registry.clone(),
+        records[1].name.clone(),
+        records[1].version.clone(),
+    )]
+    .into();
+    apply_provenance(&mut records, &config, &locked, NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["kept_locked"], 1);
+    assert_eq!(report["held_back"], 0);
+}
+
+#[test]
+fn nothing_but_the_project_file_or_an_interactive_flag_can_allow_a_downgrade() {
+    use tapid_policy::{RuleMode, provenance::Overlay, release_age::Invocation};
+    let downgrade = || {
+        vec![
+            provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
+            provenance_record("1.0.1", Some(NOW - 20 * DAY), false),
+        ]
+    };
+    // A reviewed, expiring exception for one exact version.
+    let excepted = crate::registry::RegistryConfig::from_toml(
+        "[policy.provenance]\nmode='enforce'\n[[policy.provenance.exceptions]]\npackage='pkg'\nversion='1.0.1'\nreason='manual hotfix'\nexpires=4102444800\n",
+    )
+    .unwrap();
+    let mut records = downgrade();
+    apply_provenance(&mut records, &excepted, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+    let report = serde_json::to_value(excepted.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["source"], "project_file");
+    assert_eq!(report["bypasses"][0]["source"], "policy_file");
+
+    // Unattended runs cannot turn the rule off or bypass it; interactive runs can.
+    let mut config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let off = Overlay {
+        mode: Some(RuleMode::Off),
+        ..Overlay::default()
+    };
+    assert!(
+        config
+            .layer_provenance(&off, Invocation::Unattended)
+            .is_err()
+    );
+    let bypass = Overlay {
+        bypasses: vec![("pkg".into(), "1.0.1".into(), "urgent".into())],
+        ..Overlay::default()
+    };
+    assert!(
+        config
+            .layer_provenance(&bypass, Invocation::Unattended)
+            .is_err()
+    );
+    config
+        .layer_provenance(&bypass, Invocation::Interactive)
+        .unwrap();
+    let mut records = downgrade();
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+}
+
+#[test]
+fn warn_keeps_the_candidate_and_off_or_project_opt_out_runs_nothing() {
+    let warn =
+        crate::registry::RegistryConfig::from_toml("[policy.provenance]\nmode='warn'\n").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
+        provenance_record("1.0.1", Some(NOW - 20 * DAY), false),
+    ];
+    apply_provenance(&mut records, &warn, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+    let report = serde_json::to_value(warn.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["warned"][0]["version"], "1.0.1");
+
+    let off =
+        crate::registry::RegistryConfig::from_toml("[policy.provenance]\nmode='off'\n").unwrap();
+    assert!(off.provenance().is_none());
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
+        provenance_record("1.0.1", Some(NOW - 20 * DAY), false),
+    ];
+    apply_provenance(&mut records, &off, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+}
+
+#[test]
+fn registries_that_report_no_attestations_are_not_applicable() {
+    // JSR and mirrors report none: every candidate is a "never attested" package.
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", None, false),
+        provenance_record("1.1.0", None, false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(records.iter().all(|r| provenance_exclusion(r).is_none()));
+}
+
+#[test]
+fn an_all_held_back_package_explains_the_downgrade_and_how_to_proceed() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    // The attested version is incompatible with the request, so only the downgrade remains.
+    let mut records = vec![provenance_record("1.0.1", Some(NOW - DAY), false)];
+    records.push(provenance_record("1.0.0", Some(NOW - 30 * DAY), true));
+    records[1].dependencies.insert("missing".into(), "*".into());
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    let roots = vec![Dependency::new(
+        NPM.parse().unwrap(),
+        "pkg".parse().unwrap(),
+        "1.0.1".parse().unwrap(),
+    )];
+    let error = resolution::resolve_with_fetch_routed_and_overrides(
+        &roots,
+        |parent, _| Ok(parent.clone()),
+        &BTreeMap::new(),
+        |_, _| Ok(records.clone()),
+        |_| {},
+    )
+    .err()
+    .expect("the requested exact version is held back");
+    let message = error.to_string();
+    assert!(message.contains("PROVENANCE_DOWNGRADE"), "{message}");
+    assert!(message.contains("[policy.provenance]"), "{message}");
+}
+
+#[test]
+fn an_old_unattested_fix_is_allowed_with_a_report_and_a_fresh_one_is_still_held() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("6.19.2", Some(NOW - 600 * DAY), true),
+        // Like undici 6.21.1: a security fix shipped without provenance, public for a long time.
+        provenance_record("6.21.1", Some(NOW - 400 * DAY), false),
+        // Published yesterday without provenance: still held back.
+        provenance_record("6.22.0", Some(NOW - DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+    assert!(provenance_exclusion(&records[2]).is_some());
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["held_back"], 1);
+    assert_eq!(report["aged_count"], 1);
+    assert_eq!(report["aged"][0]["version"], "6.21.1");
+    assert_eq!(report["window"], 30 * 86_400);
+    assert!(
+        report["consequence"]
+            .as_str()
+            .unwrap()
+            .contains("possibly an older one")
+    );
+}
+
+#[test]
+fn window_always_restores_the_strict_rule_and_a_shorter_window_needs_a_person() {
+    let strict = crate::registry::RegistryConfig::from_toml(
+        "[policy.provenance]\nmode='enforce'\nwindow='always'\n",
+    )
+    .unwrap();
+    let mut records = vec![
+        provenance_record("6.19.2", Some(NOW - 600 * DAY), true),
+        provenance_record("6.21.1", Some(NOW - 400 * DAY), false),
+    ];
+    apply_provenance(&mut records, &strict, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_some());
+
+    use tapid_policy::{
+        provenance::{Overlay, Window},
+        release_age::Invocation,
+    };
+    let mut config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let shorter = Overlay {
+        window: Some(Window::Seconds(86_400)),
+        ..Overlay::default()
+    };
+    assert!(
+        config
+            .layer_provenance(&shorter, Invocation::Unattended)
+            .is_err()
+    );
+    config
+        .layer_provenance(&shorter, Invocation::Interactive)
+        .unwrap();
+}
+
+#[test]
+fn a_held_back_release_cannot_shield_a_later_new_major() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 60 * DAY), true),
+        // A stolen token publishes an absurdly high version first, then a plain new major.
+        provenance_record("99.0.0", Some(NOW - 3 * DAY), false),
+        provenance_record("2.0.0", Some(NOW - 2 * DAY), false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_some(), "99.0.0");
+    assert!(provenance_exclusion(&records[2]).is_some(), "2.0.0");
+
+    // An older-line backport is still allowed even though a higher version exists.
+    let mut backport = vec![
+        provenance_record("7.5.4", Some(NOW - 60 * DAY), true),
+        provenance_record("99.0.0", Some(NOW - 3 * DAY), false),
+        provenance_record("6.3.1", Some(NOW - 2 * DAY), false),
+    ];
+    apply_provenance(&mut backport, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&backport[2]).is_none(), "6.3.1");
+}
+
+#[test]
+fn a_possible_new_highest_without_a_publication_time_is_reported_unchecked() {
+    let config = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let mut records = vec![
+        provenance_record("1.0.0", Some(NOW - 30 * DAY), true),
+        provenance_record("2.0.0", None, false),
+    ];
+    apply_provenance(&mut records, &config, &BTreeSet::new(), NOW);
+    assert!(provenance_exclusion(&records[1]).is_none());
+    let report = serde_json::to_value(config.provenance_report().unwrap()).unwrap();
+    assert_eq!(report["unchecked_count"], 1);
+    assert_eq!(report["unchecked"][0]["version"], "2.0.0");
+}
+
+#[test]
+fn a_version_held_by_both_rules_still_reports_the_provenance_hold() {
+    let mut record = provenance_record("2.0.0", Some(NOW - 3600), false);
+    record.release_age_hold = ReleaseAgeHold::Cooldown;
+    record.provenance_hold = true;
+    let rejection = normalize_record(&record).err().unwrap();
+    assert_eq!(
+        rejection.reason,
+        crate::application::outcome::ExclusionReason::ReleaseAgeCooldown
+    );
+    assert!(rejection.also_provenance);
+    record.provenance_hold = false;
+    assert!(!normalize_record(&record).err().unwrap().also_provenance);
+}
+
+#[test]
+fn a_failed_resolution_names_who_can_allow_a_held_back_version() {
+    let rules: tapid_policy::OrganizationRules = serde_json::from_str(
+        r#"{"version":1,"release-age":{"mode":"enforce","overrules-repositories":true,"repository-exceptions":false,"cooldown-seconds":86400,"unknown-publication-time":"report","exceptions":[]}}"#,
+    )
+    .unwrap();
+    let project = crate::registry::RegistryConfig::from_toml("").unwrap();
+    let organization = project.clone().under_organization(&rules);
+    let error = |config: &crate::registry::RegistryConfig| {
+        let mut record = provenance_record("2.0.0", Some(NOW - 3600), false);
+        record.release_age_hold = ReleaseAgeHold::Cooldown;
+        record.provenance_hold = true;
+        let root = Dependency::new(
+            NPM.parse().unwrap(),
+            "pkg".parse().unwrap(),
+            "^2".parse().unwrap(),
+        );
+        resolution::resolve_with_preferences(
+            &[root],
+            |parent, _| Ok(parent.clone()),
+            &BTreeMap::new(),
+            |_, _| Ok(vec![record.clone()]),
+            &Default::default(),
+            Vec::new(),
+            config.organization_exceptions(),
+            |_| {},
+        )
+        .err()
+        .expect("held back")
+        .to_string()
+    };
+    let admin = "ask an organization admin";
+    let own = error(&project);
+    assert!(own.contains("[policy.release-age]"), "{own}");
+    assert!(!own.contains(admin), "{own}");
+    // Only the rule the organization overrules changes its advice.
+    let overruled = error(&organization);
+    assert!(!overruled.contains("[policy.release-age]"), "{overruled}");
+    assert!(overruled.contains(admin), "{overruled}");
+    assert!(overruled.contains("[policy.provenance]"), "{overruled}");
+}
+
+#[test]
+fn prefetch_predicts_the_dependencies_of_the_highest_stable_version_only() {
+    let config = crate::registry::RegistryConfig::default();
+    let parent: PackageSource = NPM.parse().unwrap();
+    let records = vec![
+        named_record("app", "1.0.0", &[("old-dependency", "^1")]),
+        named_record(
+            "app",
+            "2.0.0",
+            &[
+                ("plain", "^2"),
+                ("aliased", "npm:other@^1"),
+                ("from-git", "github:owner/repo"),
+            ],
+        ),
+        named_record("app", "3.0.0-beta.1", &[("prerelease-only", "^3")]),
+    ];
+
+    let predicted = graph::predicted_dependencies(&config, &parent, &records);
+
+    assert_eq!(
+        predicted
+            .iter()
+            .map(|(source, name)| (source.to_string(), name.to_string()))
+            .collect::<Vec<_>>(),
+        vec![(NPM.to_owned(), "plain".to_owned())]
+    );
+    let jsr: PackageSource = JSR.parse().unwrap();
+    assert!(graph::predicted_dependencies(&config, &jsr, &records).is_empty());
 }

@@ -64,13 +64,14 @@ impl Fixture {
         let digest = format!("{:x}", Sha256::digest(&bytes));
         let targets = [
             "aarch64-apple-darwin",
-            "x86_64-apple-darwin",
             "aarch64-unknown-linux-gnu",
             "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-musl",
+            "x86_64-unknown-linux-musl",
         ];
         let mut record = String::from("tapid-release-v1\t0.0.11\n");
         for target in targets {
-            record.push_str(&format!("{target}\ttapid-0.0.11-{target}.tar.gz\t{}\t{digest}\thttps://downloads.example.test/artifact\n", bytes.len()));
+            record.push_str(&format!("{target}\ttapid-0.0.11-{target}.tar.gz\t{}\t{digest}\thttps://downloads.example.com/artifact/{target}\n", bytes.len()));
         }
         fs::write(root.join("release.tsv"), record).unwrap();
         let secret = [7_u8; 32];
@@ -120,7 +121,7 @@ case "$url" in
   https://tapid.dev/releases/v1/latest.tsv.sig|https://custom.test/latest.tsv.sig) /bin/cat "$FIXTURE/release.tsv.sig" ;;
   https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv) /bin/cat "$FIXTURE/${GITHUB_RECORD:-release.tsv}" ;;
   https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv.sig) /bin/cat "$FIXTURE/release.tsv.sig" ;;
-  */artifact) /bin/cat "$FIXTURE/artifact.tar.gz" ;;
+  */artifact/*) /bin/cat "$FIXTURE/artifact.tar.gz" ;;
   *) echo "unexpected URL" >&2; exit 99 ;;
 esac
 "#,
@@ -284,17 +285,33 @@ fn cached_recovery_does_not_claim_latest_or_upgrade() {
 
     fs::write(fixture.root.join("tapid"), b"damaged executable").unwrap();
     let restored = fixture.upgrade(&[]);
-    assert!(restored.status.success());
-    let stdout = String::from_utf8_lossy(&restored.stdout);
-    assert!(
-        stdout.contains("Restored Tapid 0.0.11 from the cached release"),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("Upgraded"), "{stdout}");
-    assert_eq!(
-        fs::read(fixture.root.join("tapid")).unwrap(),
-        b"new executable"
-    );
+    if cfg!(target_env = "musl") {
+        assert!(!restored.status.success());
+        assert!(
+            String::from_utf8_lossy(&restored.stderr)
+                .contains("cannot recover cached release without target-bound cache metadata")
+        );
+        assert_eq!(
+            fs::read(fixture.root.join("tapid")).unwrap(),
+            b"damaged executable"
+        );
+    } else {
+        assert!(
+            restored.status.success(),
+            "{}",
+            String::from_utf8_lossy(&restored.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&restored.stdout);
+        assert!(
+            stdout.contains("Restored Tapid 0.0.11 from the cached release"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("Upgraded"), "{stdout}");
+        assert_eq!(
+            fs::read(fixture.root.join("tapid")).unwrap(),
+            b"new executable"
+        );
+    }
 }
 
 #[test]
@@ -337,7 +354,7 @@ fn provider_migration_and_major_version_upgrade_need_no_client_changes() {
         fixture.root.join("release.tsv"),
         record
             .replace("0.0.11", "1.0.0")
-            .replace("downloads.example.test", "gitlab.example.org"),
+            .replace("downloads.example.com", "gitlab.example.org"),
     )
     .unwrap();
     fixture.resign_record();
@@ -598,6 +615,34 @@ fn signed_same_version_archive_replay_preserves_executable_and_state() {
 }
 
 #[test]
+fn signed_upgrade_selects_the_host_target_through_the_cli() {
+    let fixture = Fixture::new();
+    let output = fixture.upgrade(&[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
+        ("linux", "aarch64") if cfg!(target_env = "musl") => "aarch64-unknown-linux-musl",
+        ("linux", "x86_64") if cfg!(target_env = "musl") => "x86_64-unknown-linux-musl",
+        ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
+        ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
+        _ => panic!("unsupported test target"),
+    };
+    let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
+    assert!(
+        requests
+            .lines()
+            .any(|url| url == format!("https://downloads.example.com/artifact/{target}")),
+        "CLI did not fetch the signed artifact for {target}: {requests}"
+    );
+}
+
+#[test]
 fn lifecycle_operations_preserve_project_state() {
     let fixture = Fixture::new();
     let project = tapid_test_support::TempProject::new("upgrade-project-preservation").unwrap();
@@ -655,11 +700,98 @@ fn lifecycle_operations_preserve_project_state() {
     fs::remove_file(fixture.root.join("release.tsv")).unwrap();
     fs::write(fixture.root.join("tapid"), b"damaged executable").unwrap();
     let recovery = fixture.upgrade_from(&[], project.path());
-    assert!(
-        recovery.status.success(),
-        "{}",
-        String::from_utf8_lossy(&recovery.stderr)
-    );
-    assert!(String::from_utf8_lossy(&recovery.stdout).contains("Restored Tapid"));
+    if cfg!(target_env = "musl") {
+        assert!(!recovery.status.success());
+        assert!(
+            String::from_utf8_lossy(&recovery.stderr)
+                .contains("cannot recover cached release without target-bound cache metadata")
+        );
+        assert_eq!(
+            fs::read(fixture.root.join("tapid")).unwrap(),
+            b"damaged executable"
+        );
+    } else {
+        assert!(
+            recovery.status.success(),
+            "{}",
+            String::from_utf8_lossy(&recovery.stderr)
+        );
+        assert!(String::from_utf8_lossy(&recovery.stdout).contains("Restored Tapid"));
+        assert_eq!(
+            fs::read(fixture.root.join("tapid")).unwrap(),
+            b"new executable"
+        );
+    }
     assert_eq!(snapshot(project.path()), before);
+}
+
+#[test]
+fn json_upgrade_reports_a_machine_readable_result() {
+    let fixture = Fixture::new();
+    let output = fixture.upgrade(&["--json"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["schema"], "tapid-upgrade-v1");
+    assert_eq!(result["status"], "upgraded");
+    assert_eq!(result["version"], "0.0.11");
+    assert_eq!(result["verification"], "signature");
+    assert!(result["source_build"].is_null());
+    let again: serde_json::Value =
+        serde_json::from_slice(&fixture.upgrade(&["--json"]).stdout).unwrap();
+    assert_eq!(again["status"], "already_current");
+    let dry: serde_json::Value =
+        serde_json::from_slice(&fixture.upgrade(&["--json", "--dry-run"]).stdout).unwrap();
+    assert_eq!(dry["status"], "dry_run");
+}
+
+#[test]
+fn json_upgrade_failure_is_structured_and_leaves_the_executable_alone() {
+    let fixture = Fixture::new();
+    let output = fixture.upgrade(&[
+        "--json",
+        "--release-url",
+        "https://nowhere.example.test/latest.tsv",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["schema"], "tapid-upgrade-v1");
+    assert_eq!(result["status"], "error");
+    assert_eq!(result["code"], "upgrade_failed");
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("release discovery unavailable")
+    );
+    assert!(result["next_command"].is_null());
+    assert_eq!(
+        fs::read(fixture.root.join("tapid")).unwrap(),
+        b"old executable"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")] // the fixture removes the Linux rows, so only a Linux host lacks an archive
+fn a_platform_without_a_source_build_keeps_the_plain_missing_binary_message() {
+    let fixture = Fixture::new();
+    let record = fs::read_to_string(fixture.root.join("release.tsv")).unwrap();
+    let kept: String = record
+        .lines()
+        .filter(|line| !line.contains("-unknown-linux-gnu"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(fixture.root.join("release.tsv"), kept).unwrap();
+    fixture.resign_record();
+    let output = fixture.upgrade(&["--build-from-source"]);
+    assert_eq!(output.status.code(), Some(1));
+    // Linux hosts never build from source, even when the flag is given.
+    assert!(String::from_utf8_lossy(&output.stderr).contains("this release has no binary for"));
+    assert_eq!(
+        fs::read(fixture.root.join("tapid")).unwrap(),
+        b"old executable"
+    );
 }

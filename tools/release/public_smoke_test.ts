@@ -23,6 +23,32 @@ test('empty selection captures one public stable identity for selected and lates
   strictEqual(result.selected.commit, sha);
   strictEqual(api.urls.length, 2);
 });
+test('public metadata waits for the shared anonymous rate limit to reset', async () => {
+  const api = transport();
+  const waits: number[] = [];
+  const now = 1_000_000_000_000;
+  const refusals = [
+    new Response('{}', { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now / 1000 + 120) } }),
+    new Response('{}', { status: 429, headers: { 'retry-after': '30' } }),
+  ];
+  const clock = { now: () => now, sleep: async (ms: number) => { waits.push(ms); } };
+  const options = { runnerSha: sha, run: '123/1', platforms: ['Linux', 'Windows'] };
+  const result = await capturePublicIdentity(options, async (url, init) => refusals.shift() ?? api.fetch(url, init), clock);
+  strictEqual(result.latest.tag, 'v1.2.3');
+  deepStrictEqual(waits, [125_000, 35_000]);
+
+  // A refusal that is not a rate limit, or a wait past one hourly window, still fails at once.
+  for (const headers of [{}, { 'x-ratelimit-remaining': '7', 'x-ratelimit-reset': String(now / 1000 + 60) },
+    { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now / 1000 + 7200) }, { 'retry-after': 'soon' }]) {
+    waits.length = 0;
+    await rejects(capturePublicIdentity(options, async () => new Response('{}', { status: 403, headers }), clock), /unavailable: 403/);
+    deepStrictEqual(waits, []);
+  }
+  // A limit that never clears does not wait forever.
+  waits.length = 0;
+  await rejects(capturePublicIdentity(options, async () => new Response('{}', { status: 429, headers: { 'retry-after': '1500' } }), clock), /unavailable: 429/);
+  deepStrictEqual(waits, [1_505_000, 1_505_000]);
+});
 test('public identity fails closed for invalid inventory and release state', async () => {
   for (const metadata of [
     { ...release(), draft: true }, { ...release(), prerelease: true },
@@ -95,24 +121,40 @@ test('inventory authenticates record before accepting archive metadata', async (
 
 test('aggregation fails for absent, unsuccessful or mismatched platform evidence', async () => {
   const { aggregateSmoke } = await import('./public_smoke.ts');
-  const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux', 'macOS', 'Windows'] }, transport().fetch);
+  const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux', 'Windows'] }, transport().fetch);
   const report = (platform: string) => ({ schema: 'tapid-public-smoke-platform-v1', identity, platform,
     checks: { install_published: 'success', selected_consumer: 'success', install_public: 'success', install_latest: 'success', latest_consumer: 'success', upgrade: 'success', previous_repeat: 'success' } });
   const inventory = { schema: 'tapid-public-smoke-inventory-v1', status: 'passed', identity, assets: expectedAssets('v1.2.3').map(name => ({ tag: 'v1.2.3', name, size: 100, sha256: 'c'.repeat(64), url: `https://github.com/LimeTip/tapid/releases/download/v1.2.3/${name}` })) };
-  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('macOS'), report('Windows')], { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' }, '123/1').status, 'passed');
-  for (const reports of [[report('Linux')], [report('Linux'), report('macOS'), { ...report('Windows'), identity: { ...identity, run: '123/2' } }],
-    [report('Linux'), report('macOS'), { ...report('Windows'), checks: { ...report('Windows').checks, latest_consumer: 'failure' } }]]) {
+  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('Windows')], { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' }, '123/1').status, 'passed');
+  for (const reports of [[report('Linux')], [report('Linux'), { ...report('Windows'), identity: { ...identity, run: '123/2' } }],
+    [report('Linux'), { ...report('Windows'), checks: { ...report('Windows').checks, latest_consumer: 'failure' } }]]) {
     strictEqual(aggregateSmoke(inventory, reports, { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' }, '123/1').status, 'failed');
   }
-  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('macOS'), report('Windows')], { resolve: 'success', 'public-readback': 'failure', unix: 'success', windows: 'success' }, '123/1').status, 'failed');
+  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('Windows')], { resolve: 'success', 'public-readback': 'failure', unix: 'success', windows: 'success' }, '123/1').status, 'failed');
   const scheduledIdentity = { ...identity, platforms: ['Linux'] };
   const scheduledReports = [{ ...report('Linux'), identity: scheduledIdentity }];
   const scheduled = aggregateSmoke({ ...inventory, identity: scheduledIdentity }, scheduledReports,
     { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'skipped' }, '123/1', true);
   strictEqual(scheduled.status, 'passed');
   strictEqual(scheduled.coverage, 'scheduled Linux only');
+  // A release published without the Apple Silicon archive is covered without macOS; one that has it is not.
+  const noMac = { ...identity, platforms: ['Linux', 'Windows'] };
+  const noMacReports = [{ ...report('Linux'), identity: noMac }, { ...report('Windows'), identity: noMac }];
+  const jobs = { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' };
+  strictEqual(aggregateSmoke({ ...inventory, identity: noMac, assets: inventory.assets.filter((asset: any) => !asset.name.includes('aarch64-apple-darwin')) }, noMacReports, jobs, '123/1').status, 'passed');
+  // v1.2.3 is cross-built on Linux, so no Mac runner gates it: its archive is present and macOS coverage is still not required.
+  strictEqual(aggregateSmoke({ ...inventory, identity: noMac }, noMacReports, jobs, '123/1').status, 'passed');
   strictEqual(aggregateSmoke({ ...inventory, identity: { ...identity, platforms: [] } }, [],
     { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'skipped' }, '123/1').status, 'failed');
+});
+
+test('a release built on a Mac runner still requires macOS coverage when its archive is present', async () => {
+  const { aggregateSmoke } = await import('./public_smoke.ts');
+  const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux', 'Windows'] }, transport(release('v0.0.16')).fetch);
+  const report = (platform: string) => ({ schema: 'tapid-public-smoke-platform-v1', identity, platform,
+    checks: { install_published: 'success', selected_consumer: 'success', install_public: 'success', install_latest: 'success', latest_consumer: 'success', upgrade: 'success', previous_repeat: 'success' } });
+  const inventory = { schema: 'tapid-public-smoke-inventory-v1', status: 'passed', identity, assets: expectedAssets('v0.0.16').map(name => ({ tag: 'v0.0.16', name, size: 100, sha256: 'c'.repeat(64), url: `https://github.com/LimeTip/tapid/releases/download/v0.0.16/${name}` })) };
+  strictEqual(aggregateSmoke(inventory, [report('Linux'), report('Windows')], { resolve: 'success', 'public-readback': 'success', unix: 'success', windows: 'success' }, '123/1').status, 'failed');
 });
 
 test('public inventory binds generated records, checksums, discovery and installers to archive bytes', async () => {
@@ -141,7 +183,7 @@ test('public inventory binds generated records, checksums, discovery and install
     const metadata = release();
     metadata.assets = metadata.assets.map(asset => ({ ...asset, size: bytes.get(`${base}/${asset.name}`)!.length }));
     const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux'] }, transport(metadata).fetch);
-    const scenarios: (string | undefined)[] = [undefined, `${base}/SHA256SUMS`, `${base}/tapid-release-v1.tsv`, `${base}/tapid-1.2.3-x86_64-apple-darwin.tar.gz`,
+    const scenarios: (string | undefined)[] = [undefined, `${base}/SHA256SUMS`, `${base}/tapid-release-v1.tsv`, `${base}/tapid-1.2.3-aarch64-apple-darwin.tar.gz`,
       'https://tapid.dev/releases/v1/latest.tsv', 'https://tapid.dev/releases/v1/latest.tsv.sig',
       `${base}/install.ps1`, 'https://tapid.dev/install.sh', 'https://tapid.dev/', 'https://tapid.dev/docs/releases/latest/'];
     for (const corrupt of scenarios) {
@@ -157,7 +199,7 @@ test('public inventory binds generated records, checksums, discovery and install
           verifyRecord: async () => {}, verifyArchive: async () => {}, templates: async () => templates,
         });
         if (corrupt) await rejects(operation);
-        else strictEqual((await operation).length, 11);
+        else strictEqual((await operation).length, 10);
       } finally { await rm(output, { recursive: true, force: true }); }
     }
   } finally { await rm(fixture, { recursive: true, force: true }); }

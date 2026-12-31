@@ -4,6 +4,7 @@ use std::process::ExitCode;
 mod audit;
 mod cache;
 mod capabilities;
+mod check;
 mod ci;
 mod dependency_edits;
 mod explain;
@@ -17,6 +18,7 @@ mod npm_import;
 mod release_verification;
 pub(crate) mod run;
 mod sandbox;
+mod sbom;
 mod status;
 
 mod tool;
@@ -63,6 +65,12 @@ pub(crate) enum Command {
         long_about = "Read and validate the persisted lock graph without installing, resolving, executing packages, recovering transactions or modifying project/store content. Security-provider configuration is not yet available: reports are explicitly not checked and exit 3. No live requests or private identity disclosure occur. This command does not establish a clean audit."
     )]
     Audit(audit::Args),
+    /// List the packages Tapid would block in npm lockfiles, without installing.
+    #[command(
+        long_about = "Find every npm package-lock.json and npm-shrinkwrap.json below PATH and list the locked packages whose install scripts Tapid does not run by default. Works in repositories that do not use Tapid yet. Read-only, and offline unless --online is given: reads directory listings and those lockfiles, and changes nothing. Skips node_modules, .git, and linked directories.\n\nInstall scripts come from the lockfile's own record, not from package archives. --online also checks release age, lost provenance and known vulnerabilities with Tapid's default rules. It sends the names of packages locked from registry.npmjs.org to that registry, and their names and versions to api.osv.dev. Packages from other sources are not sent and are listed as not checked. Zero findings does not mean the lockfile is safe. Exits 1 when no lockfile is found, one cannot be read, or a lookup fails. Findings alone exit 0 unless --fail-on-findings is given.",
+        after_help = "Examples:\n  tapid check\n  tapid check --online\n  tapid check ./apps --fail-on-findings\n  tapid --json check"
+    )]
+    Check(check::Args),
     /// Inspect local project readiness without installing or recovering.
     #[command(
         long_about = "Inspect project/workspace selection, manifest and lock agreement, installation ownership, pending project recovery, registry configuration, and local compatibility blockers. Offline and read-only. Does not verify installed trees, inspect the shared store, assess runner assurance, or exclude concurrent writers. Exit 0 means no local blockers were found; complete compatibility remains unchecked.",
@@ -199,6 +207,12 @@ pub(crate) enum Command {
         after_help = "Examples:\n  tapid why react\n  tapid why @scope/package --project-dir ./app\n  tapid --json why lodash --workspace web"
     )]
     Why(why::Args),
+    /// Print a CycloneDX or SPDX software bill of materials from tapid.lock.
+    #[command(
+        long_about = "Print one SBOM document for the locked dependency graph, in CycloneDX 1.6 or SPDX 2.3 JSON. Reads package.json and tapid.lock only: offline, read-only, no store or node_modules access, and no changes to project files. Lists every package reachable from the project roots, including workspace members, with name, version, purl, SHA-512 archive hash, download URL, and dependency edges. Peer and platform variants appear as separate components. Licenses are not recorded in the lockfile and stay unasserted. Output is deterministic; set SOURCE_DATE_EPOCH to record a timestamp (SPDX uses the Unix epoch without it). With --json the document is returned under data.document.",
+        after_help = "Examples:\n  tapid sbom > bom.cdx.json\n  tapid sbom --format spdx > bom.spdx.json\n  tapid --json sbom --format cyclonedx"
+    )]
+    Sbom(sbom::Args),
     /// Download, verify, and install the latest stable Tapid release.
     #[command(
         long_about = "Download and verify the latest stable Tapid release for this platform, then replace the current executable or --destination.\n\nUses the signed release record from tapid.dev by default. If release discovery is unavailable, a cached release may be used for recovery; the command reports when it cannot check the latest version.",
@@ -215,6 +229,7 @@ impl Command {
             Self::Status(_) => "status",
             Self::Capabilities(_) => "capabilities",
             Self::Audit(_) => "audit",
+            Self::Check(_) => "check",
 
             Self::Tool(_) => "tool",
             Self::ToolExec(_) => "__tool-exec",
@@ -240,6 +255,7 @@ impl Command {
             Self::Outdated(_) => "outdated",
             Self::Prune(_) => "prune",
             Self::Why(_) => "why",
+            Self::Sbom(_) => "sbom",
             Self::Upgrade(_) => "upgrade",
         }
     }
@@ -254,6 +270,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
                 Command::Status(_)
                     | Command::Capabilities(_)
                     | Command::Audit(_)
+                    | Command::Check(_)
                     | Command::Ci(_)
                     | Command::Manifest(_)
                     | Command::Lock(_)
@@ -270,7 +287,9 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
                     | Command::Outdated(_)
                     | Command::Prune(_)
                     | Command::Why(_)
+                    | Command::Sbom(_)
                     | Command::Init(_)
+                    | Command::Upgrade(_)
             )
         )
     {
@@ -284,6 +303,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
         Some(Command::Status(args)) => status::run(args, json),
         Some(Command::Capabilities(args)) => capabilities::run(args, json),
         Some(Command::Audit(args)) => audit::run(args, json),
+        Some(Command::Check(args)) => check::run(args, json),
 
         Some(Command::Tool(args)) => tool::run(args, json),
         Some(Command::ToolExec(args)) => tool::execute(args),
@@ -314,6 +334,7 @@ pub(crate) fn dispatch(command: Option<Command>, json: bool) -> ExitCode {
         Some(Command::Outdated(args)) => lifecycle::outdated(args, json),
         Some(Command::Prune(args)) => lifecycle::prune(args, json),
         Some(Command::Why(args)) => why::run(args, json),
-        Some(Command::Upgrade(args)) => upgrade::run(args),
+        Some(Command::Sbom(args)) => sbom::run(args, json),
+        Some(Command::Upgrade(args)) => upgrade::run(args, json),
     }
 }

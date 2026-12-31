@@ -5,3 +5,7 @@ target-dir = "target"
 # Keep default compilation within memory-constrained validation workers.
 # CARGO_BUILD_JOBS or --jobs can override this on larger machines.
 jobs = 1
+
+[env]
+# Tests and `cargo run` must not send a developer's real token. Empty means unset.
+TAPID_ORG_TOKEN = { value = "", force = true }

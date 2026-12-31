@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/status.data.v1.schema.json",
+  "title": "`data` of `tapid --json status`",
+  "description": "Local, read-only preflight. Blockers keep `data` and exit 1. Unknown nested fields may appear within version 1.",
+  "type": "object",
+  "required": ["assessment", "blockers", "capabilities", "checks_not_performed", "installation", "manifest_lock_agreement", "recovery", "registries", "snapshot", "truncated", "verification_depth", "workspace"],
+  "properties": {
+    "assessment": {"type": "string"},
+    "blockers": {"type": "array", "items": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}, "location": {"type": ["string", "null"]}}}},
+    "capabilities": {"type": "object", "required": ["lock_schemas", "spec_forms"], "properties": {"lock_schemas": {"type": "array", "items": {"type": "integer"}}, "spec_forms": {"type": "array", "items": {"type": "string"}}}},
+    "checks_not_performed": {"type": "array", "items": {"type": "string"}},
+    "installation": {"type": "array", "items": {"type": "object", "required": ["path", "state"], "properties": {"path": {"type": "string"}, "state": {"type": "string"}}}},
+    "manifest_lock_agreement": {"type": "string"},
+    "recovery": {"type": "string"},
+    "recovery_guidance": {"type": ["string", "null"]},
+    "registries": {"type": ["object", "null"], "description": "Null when registry configuration could not be loaded; the blocker is REGISTRY_CONFIGURATION_INVALID.", "required": ["credentials", "default_origin", "origins", "routes"], "properties": {"credentials": {"const": "not_read"}, "credential_environment_names": {"type": "array", "items": {"type": "string"}}, "default_origin": {"type": "string"}, "origins": {"type": "array"}, "routes": {"type": "array"}}},
+    "snapshot": {"type": "object", "required": ["changes_detected", "consistency", "files"], "properties": {"changes_detected": {"type": "boolean"}, "consistency": {"type": "string"}, "files": {"type": "array", "items": {"type": "object", "required": ["path", "identity"], "properties": {"path": {"type": "string"}, "identity": {"type": "string"}, "changed_on_recheck": {"type": "boolean"}}}}}},
+    "truncated": {"type": "boolean"},
+    "verification_depth": {"type": "string"},
+    "workspace": {"type": "object", "required": ["members"], "properties": {"members": {"type": "array"}, "selected": {}}}
+  }
+}

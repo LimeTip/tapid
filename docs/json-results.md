@@ -17,11 +17,14 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `explain` | Exact package evidence under `data`; registry metadata or a local snapshot, with optional artifact byte verification |
 | `status` | Read-only local project preflight; blockers and pending recovery retain `data` and exit 1 |
 | `capabilities` | Read-only machine report: platform, store location, network trust, and containment prerequisites; always exit 0 |
+| `check` | Offline npm lockfile check: packages whose install scripts Tapid blocks by default, per lockfile |
 | `audit` | Read-only locked-graph security check; with `--advisory-db`, typed OSV findings labelled unauthenticated; without a source, exit 3 and never a clean assessment |
 | `why` | Dependency explanation paths under `data.paths`; a confirmed empty match returns `data.not_found: true` and exit 1, while a bounded empty search is partial and exits 0 |
+| `sbom` | Read-only CycloneDX 1.6 or SPDX 2.3 document under `data.document`, with `data.format`, `data.spec_version`, `data.component_count`, and `data.limitations` |
 | `cache`, `cache info`, `cache clean`, `clean` | Package cache inspection, preview, or cleanup result |
 | `init` | Creates `package.json` with committed change state; handled failures return a typed error |
-| `license`, `upgrade` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before execution |
+| `license`, `sandbox` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before execution |
+| `upgrade` | Not a version 1 envelope: its own `tapid-upgrade-v1` object (see [Upgrade results](#upgrade-results)); failures exit 1, 3, 4, or 5 |
 | `run` | `JSON_UNSUPPORTED_COMMAND`, exit 1, before launching a child |
 | Private release helpers, no command | `JSON_UNSUPPORTED_COMMAND`, exit 1 |
 | Invalid arguments | `ARGUMENT_INVALID`, exit 2 |
@@ -29,6 +32,14 @@ Use `tapid --json install` or `tapid install --json` to receive one newline-term
 | `--version` or `-V` with `--json` | Successful `version` result, exit 0 |
 
 The exact `--json` token before the first `--` selects machine-readable parsing errors, even if Clap cannot parse the command. Values after `--` never select JSON mode. Parsing errors use operation `parse`; unsupported commands retain their canonical top-level command name. A missing command uses operation `none`. Neither echoes command-line values. Human help remains available without `--json`.
+
+## Published JSON Schemas
+
+[`schemas/cli/`](../schemas/cli/) holds JSON Schema (draft 2020-12) files for the version 1 results. `index.v1.json` is the catalog: it names the envelope schema, maps each result kind to the operations that produce it and to its `data` schema, and lists the commands that have no JSON result (`unsupported_json`). Validate every result against `envelope.v1.schema.json`, then a non-null `data` against the schema the catalog gives for that result kind. Schemas describe the stable fields. Fields can be added within version 1, so consumers must ignore unknown ones, and the schemas do not forbid extra properties.
+
+`lock inspect` and `lock compare` have no data schema yet, and `upgrade` prints its own `tapid-upgrade-v1` object instead of the envelope; the catalog lists all three under `unschematized`. A schema file for a changed result is a breaking change when it removes a field, narrows a type, or changes an enum value; that requires a new schema version, not an edit.
+
+`cargo test -p tapid --test schema_contract` runs real commands against these schemas, so drift between the code and the schemas fails the build. Tapid does not yet serve the schemas from a URL or ship them in release assets; `$id` values are stable names, not fetch locations.
 
 ## Schema version 1
 
@@ -61,7 +72,9 @@ Help results contain `data.text`, the selected command's help text with no ANSI 
 
 Successful `update` results include `data.graph_changes`, an array of changed package instances with `package` and `reason`. Reasons identify requiring dependency or peer edges, or explain removal of an unreachable instance. The envelope includes `UPDATE_GRAPH_CHANGE` when this array is nonempty. Strings use the usual display limits and truncation pointers. Named updates retain unrelated valid pins; these entries explain changes required by selected updates.
 
-`explain` successful `data` contains `package`, `version`, `registry`, `source`, `metadata_fetched_at`, `metadata_read_at`, `source_timestamp`, `source_timestamp_status`, `published_at`, `freshness`, `artifact`, `registry_integrity`, `byte_integrity`, `registry_signatures`, `provenance`, `publisher_identity`, `vulnerabilities`, `malware_analysis`, `human_review`, and `limitations`; shortened display values are listed in the envelope's `truncated_fields`. The nested fields are `registry_integrity.status/value`, `byte_integrity.status/actual/scope/checked_at`, `registry_signatures.status/count`, `provenance.status/reference/fetched`, `publisher_identity.status`, `vulnerabilities.status/reason`, `malware_analysis.status`, and `human_review.status`. Reported claims are not treated as verified evidence, and freshness is `unknown`. The serializer does not emit `data.not_found`: an operational error, including unavailable or invalid requested metadata, uses the standard `failure` envelope with `data: null`, a typed `errors` entry, and exit status 1. With `--artifact-file`, a byte mismatch is a failure result with populated evidence data and `INTEGRITY_MISMATCH`; a match remains `success`. `--registry-metadata` records a local snapshot source rather than contacting the registry.
+`sbom` data contains `format` (`cyclonedx` or `spdx`), `spec_version`, `component_count` (locked packages, excluding the project itself), `document`, and `limitations`. Without `--json`, `tapid sbom` prints the same document alone on stdout, so `tapid sbom > bom.json` yields a valid file. The document is derived from `tapid.lock` and `package.json` only and is byte-identical for identical inputs. Operational errors use the standard `failure` envelope with `data: null` and print no document.
+
+`explain` successful `data` contains `package`, `version`, `registry`, `source`, `metadata_fetched_at`, `metadata_read_at`, `source_timestamp`, `source_timestamp_status`, `published_at`, `freshness`, `artifact`, `registry_integrity`, `byte_integrity`, `registry_signatures`, `provenance`, `publisher_identity`, `vulnerabilities`, `malware_analysis`, `human_review`, and `limitations`; shortened display values are listed in the envelope's `truncated_fields`. The nested fields are `registry_integrity.status/value`, `byte_integrity.status/actual/scope/checked_at`, `registry_signatures.status/count`, `provenance.status/reference/document_source/fetched` (`document_source` is `registry` or `local_file`, and `fetched` is true only for a registry request; with `--provenance` or `--attestations-file`, `status` is `verified`, `failed`, or `missing` when the registry reports no attestation (outcome `success`, exit 0); verified adds `trust_root`, `digest_bound_to`, `source_repository`, `source_commit`, `source_ref`, `workflow_path`, `build_type`, `signer_identity`, `oidc_issuer`, `transparency_log.index/integrated_time`, and `publisher_identity.status` becomes `oidc_identity_verified`; failed adds a stable `PROVENANCE_*` `code` and `message`, makes `outcome` `failure`, and exits 1), `publisher_identity.status`, `vulnerabilities.status/reason`, `malware_analysis.status`, and `human_review.status`. Reported claims are not treated as verified evidence unless provenance verification is requested, and freshness is `unknown`. The serializer does not emit `data.not_found`: an operational error, including unavailable or invalid requested metadata, uses the standard `failure` envelope with `data: null`, a typed `errors` entry, and exit status 1. With `--artifact-file`, a byte mismatch is a failure result with populated evidence data and `INTEGRITY_MISMATCH`; a match remains `success`. `--registry-metadata` records a local snapshot source rather than contacting the registry.
 
 `why` data contains `package`, deterministic `paths`, `truncated`, `not_found`, and `graph_warnings`. Each path contains `steps` with package identity, incoming dependency name and kind, and source kind (`registry`, `workspace`, or `copied`). A confirmed missing match is an unchanged successful operation envelope with `data.not_found: true`, but the command exits 1 to preserve its CLI no-match contract. If traversal reaches a safety bound before finding a path, the envelope outcome is `partial`, `data.truncated` is true, `data.not_found` is false, and the command exits 0. Operational errors use the standard `failure` envelope and typed `errors` entry.
 
@@ -78,7 +91,7 @@ Exit statuses default to 0 for success, 2 for invalid arguments, and 1 for other
 | 4 | `retry: after_contention` |
 | 5 | `retry: recover_first` |
 | 6 | `retry: do_not_repeat` |
-| 8 | `outcome: success` with a negative answer, such as `why` confirming absence |
+| 8 | `outcome: success` with a negative answer, such as `why` confirming absence or `check --fail-on-findings` reporting findings |
 
 Class mode affects only JSON results. Human output, `tapid run` (which forwards the child status), `tapid audit` (whose 0, 1, 2 and 3 statuses are already its contract), and cancellation (130) are unchanged. `TAPID_EXIT_CODES=default` selects the default mode explicitly. Any other value exits 2 before the command runs. Statuses 7 and 9 to 63 are reserved; treat an unknown status as an unclassified failure and read the envelope.
 
@@ -101,6 +114,24 @@ Each `containment.levels` entry has `level` (`restricted` or `managed-tree`), `s
 Reason codes: `PLATFORM_UNSUPPORTED`, `ASSURANCE_LEVEL_UNSUPPORTED`, `LANDLOCK_UNAVAILABLE`, `LANDLOCK_ABI_TOO_OLD`, `SECCOMP_UNAVAILABLE`, `SET_ID_CREDENTIALS`, `NAMESPACE_TOOL_MISSING`, `USER_NAMESPACES_UNAVAILABLE`, `CGROUP_V2_UNAVAILABLE`, `CGROUP_DELEGATION_UNAVAILABLE`, `RESOURCE_LIMITS_UNSUPPORTED`, `REQUIRED_LIMITS_MISSING`, and `CONTAINMENT_UNAVAILABLE` for an unclassified refusal. New codes may be added within schema version 1; treat an unknown code as unavailable.
 
 `containment.facts` is an object of observed values, such as `landlock_abi`, `seccomp_filter`, `effective_root`, `cgroup_v2`, `cgroup_delegated`, and `max_user_namespaces`. Facts are diagnostic, platform-specific, and may be null when unreadable. Base decisions on `levels`, not facts.
+
+## Npm lockfile check
+
+`tapid --json check [PATH]` reads the npm lockfiles below PATH. The change state is always `unchanged`.
+
+| Data field | Meaning |
+| --- | --- |
+| `lockfiles` | One entry per lockfile, sorted by path. `path` is relative to PATH and uses `/` on every platform; `status` is `checked` or `failed` |
+| `lockfiles[].packages` | Number of distinct name and version pairs in a checked lockfile, excluding the project and its workspace members. A linked local folder outside the workspace patterns counts |
+| `lockfiles[].blocked` | Blocked packages in a checked lockfile, each with `package`, `version` (null when npm recorded none), and `reasons`: `INSTALL_SCRIPT`, and with `--online` also `POLICY_RELEASE_AGE_COOLDOWN`, `POLICY_RELEASE_AGE_TIMES_UNAVAILABLE`, or `PROVENANCE_DOWNGRADE` |
+| `lockfiles[].vulnerable` | With `--online`, packages with active OSV records, each with `package`, `version`, and `advisories` (`id`, `classification` of `advisory` or `reported_malware`, `severity` or null, `summary`, `fixed_versions`). Null when advisories were not evaluated |
+| `lockfiles[].not_checked` | With `--online`, packages an online rule could not decide about, each with `package`, `version`, and `reason`: `OTHER_SOURCE` (not recorded from the public npm registry; not sent), `VERSION_NOT_FOUND`, `PUBLICATION_TIME_UNKNOWN`, or `ADVISORY_UNSUPPORTED`. A package can appear once per reason. Null without `--online` |
+| `lockfiles[].error` | Error code for a failed lockfile |
+| `blocked` | Total of all `blocked` lists. A package in two lockfiles counts twice |
+| `vulnerable` | Total of all `vulnerable` lists; null when advisories were not evaluated |
+| `rules` | `evaluated`, `incomplete` (evaluated except for packages in `not_checked`), or `not_evaluated` for `install_scripts`, `release_age`, `provenance`, and `advisories`. Do not read an empty list as passing a rule that was not fully evaluated |
+
+Findings leave `outcome` as `success` and exit 0. With `--fail-on-findings` they exit 1, as does any `not_checked` reason except `OTHER_SOURCE`. A failed registry or OSV lookup sets `outcome` to `failure`, exits 1, marks its rules `not_evaluated`, and adds one error, such as `REGISTRY_TRANSPORT_FAILED`, `REGISTRY_METADATA_INVALID`, `AUDIT_ADVISORY_UNAVAILABLE`, or `AUDIT_ADVISORY_RESPONSE_INVALID`. If any lockfile fails, `outcome` is `failure`, the exit status is 1, `errors` has one entry per failed lockfile, and `data` keeps the findings from the others. The codes are `NPM_LOCKFILE_INVALID`, `NPM_LOCKFILE_UNSUPPORTED` (lockfileVersion other than 2 or 3), and `NPM_LOCKFILE_UNREADABLE` (including a linked lockfile or one over 64 MiB). `NPM_LOCKFILE_MISSING` and `PROJECT_UNAVAILABLE` (a folder that cannot be listed) have `data: null`. All use `retry: "after_correction"`.
 
 ## Package cache results
 
@@ -513,7 +544,8 @@ null project paths, and a `data` contract versioned independently by
 | `unavailable_reasons`, or per-side reasons | Stable reasons for absent dimensions: `not_recorded`, `format_does_not_record`, `digest_evidence_only`, `context_does_not_identify_provider_placement` |
 | `selected_graph_supported`, `unsupported_reason` | Comparison graph support; cross-format reason is `cross_format_selection_equivalence` |
 | `summary` | Complete counts for the declared scope; null for unsupported graph comparison |
-| `records` | Tagged `kind`/`value` detail records |
+| `detail_mode` | `paged`, or `summary` when `--summary-only` was passed |
+| `records` | Tagged `kind`/`value` detail records; always empty in `summary` mode |
 | `detail_coverage` | Offset, returned, total, omitted on this page, remaining after this page, and whether this page contains every detail |
 | `continuation` | Opaque token for remaining details, or null |
 
@@ -586,6 +618,10 @@ envelope is capped at 1 MiB; a page can return fewer records to fit. Display sca
 use existing redaction and the 4,096-byte bound with `truncated_fields` pointers.
 Display shortening alone succeeds. If one record cannot fit, output fails rather
 than return an unusable continuation. There is no unlimited mode.
+
+`--summary-only` returns the same complete analysis without detail records. It
+reports every record as `omitted` with `remaining: 0`, never emits a continuation,
+and cannot be combined with `--cursor`. Rerun without the flag to read details.
 
 Continuation is deterministic and bound to original snapshot byte digests, action,
 contract/order version and normalized scope. Pass it through `--cursor` with the
@@ -738,6 +774,14 @@ has `outcome: "failure"`, `data: null`, incomplete coverage, and a hook with
 `reason: "authenticated_output_missing_or_mismatched"`. Earlier observations stay
 in the report, while `changes.state` describes preservation or rollback.
 
+The initial package-security gate emits
+`POLICY_SECURITY_EVIDENCE_UNAVAILABLE` as an operational error when any configured
+security rule is required. `changes.state` is `unchanged` and dependency hooks
+have not executed. Advisory-only requirements use the same code in `warnings`
+and do not block installation; no security coverage is established. There is no
+evidence-backed allow result or per-package security coverage report yet. The
+[policy configuration](../crates/tapid-policy/README.md) documents this initial
+implementation's limits.
 ## Structured dependency edits
 
 `tapid --json edit-dependencies --file edits.json` accepts one regular UTF-8 JSON
@@ -836,3 +880,70 @@ or reconstruct historical ownership or ordering. Optional operation IDs and dura
 completion records are deferred; no historical operation query is provided. The
 [controlled workflow evaluation](testing.md#bounded-wait-and-lost-response-evaluation)
 does not measure production response-loss frequency.
+
+## Provenance policy report
+
+`data.policy.rules` gains an entry for the rule `provenance` while it is active, which is the default:
+
+```json
+{"rule":"provenance","mode":"enforce","source":"default","window":2592000,"evaluated":122,
+ "kept_locked":0,"aged_count":0,"aged":[],"consequence":"A held-back version is left out of resolution, so the install uses another compatible version, possibly an older one, or stops. An older version may lack recent fixes, including security fixes.",
+ "held_back":1,"rejected":[{"package":"left-pad","version":"1.3.1","code":"PROVENANCE_DOWNGRADE",
+ "attested_before":"1.3.0"}],"warned":[],"unchecked_count":0,"unchecked":[],"bypasses":[],"omitted":0}
+```
+
+`window` is the seconds a version without provenance stays held back, or `"always"`.
+`aged` lists versions that lost provenance but are older than the window, so were allowed.
+`consequence` is present when something was held back. `attested_before` is the latest earlier version in the same release line that reported
+provenance. For a new highest version it can instead be the latest earlier version of any
+release line, so it does not by itself show same-line history. `unchecked` lists candidates whose registry entry has no publication time, so their order is
+unknown, when their line has provenance history or they could be a new highest version; they are allowed. A
+held-back candidate usually appears under `candidate_exclusions` with reason
+`provenance_downgrade`. A candidate that the release-age rule also holds back is listed with
+`release_age_cooldown`, and the exclusion lists are bounded, so not every held-back candidate
+appears there. `source`, `bypasses`, `omitted` and the listing bound follow the
+release-age report below.
+
+## Release-age policy report
+
+While the rule is active, which is the default, install, add and update results carry
+`data.policy.rules`, a list with one entry for the rule `release-age`:
+
+```json
+{"rule":"release-age","mode":"enforce","source":"default","cooldown_seconds":86400,
+ "unknown_publication_time":"report","evaluated":42,"kept_locked":120,"unchecked_count":1,
+ "unchecked":[{"package":"some-pkg","version":"2.0.0","code":"POLICY_RELEASE_AGE_UNKNOWN"}],
+ "fast_path_unavailable":"RELEASE_AGE_FAST_PATH_NO_PROVIDER","held_back":3,"rejected":[{"package":"left-pad","version":"1.3.1","code":"POLICY_RELEASE_AGE_COOLDOWN"}],
+ "warned":[],"fast_path":[],"bypasses":[{"package":"left-pad","version":"1.3.0",
+ "reason":"hotfix reviewed in SEC-12","source":"policy_file"}],"omitted":0}
+```
+
+With `advisory-hints = "osv"`, `hints` lists held-back versions that unsigned OSV data says
+fix an advisory in the locked version (`package`, `held_back_version`, `locked_version`,
+`advisories`), and `hints_unavailable` carries a stable code when OSV could not be used.
+Hints never change what was selected or held back. `times_unavailable_count` counts candidates whose publication times exist but could not
+be fetched (the full document exceeded the response bound). They are held back under
+`enforce`, with `rejected[].code` `POLICY_RELEASE_AGE_TIMES_UNAVAILABLE`, and are not
+counted as unchecked. `source` is `default`, `project_file` or `organization`.
+`organization` means the organization's rule applies, alone or combined with the project's.
+The warning `ORGANIZATION_RULES_CACHED` means the portal could not be
+reached and a copy of the organization's rules from the last 7 days was used. `evaluated` and `held_back` count candidate
+versions fetched this run, not selected packages; `kept_locked` counts candidates the
+existing lockfile selected, which are never held back. `unchecked` lists candidates
+allowed without a publication time, and `fast_path_unavailable` is `null` when
+authenticated advisory evidence was supplied. `rejected`, `warned`, `fast_path` and `bypasses` list at most 100 entries
+each; `omitted` counts the rest. A bypass's `source` is `policy_file`, `organization` or `flag`. `code` is
+`POLICY_RELEASE_AGE_COOLDOWN`, or `POLICY_RELEASE_AGE_UNKNOWN` when the registry gave no
+publication time. A held-back candidate also appears under `candidate_exclusions` with
+reason `release_age_cooldown` when it matters to a failed or narrowed resolution.
+
+## Upgrade results
+
+`tapid upgrade --json` prints one `tapid-upgrade-v1` object on stdout and sends progress to stderr. It never prompts. It is not a version 1 command envelope because an upgrade replaces the client, not a project.
+
+| `status` | Meaning |
+| --- | --- |
+| `upgraded`, `already_current`, `dry_run`, `restored` | Success, exit 0. `source_build` is `null` unless the archive was built on this machine. |
+| `error` | Failure. `code` is `upgrade_failed` (exit 1), `needs_source_build` (3), `command_line_tools_missing` (4), or `not_on_crates_io` (5). `next_command` holds the exact command to run next, or `null`. |
+
+`needs_source_build` means the signed release record is valid but lists no archive for this Mac. Run `next_command` (`tapid upgrade --build-from-source`) to consent to a local build. The build takes minutes, runs the crate's build scripts on this machine, and installs only after the same archive checks as a downloaded release. `not_on_crates_io` means the source is not published yet; try again later. Nothing falls back to another source.

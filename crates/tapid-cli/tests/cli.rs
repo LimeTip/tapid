@@ -28,6 +28,8 @@ mod lifecycle_reporting_tests;
 #[path = "cli_cases/run_permissions.rs"]
 mod run_permission_tests;
 
+#[path = "cli_cases/sbom.rs"]
+mod sbom_tests;
 #[path = "cli_cases/status.rs"]
 mod status_tests;
 
@@ -9544,4 +9546,363 @@ fn private_workspace_root_without_version_installs_and_replays_frozen() {
         String::from_utf8_lossy(&frozen.stderr)
     );
     cleanup(dir);
+}
+#[test]
+fn security_required_missing_denies_before_hooks() {
+    let project = tapid_test_support::TempProject::new("security-required-missing").unwrap();
+    let home = tapid_test_support::TempHome::new("security-required-missing").unwrap();
+    let manifest =
+        br#"{"name":"policy-fixture","version":"1.0.0","dependencies":{"native-demo":"1.0.0"}}"#;
+    project.write("package.json", manifest).unwrap();
+    write_dependency_script_fixture(
+        &project,
+        "H4sIAAAAAAAC/+3QwUoDMRSF4TxKyFrHDFMquHCl0ILYRSu4K2F60dF2EpK0CKXvbqaCC1cWRBD/b3PCyb0EElz76p7kInxk9ZJ8r36YLcaj0TGLr2mby+bzfOzretzUSlv1C7Ypu1ieV//T3vRuI+ZKl8zdTs5XsvHmTJudxNT5fripK1vZoUtt7EJOpdubEKXry9+t18OItM9ey5u02ywrfa3nk9nD3c3yfrZY3j5O54th+8Tx4FM+dSVKcFG+NX44KAAAAAAAAAAAAAAAAAD4y94B7nP/yQAoAAA=",
+    );
+    project
+        .write(
+            "tapid.toml",
+            br#"
+[security]
+version = 1
+[[security.rules]]
+id = "malware"
+kind = "malware"
+mode = "enforce"
+sources = ["approved-provider"]
+max-age-seconds = 3600
+status = "cached"
+"#,
+        )
+        .unwrap();
+    let output = command_support::command_in_home(
+        project.path(),
+        home.path(),
+        &[
+            "install",
+            "--json",
+            "--registry-fixture",
+            "registry.json",
+            "--allow-unapproved-dependency-scripts",
+            "--unsafe-no-dependency-sandbox",
+        ],
+        true,
+    )
+    .arg("--store-dir")
+    .arg(home.path().join("store"))
+    .output()
+    .unwrap();
+    assert!(!output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        json.to_string()
+            .contains("POLICY_SECURITY_EVIDENCE_UNAVAILABLE"),
+        "{json}"
+    );
+    assert_eq!(json["lifecycle"]["hooks_executed"], 0);
+    assert!(!home.path().join("store").exists());
+    assert_eq!(
+        fs::read(project.path().join("package.json")).unwrap(),
+        manifest
+    );
+    for path in ["tapid.lock", "node_modules", "hook-sentinel"] {
+        assert!(!project.path().join(path).exists(), "unexpected {path}");
+    }
+}
+
+#[test]
+fn security_required_denial_preserves_existing_project_and_store_across_modes() {
+    let project = tapid_test_support::TempProject::new("security-existing").unwrap();
+    let home = tapid_test_support::TempHome::new("security-existing").unwrap();
+    let manifest =
+        br#"{"name":"policy-fixture","version":"1.0.0","dependencies":{"unavailable":"1.0.0"}}"#;
+    project.write("package.json", manifest).unwrap();
+    project.write("tapid.lock", b"prior lock bytes").unwrap();
+    project
+        .write("package-lock.json", b"prior imported lock bytes")
+        .unwrap();
+    project
+        .write("node_modules/keep/sentinel", b"active")
+        .unwrap();
+    home.write("store/sentinel", b"verified").unwrap();
+    project
+        .write(
+            "tapid.toml",
+            br#"
+[security]
+version = 1
+[[security.rules]]
+id = "malware"
+kind = "malware"
+mode = "enforce"
+sources = ["provider"]
+max-age-seconds = 60
+status = "current"
+"#,
+        )
+        .unwrap();
+    for args in [
+        vec!["install"],
+        vec!["install", "--offline"],
+        vec!["install", "--frozen"],
+        vec!["ci"],
+        vec!["ci", "--offline"],
+        vec!["prune"],
+        vec!["add", "new-package@1.0.0"],
+        vec!["update"],
+        vec!["remove", "unavailable"],
+        vec![
+            "install",
+            "--allow-unapproved-dependency-scripts",
+            "--unsafe-no-dependency-sandbox",
+        ],
+    ] {
+        let output = command_support::command_in_home(project.path(), home.path(), &args, true)
+            .arg("--store-dir")
+            .arg(home.path().join("store"))
+            .arg("--json")
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{args:?}: {json}");
+        assert!(
+            json.to_string()
+                .contains("POLICY_SECURITY_EVIDENCE_UNAVAILABLE"),
+            "{args:?}: {json}"
+        );
+        assert_eq!(json["changes"]["state"], "unchanged");
+        if let Some(lifecycle) = json.get("lifecycle").filter(|v| !v.is_null()) {
+            assert_eq!(lifecycle["hooks_executed"], 0);
+        }
+        assert_eq!(
+            fs::read(project.path().join("package.json")).unwrap(),
+            manifest
+        );
+        assert_eq!(
+            fs::read(project.path().join("tapid.lock")).unwrap(),
+            b"prior lock bytes"
+        );
+        assert_eq!(
+            fs::read(project.path().join("package-lock.json")).unwrap(),
+            b"prior imported lock bytes"
+        );
+        assert_eq!(
+            fs::read(project.path().join("node_modules/keep/sentinel")).unwrap(),
+            b"active"
+        );
+        assert_eq!(
+            fs::read(home.path().join("store/sentinel")).unwrap(),
+            b"verified"
+        );
+        assert_eq!(fs::read_dir(home.path().join("store")).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn security_advisory_unavailable_warns_without_requiring_a_service() {
+    let project = tapid_test_support::TempProject::new("security-advisory").unwrap();
+    project
+        .write("package.json", br#"{"name":"empty","version":"1.0.0"}"#)
+        .unwrap();
+    project
+        .write(
+            "tapid.toml",
+            br#"
+[security]
+version = 1
+[[security.rules]]
+id = "malware"
+kind = "malware"
+mode = "warn"
+sources = ["provider"]
+max-age-seconds = 60
+status = "cached"
+"#,
+        )
+        .unwrap();
+    let output = run(project.path(), &["install", "--json"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{json}");
+    assert!(
+        json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|code| code == "POLICY_SECURITY_EVIDENCE_UNAVAILABLE"),
+        "{json}"
+    );
+}
+
+#[test]
+fn unattended_release_age_flags_cannot_weaken_committed_policy_and_change_nothing() {
+    let manifest =
+        br#"{"name":"policy-fixture","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}"#;
+    // Test processes have no terminal, so every run here is unattended.
+    for flag in [
+        &["--release-age", "off"][..],
+        &["--release-age", "warn"][..],
+        &["--min-release-age", "1m"][..],
+        &["--release-age-bypass", "left-pad@1.3.0=the agent decided"][..],
+    ] {
+        let project = tapid_test_support::TempProject::new("release-age-flags").unwrap();
+        let home = tapid_test_support::TempHome::new("release-age-flags").unwrap();
+        project.write("package.json", manifest).unwrap();
+        project
+            .write("tapid.toml", b"[policy.release-age]\nmode = \"enforce\"\n")
+            .unwrap();
+        let mut args = vec!["install", "--json", "--registry-fixture", "registry.json"];
+        args.extend_from_slice(flag);
+        let output = command_support::command_in_home(project.path(), home.path(), &args, true)
+            .arg("--store-dir")
+            .arg(home.path().join("store"))
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{flag:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("REGISTRY_CONFIGURATION_INVALID"),
+            "{flag:?}: {text}"
+        );
+        assert_eq!(
+            fs::read(project.path().join("package.json")).unwrap(),
+            manifest
+        );
+        for path in ["tapid.lock", "node_modules"] {
+            assert!(
+                !project.path().join(path).exists(),
+                "{flag:?}: unexpected {path}"
+            );
+        }
+        assert!(!home.path().join("store").exists());
+    }
+}
+
+#[test]
+fn malformed_release_age_flags_are_rejected_before_project_access() {
+    let project = tapid_test_support::TempProject::new("release-age-bad-flags").unwrap();
+    let home = tapid_test_support::TempHome::new("release-age-bad-flags").unwrap();
+    for flag in [
+        &["--release-age", "sometimes"][..],
+        &["--min-release-age", "soon"][..],
+        &["--release-age-bypass", "left-pad@1.3.0"][..],
+    ] {
+        let mut args = vec!["install", "--json"];
+        args.extend_from_slice(flag);
+        let output = command_support::command_in_home(project.path(), home.path(), &args, true)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{flag:?}");
+    }
+}
+
+#[test]
+fn a_lockfile_replay_still_refuses_invalid_flags_with_an_organization_token() {
+    let project = tapid_test_support::TempProject::new("organization-replay").unwrap();
+    let home = tapid_test_support::TempHome::new("organization-replay").unwrap();
+    let output = organization_command(
+        project.path(),
+        home.path(),
+        &["install", "--offline", "--min-release-age", "0s"],
+    )
+    .output()
+    .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("out of range"), "{error}");
+}
+
+#[test]
+fn a_token_that_cannot_be_sent_is_not_reported_as_an_outage() {
+    let project = tapid_test_support::TempProject::new("organization-token").unwrap();
+    let home = tapid_test_support::TempHome::new("organization-token").unwrap();
+    project
+        .write("package.json", br#"{"name":"root","version":"1.0.0"}"#)
+        .unwrap();
+    let output = organization_command(project.path(), home.path(), &["install"])
+        .env("TAPID_ORG_TOKEN", "test-token\n")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("TAPID_ORG_TOKEN is not"), "{error}");
+}
+
+/// A command with an organization token and no way to reach the portal.
+fn organization_command(project: &Path, home: &Path, args: &[&str]) -> Command {
+    let mut command = command_support::command_in_home(project, home, args, true);
+    command
+        .env("TAPID_ORG_TOKEN", "test-token")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1");
+    command
+}
+
+#[test]
+fn hydrating_an_imported_lock_does_not_need_the_organization() {
+    let manifest = r#"{"name":"root","version":"1.0.0"}"#;
+    let digest = format!("sha256-{}", hex::encode(Sha256::digest(manifest)));
+    let npm = r#"{"name":"root","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"root","version":"1.0.0"}}}"#;
+    let lock = tapid_lockfile::ImportedNpmLockfile::import(npm, manifest, &digest)
+        .unwrap()
+        .to_json()
+        .unwrap();
+    for flag in ["--offline", "--frozen"] {
+        let project = tapid_test_support::TempProject::new("organization-imported").unwrap();
+        let home = tapid_test_support::TempHome::new("organization-imported").unwrap();
+        project.write("package.json", manifest.as_bytes()).unwrap();
+        project.write("tapid.lock", lock.as_bytes()).unwrap();
+        project
+            .write("tapid.toml", b"[policy]\norganization = \"required\"\n")
+            .unwrap();
+        let output = organization_command(project.path(), home.path(), &["install", flag])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{flag}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn unattended_flags_are_judged_against_the_organizations_rule() {
+    let project = tapid_test_support::TempProject::new("organization-flags").unwrap();
+    let home = tapid_test_support::TempHome::new("organization-flags").unwrap();
+    project
+        .write("package.json", br#"{"name":"root","version":"1.0.0"}"#)
+        .unwrap();
+    let install = |age: &str| {
+        let output = organization_command(
+            project.path(),
+            home.path(),
+            &["install", "--min-release-age", age],
+        )
+        .output()
+        .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    // The answer kept from an earlier install: a default of 6 hours, below the built-in 24.
+    let body = r#"{"rules":{"version":1,"release-age":{"mode":"enforce","overrules-repositories":false,"repository-exceptions":true,"cooldown-seconds":21600,"unknown-publication-time":"report","exceptions":[]}}}"#;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let caches = if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else {
+        ""
+    };
+    let cache = home.path().join(caches).join("tapid/organization");
+    fs::create_dir_all(&cache).unwrap();
+    let token = hex::encode(Sha256::digest(b"test-token"));
+    fs::write(
+        cache.join(format!("sha256-{token}.json")),
+        serde_json::json!({"fetched_at": now, "body": body}).to_string(),
+    )
+    .unwrap();
+    let (looser, error) = install("1h");
+    assert!(!looser);
+    assert!(error.contains("unattended runs cannot weaken"), "{error}");
+    let (stricter, error) = install("12h");
+    assert!(stricter, "{error}");
 }

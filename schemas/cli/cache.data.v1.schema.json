@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tapid.dev/schemas/cli/cache.data.v1.schema.json",
+  "title": "`data` of cache, cache info, cache clean and clean",
+  "type": "object",
+  "required": ["action", "scope", "store", "store_path", "summary"],
+  "properties": {
+    "action": {"enum": ["info", "preview", "clean"]},
+    "scope": {"const": "published_package_data"},
+    "store": {"type": "string"},
+    "store_path": {"type": "object", "required": ["encoding", "value"]},
+    "summary": {"oneOf": [{"type": "null"}, {"type": "object", "required": ["artifacts", "trees", "preserved_entries"], "properties": {"artifacts": {"$ref": "#/$defs/count"}, "trees": {"$ref": "#/$defs/count"}, "preserved_entries": {"type": "integer", "minimum": 0}}}]}
+  },
+  "$defs": {"count": {"type": "object", "required": ["entries", "bytes"], "properties": {"entries": {"type": "integer", "minimum": 0}, "bytes": {"type": "integer", "minimum": 0}}}}
+}

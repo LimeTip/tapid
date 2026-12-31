@@ -1,6 +1,6 @@
 use crate::{
     HttpResponse, HttpTransport, MetadataError, PackagePlatform, RegistryArtifact,
-    RegistryClientError, RegistryKind, RegistryPackageId,
+    RegistryClientError, RegistryKind, RegistryPackageId, TransportError,
     artifact::download_artifact,
     response::{json_object, json_response},
     transport::request_url_is_safe,
@@ -13,7 +13,7 @@ const NPM_INSTALL_V1_ACCEPT: &str = "application/vnd.npm.install-v1+json";
 const NPM_FULL_METADATA_ACCEPT: &str = "application/json";
 
 mod inspection;
-pub use inspection::NpmPackageEvidence;
+pub use inspection::{NPM_ATTESTATION_MAX_BYTES, NpmPackageEvidence};
 
 /// Read-only npm metadata and artifact client over an injected transport.
 pub struct NpmRegistry<T> {
@@ -39,6 +39,31 @@ impl<T: HttpTransport> NpmRegistry<T> {
         package: &str,
         allow_missing_integrity: bool,
     ) -> Result<Vec<RegistryArtifact>, RegistryClientError> {
+        self.fetch_inner(package, allow_missing_integrity, None)
+    }
+    /// Like [`Self::fetch_with_options`], but each artifact carries a registry-reported
+    /// publication time bound. Abbreviated npm metadata has no per-version times, but
+    /// it does carry the packument's `modified` time, which the registry sets on every
+    /// write and which is never earlier than any version's publication. When
+    /// `modified` is before `quiet_before` (Unix seconds), every version is at least
+    /// that old, so each gets `modified` as its time and the abbreviated response is
+    /// enough. Otherwise, or when `modified` is missing or unparsable, the full
+    /// packument is fetched for exact per-version times. The stamped time can only
+    /// understate a version's age, never overstate it.
+    pub fn fetch_with_publication_times(
+        &self,
+        package: &str,
+        allow_missing_integrity: bool,
+        quiet_before: i64,
+    ) -> Result<Vec<RegistryArtifact>, RegistryClientError> {
+        self.fetch_inner(package, allow_missing_integrity, Some(quiet_before))
+    }
+    fn fetch_inner(
+        &self,
+        package: &str,
+        allow_missing_integrity: bool,
+        quiet_before: Option<i64>,
+    ) -> Result<Vec<RegistryArtifact>, RegistryClientError> {
         let name: PackageName = package.parse().map_err(|_| {
             RegistryClientError::Metadata(MetadataError::InvalidPackageName(package.into()))
         })?;
@@ -53,17 +78,61 @@ impl<T: HttpTransport> NpmRegistry<T> {
             // decides whether the missing package is relevant.
             return Ok(Vec::new());
         }
-        let abbreviated =
+        let mut abbreviated =
             json_object(json_response(&response)?).map_err(RegistryClientError::Metadata)?;
-        if !needs_full_libc_metadata(&abbreviated, &name)? {
+        let needs_libc = needs_full_libc_metadata(&abbreviated, &name)?;
+        let quiet_modified = quiet_before.and_then(|limit| {
+            let text = abbreviated.get("modified")?.as_str()?;
+            let modified =
+                time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+                    .ok()?;
+            (modified.unix_timestamp() < limit).then(|| text.to_owned())
+        });
+        if quiet_before.is_none() && !needs_libc {
             return parse_npm_object(&self.origin, &name, abbreviated, allow_missing_integrity);
         }
-        let full_response = self
+        if let Some(modified) = quiet_modified
+            && !needs_libc
+        {
+            let times = abbreviated
+                .get("versions")
+                .and_then(serde_json::Value::as_object)
+                .map(|versions| {
+                    versions
+                        .keys()
+                        .map(|version| (version.clone(), serde_json::Value::from(modified.clone())))
+                        .collect::<serde_json::Map<_, _>>()
+                })
+                .unwrap_or_default();
+            abbreviated.insert("time".into(), serde_json::Value::Object(times));
+            return parse_npm_object(&self.origin, &name, abbreviated, allow_missing_integrity);
+        }
+        let full_response = match self
             .transport
             .get_with_accept(&url, NPM_FULL_METADATA_ACCEPT)
-            .map_err(RegistryClientError::Transport)?;
+        {
+            Ok(response) => response,
+            // A packument over the response bound cannot give exact times. Keep the
+            // abbreviated candidates without times, marked so the caller reports them as
+            // times-unavailable (held back under enforce) instead of failing the install.
+            Err(crate::TransportError::TooLarge { .. })
+                if quiet_before.is_some() && !needs_libc =>
+            {
+                let mut artifacts =
+                    parse_npm_object(&self.origin, &name, abbreviated, allow_missing_integrity)?;
+                for artifact in &mut artifacts {
+                    artifact.publication_times_unavailable = true;
+                }
+                return Ok(artifacts);
+            }
+            Err(error) => return Err(RegistryClientError::Transport(error)),
+        };
         let full =
             json_object(json_response(&full_response)?).map_err(RegistryClientError::Metadata)?;
+        if quiet_before.is_some() {
+            // The full document carries the times and the platform fields itself.
+            return parse_npm_object(&self.origin, &name, full, allow_missing_integrity);
+        }
         let enriched_body = merge_full_libc_metadata(abbreviated, full, &name)?;
         parse_npm_object(&self.origin, &name, enriched_body, allow_missing_integrity)
     }
@@ -386,7 +455,28 @@ pub(super) fn parse_npm_object(
             (Ok(os), Ok(cpu), Ok(libc)) => PackagePlatform { os, cpu, libc },
             _ => continue,
         };
+        let published_at = root
+            .get("time")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|times| times.get(&version.to_string()))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|text| {
+                time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+                    .ok()
+            })
+            .map(time::OffsetDateTime::unix_timestamp);
+        // Only SLSA provenance counts. npm also lists a registry-signed "publish"
+        // attestation under the same URL, which says nothing about the build.
+        let has_attestation = dist
+            .get("attestations")
+            .and_then(|attestations| attestations.get("provenance"))
+            .and_then(|provenance| provenance.get("predicateType"))
+            .and_then(serde_json::Value::as_str)
+            == Some("https://slsa.dev/provenance/v1");
         artifacts.push(RegistryArtifact {
+            published_at,
+            has_attestation,
+            publication_times_unavailable: false,
             dist_tags: tags
                 .iter()
                 .filter(|(_, target)| *target == &version)
@@ -626,6 +716,76 @@ mod tests {
         }
     }
 
+    struct OversizedFullFake {
+        abbreviated: Vec<u8>,
+    }
+    impl HttpTransport for OversizedFullFake {
+        fn get(&self, _url: &str) -> Result<HttpResponse, TransportError> {
+            panic!("npm metadata must use accept-aware requests")
+        }
+        fn get_with_accept(
+            &self,
+            _url: &str,
+            accept: &str,
+        ) -> Result<HttpResponse, TransportError> {
+            match accept {
+                "application/json" => Err(TransportError::TooLarge { limit: 1 }),
+                _ => Ok(HttpResponse {
+                    status: 200,
+                    content_type: Some("application/json".into()),
+                    body: self.abbreviated.clone(),
+                }),
+            }
+        }
+    }
+
+    #[test]
+    fn only_slsa_provenance_counts_as_an_attestation() {
+        let integrity = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+        let version = |v: &str, attestations: serde_json::Value| {
+            let mut dist = serde_json::json!({"tarball": format!("https://cdn.example/{v}.tgz"), "integrity": integrity});
+            if !attestations.is_null() {
+                dist["attestations"] = attestations;
+            }
+            serde_json::json!({"name": "foo", "version": v, "dist": dist})
+        };
+        let url = "https://registry.npmjs.org/-/npm/v1/attestations/foo@1.0.0";
+        let body = serde_json::json!({"name": "foo", "versions": {
+            "1.0.0": version("1.0.0", serde_json::json!({"url": url, "provenance": {"predicateType": "https://slsa.dev/provenance/v1"}})),
+            "1.1.0": version("1.1.0", serde_json::json!({"url": url})),
+            "1.2.0": version("1.2.0", serde_json::Value::Null),
+            "1.3.0": version("1.3.0", serde_json::json!({"url": url, "provenance": {"predicateType": "https://example.test/other"}})),
+        }});
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let name = "foo".parse().unwrap();
+        let artifacts =
+            parse_npm(&origin, &name, &serde_json::to_vec(&body).unwrap(), false).unwrap();
+        let attested: Vec<String> = artifacts
+            .iter()
+            .filter(|artifact| artifact.has_attestation)
+            .map(|artifact| artifact.identity.version.to_string())
+            .collect();
+        assert_eq!(attested, ["1.0.0"]);
+    }
+
+    #[test]
+    fn an_oversized_full_packument_falls_back_to_unknown_publication_times() {
+        let integrity = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+        let abbreviated = serde_json::to_vec(&serde_json::json!({
+            "name":"foo","versions":{"1.0.0":{"name":"foo","version":"1.0.0",
+            "dist":{"tarball":"https://cdn.example/1.tgz","integrity":integrity}}}
+        }))
+        .unwrap();
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let artifacts = NpmRegistry::new(&OversizedFullFake { abbreviated }, origin)
+            .fetch_with_publication_times("foo", false, 0)
+            .unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].published_at, None);
+        // Marked, so the caller can tell this from a registry that sends no times.
+        assert!(artifacts[0].publication_times_unavailable);
+    }
+
     struct AcceptAwareFake {
         body: Vec<u8>,
         url: String,
@@ -667,6 +827,74 @@ mod tests {
         assert_eq!(
             *transport.accepts.lock().unwrap(),
             [NPM_INSTALL_V1_ACCEPT, "application/json"]
+        );
+    }
+
+    #[test]
+    fn publication_times_come_from_the_full_packument_only_when_requested() {
+        let integrity = "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+        let version = |v: &str| {
+            serde_json::json!({"name":"foo","version":v,
+                "dist":{"tarball":format!("https://cdn.example/{v}.tgz"),"integrity":integrity}})
+        };
+        let abbreviated = serde_json::to_vec(&serde_json::json!({
+            "name":"foo","modified":"2026-03-01T00:00:00Z",
+            "versions":{"1.0.0":version("1.0.0"),"1.1.0":version("1.1.0"),"1.2.0":version("1.2.0")}
+        }))
+        .unwrap();
+        let full = serde_json::to_vec(&serde_json::json!({
+            "name":"foo","versions":{"1.0.0":version("1.0.0"),"1.1.0":version("1.1.0"),"1.2.0":version("1.2.0")},
+            "time":{"modified":"2026-01-01T00:00:00Z","1.0.0":"2026-01-02T03:04:05.000Z","1.1.0":"not a time"}
+        })).unwrap();
+        let transport = LibcFallbackFake {
+            abbreviated,
+            full,
+            url: "https://registry.npmjs.org/foo".into(),
+            accepts: std::sync::Mutex::new(Vec::new()),
+        };
+        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
+        let registry = NpmRegistry::new(&transport, origin);
+        let plain = registry.fetch("foo").unwrap();
+        assert!(plain.iter().all(|artifact| artifact.published_at.is_none()));
+        assert_eq!(*transport.accepts.lock().unwrap(), [NPM_INSTALL_V1_ACCEPT]);
+
+        // Modified after the quiet limit: the full packument gives exact times.
+        let quiet_before = 1_767_225_600; // 2026-01-01T00:00:00Z
+        let timed = registry
+            .fetch_with_publication_times("foo", false, quiet_before)
+            .unwrap();
+        assert_eq!(
+            *transport.accepts.lock().unwrap(),
+            [
+                NPM_INSTALL_V1_ACCEPT,
+                NPM_INSTALL_V1_ACCEPT,
+                NPM_FULL_METADATA_ACCEPT
+            ]
+        );
+        let at = |v: &str| {
+            timed
+                .iter()
+                .find(|a| a.identity.version.to_string() == v)
+                .unwrap()
+                .published_at
+        };
+        assert_eq!(at("1.0.0"), Some(1_767_323_045));
+        // Unparsable and missing times stay unknown rather than defaulting to old.
+        assert_eq!(at("1.1.0"), None);
+        assert_eq!(at("1.2.0"), None);
+
+        // Modified before the quiet limit: every version is at least that old, so the
+        // abbreviated response suffices and the full packument is not requested.
+        transport.accepts.lock().unwrap().clear();
+        let quiet = registry
+            .fetch_with_publication_times("foo", false, 1_900_000_000)
+            .unwrap();
+        assert_eq!(*transport.accepts.lock().unwrap(), [NPM_INSTALL_V1_ACCEPT]);
+        assert_eq!(quiet.len(), 3);
+        assert!(
+            quiet
+                .iter()
+                .all(|artifact| artifact.published_at == Some(1_772_323_200))
         );
     }
 

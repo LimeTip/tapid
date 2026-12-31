@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const ORGANIZATION_EXCEPTIONS: &str = "your organization's rules decide this. To allow one version, ask an organization admin to add an exception.";
+
 pub(crate) struct Reporter {
     started: Instant,
     last: Option<(u8, Duration, String)>,
@@ -97,6 +99,9 @@ impl Reporter {
         for line in Self::lifecycle_lines(&report.outcome) {
             println!("{line}");
         }
+        for line in Self::policy_lines(report) {
+            println!("{line}");
+        }
         if let Some(changes) = &report.package_changes {
             println!(
                 "Lock selections: {} added, {} changed, {} reused, {} removed",
@@ -126,6 +131,182 @@ impl Reporter {
         }
     }
 
+    /// What the default-on policy rules did, for every command that resolves versions.
+    pub(crate) fn policy_lines(report: &InstallReport) -> Vec<String> {
+        let mut lines = Self::release_age_lines(report.release_age.as_ref());
+        lines.extend(Self::provenance_lines(report.provenance.as_deref()));
+        lines
+    }
+
+    /// Names what the release-age rule did that a person would otherwise miss:
+    /// versions it held back, versions it could not check, and a closed fast path.
+    fn release_age_lines(
+        report: Option<&tapid_policy::release_age::ReleaseAgeReport>,
+    ) -> Vec<String> {
+        let Some(report) = report else {
+            return Vec::new();
+        };
+        let list = |findings: &[tapid_policy::release_age::Finding]| {
+            findings
+                .iter()
+                .take(5)
+                .map(|f| {
+                    crate::application::outcome::sanitize(&format!("{}@{}", f.package, f.version))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut lines = Vec::new();
+        if report.held_back > 0 {
+            lines.push(format!(
+                "Release age: held back {} version(s) newer than {}h: {}",
+                report.held_back,
+                report.cooldown_seconds / 3600,
+                list(&report.rejected)
+            ));
+            if let Some(reason) = &report.fast_path_unavailable {
+                lines.push(format!(
+                    "Release age: an urgent security fix waits out the cooldown too ({reason})."
+                ));
+            }
+            if report.project_exceptions_ignored {
+                lines.push(format!("Release age: {ORGANIZATION_EXCEPTIONS}"));
+            } else if let Some(first) = report.rejected.first() {
+                let package = crate::application::outcome::sanitize(&first.package);
+                let version = crate::application::outcome::sanitize(&first.version);
+                lines.push(format!(
+                    "Release age: to allow one version after checking the release, add to tapid.toml and review it (add the first two lines only if tapid.toml has no [policy.release-age] table yet):\n  [policy.release-age]\n  mode = \"enforce\"\n  [[policy.release-age.exceptions]]\n  package = \"{package}\"\n  version = \"{version}\"\n  reason = \"<why>\"\n  expires = \"<RFC 3339 time>\""
+                ));
+            }
+        }
+        for hint in report.hints.iter().take(5) {
+            lines.push(format!(
+                "Release age: OSV (unsigned) says {}@{} fixes {} in your {}@{}. It is still held back; allow it with an exception if you accept that.",
+                crate::application::outcome::sanitize(&hint.package),
+                crate::application::outcome::sanitize(&hint.held_back_version),
+                hint.advisories
+                    .iter()
+                    .take(3)
+                    .map(|id| crate::application::outcome::sanitize(id))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                crate::application::outcome::sanitize(&hint.package),
+                crate::application::outcome::sanitize(&hint.locked_version),
+            ));
+        }
+        if let Some(code) = &report.hints_unavailable {
+            lines.push(format!(
+                "Release age: advisory hints were requested but unavailable ({code}); nothing was changed."
+            ));
+        }
+        if report.times_unavailable_count > 0 {
+            lines.push(format!(
+                "Release age: publication times could not be fetched for {} version(s), so they were not checked and are {}: {}",
+                report.times_unavailable_count,
+                if report.mode == tapid_policy::RuleMode::Enforce {
+                    "held back"
+                } else {
+                    "kept with a warning"
+                },
+                list(
+                    &report
+                        .rejected
+                        .iter()
+                        .chain(&report.warned)
+                        .filter(|f| f.code == tapid_policy::release_age::REASON_TIMES_UNAVAILABLE)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                )
+            ));
+        }
+        if report.unchecked_count > 0 {
+            lines.push(format!(
+                "Release age: {} version(s) have no publication time and were not checked: {}",
+                report.unchecked_count,
+                list(&report.unchecked)
+            ));
+        }
+        lines
+    }
+
+    /// Names versions the provenance rule held back, warned about or could not order.
+    fn provenance_lines(
+        report: Option<&tapid_policy::provenance::ProvenanceReport>,
+    ) -> Vec<String> {
+        let Some(report) = report else {
+            return Vec::new();
+        };
+        let list = |findings: &[tapid_policy::provenance::Finding]| {
+            findings
+                .iter()
+                .take(5)
+                .map(|f| {
+                    let name = crate::application::outcome::sanitize(&format!(
+                        "{}@{}",
+                        f.package, f.version
+                    ));
+                    match &f.attested_before {
+                        Some(before) => format!(
+                            "{name} (had provenance at {})",
+                            crate::application::outcome::sanitize(before)
+                        ),
+                        None => name,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut lines = Vec::new();
+        if report.held_back > 0 {
+            lines.push(format!(
+                "Provenance: held back {} version(s) with no provenance after an earlier version had it (PROVENANCE_DOWNGRADE): {}",
+                report.held_back,
+                list(&report.rejected)
+            ));
+            if report.project_exceptions_ignored {
+                lines.push(format!("Provenance: {ORGANIZATION_EXCEPTIONS}"));
+            } else if let Some(first) = report.rejected.first() {
+                let package = crate::application::outcome::sanitize(&first.package);
+                let version = crate::application::outcome::sanitize(&first.version);
+                lines.push(format!(
+                    "Provenance: to allow one version after checking the release, add to tapid.toml and review it (add the first two lines only if tapid.toml has no [policy.provenance] table yet):\n  [policy.provenance]\n  mode = \"enforce\"\n  [[policy.provenance.exceptions]]\n  package = \"{package}\"\n  version = \"{version}\"\n  reason = \"<why>\"\n  expires = \"<RFC 3339 time>\""
+                ));
+            }
+        }
+        if report.held_back > 0
+            && let Some(consequence) = report.consequence
+        {
+            lines.push(format!("Provenance: {consequence}"));
+        }
+        if report.aged_count > 0 {
+            lines.push(format!(
+                "Provenance: {} version(s) lost provenance more than {} ago and were allowed: {}",
+                report.aged_count,
+                match report.window {
+                    tapid_policy::provenance::Window::Seconds(seconds) =>
+                        format!("{} day(s)", seconds / 86_400),
+                    tapid_policy::provenance::Window::Always => "the window".to_owned(),
+                },
+                list(&report.aged)
+            ));
+        }
+        if !report.warned.is_empty() {
+            lines.push(format!(
+                "Provenance: {} version(s) lost provenance (warn mode, allowed by policy): {}",
+                report.warned.len(),
+                list(&report.warned)
+            ));
+        }
+        if report.unchecked_count > 0 {
+            lines.push(format!(
+                "Provenance: {} version(s) could not be ordered without a publication time and were not checked: {}",
+                report.unchecked_count,
+                list(&report.unchecked)
+            ));
+        }
+        lines
+    }
+
     fn lifecycle_lines(outcome: &crate::application::outcome::OperationOutcome) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some(report) = &outcome.lifecycle {
@@ -152,6 +333,7 @@ impl Reporter {
 
     pub(crate) fn failure(&self, mut failure: OperationFailure) {
         let phase = match failure.error.kind {
+            ErrorKind::SecurityEvidenceUnavailable => "security policy evaluation",
             ErrorKind::InvalidRequest
             | ErrorKind::Project
             | ErrorKind::ProjectChanged
@@ -214,6 +396,102 @@ impl Reporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_back_version_prints_the_exact_exception_to_add() {
+        use tapid_policy::release_age::{Candidate, ReleaseAgePolicy, Tally};
+        let policy = ReleaseAgePolicy::built_in();
+        let candidate = Candidate {
+            package: "left-pad",
+            version: "1.3.1",
+            published_at: Some(1_000),
+            lowest_fixed_versions: &[],
+            times_unavailable: false,
+        };
+        let verdict = policy.evaluate(&candidate, 1_060);
+        let mut tally = Tally::default();
+        tally.record(&candidate, &verdict);
+        let mut report = policy.report(&tally);
+        report.fast_path_unavailable = Some("RELEASE_AGE_FAST_PATH_NO_PROVIDER".into());
+        let text = Reporter::release_age_lines(Some(&report)).join("\n");
+        assert!(text.contains("held back 1 version(s)"), "{text}");
+        assert!(text.contains("urgent security fix waits"), "{text}");
+        assert!(text.contains("package = \"left-pad\""), "{text}");
+        assert!(text.contains("version = \"1.3.1\""), "{text}");
+        assert_printed_policy_is_complete(&text, "  [policy.release-age]");
+
+        // add, update and remove have no fast path to report, and still need the exception.
+        report.fast_path_unavailable = None;
+        let text = Reporter::release_age_lines(Some(&report)).join("\n");
+        assert_printed_policy_is_complete(&text, "  [policy.release-age]");
+    }
+
+    /// The printed table, with its placeholders filled in, must load as a whole tapid.toml.
+    fn assert_printed_policy_is_complete(text: &str, header: &str) {
+        let snippet = text
+            .lines()
+            .skip_while(|line| !line.starts_with(header))
+            .take_while(|line| line.starts_with("  "))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("<why>", "checked the release")
+            .replace("<RFC 3339 time>", "2999-01-01T00:00:00Z");
+        assert!(snippet.contains("exceptions]]"), "{text}");
+        assert!(
+            crate::registry::RegistryConfig::from_toml(&snippet).is_ok(),
+            "{snippet}"
+        );
+    }
+
+    #[test]
+    fn an_overruled_project_is_sent_to_its_admin_not_to_its_own_file() {
+        use tapid_policy::{provenance, release_age};
+        let mut age = release_age::ReleaseAgePolicy::built_in().report(&Default::default());
+        let mut attested = provenance::ProvenancePolicy::built_in().report(&Default::default());
+        (age.held_back, age.project_exceptions_ignored) = (1, true);
+        age.fast_path_unavailable = Some("RELEASE_AGE_FAST_PATH_NO_PROVIDER".into());
+        (attested.held_back, attested.project_exceptions_ignored) = (1, true);
+        age.rejected = vec![release_age::Finding {
+            package: "left-pad".into(),
+            version: "1.3.1".into(),
+            code: "POLICY_RELEASE_AGE_COOLDOWN",
+        }];
+        for lines in [
+            Reporter::release_age_lines(Some(&age)),
+            Reporter::provenance_lines(Some(&attested)),
+        ] {
+            let text = lines.join("\n");
+            assert!(text.contains("organization admin"), "{text}");
+            assert!(!text.contains("tapid.toml"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_downgraded_version_names_its_attested_predecessor_and_the_exception_to_add() {
+        use tapid_policy::provenance::{Candidate, Prior, ProvenancePolicy, Tally, Verdict};
+        let policy = ProvenancePolicy::built_in();
+        let candidate = Candidate {
+            package: "left-pad",
+            version: "1.3.1",
+            published_at: Some(1_000),
+            attested: false,
+            prior: Prior::Attested("1.3.0"),
+        };
+        let mut tally = Tally::default();
+        tally.record(&candidate, &Verdict::Rejected);
+        let text = Reporter::provenance_lines(Some(&policy.report(&tally))).join("\n");
+        assert!(text.contains("PROVENANCE_DOWNGRADE"), "{text}");
+        assert!(
+            text.contains("left-pad@1.3.1 (had provenance at 1.3.0)"),
+            "{text}"
+        );
+        assert!(text.contains("[[policy.provenance.exceptions]]"), "{text}");
+        assert!(text.contains("version = \"1.3.1\""), "{text}");
+        assert!(Reporter::provenance_lines(None).is_empty());
+
+        assert_printed_policy_is_complete(&text, "  [policy.provenance]");
+    }
 
     #[test]
     fn install_progress_throttles_bursts_but_keeps_phase_changes_and_completion() {

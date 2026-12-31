@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://tapid.dev/schemas/cli/validation.data.v1.schema.json","title":"`data` of `manifest validate` and `lock verify` successes","type":"object","required":["action","valid"],"properties":{"action":{"enum":["validate","verify"]},"valid":{"const":true}}}

@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://tapid.dev/schemas/cli/help.data.v1.schema.json","title":"`data` of the help result","description":"Presentation text. Wording and layout can change within version 1; do not parse it.","type":"object","required":["text"],"properties":{"text":{"type":"string"}}}

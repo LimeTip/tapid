@@ -55,11 +55,18 @@ pub(super) struct NormalizedRecord {
 pub(super) struct CandidateRejection {
     pub(super) reason: ExclusionReason,
     pub(super) category: Option<DependencyCategory>,
+    /// The version was also held back by the provenance rule, which the single
+    /// reason code above does not show.
+    pub(super) also_provenance: bool,
 }
 
 impl CandidateRejection {
     fn new(reason: ExclusionReason, category: Option<DependencyCategory>) -> Self {
-        Self { reason, category }
+        Self {
+            reason,
+            category,
+            also_provenance: false,
+        }
     }
 }
 
@@ -126,6 +133,27 @@ pub(super) fn normalize_record(
     package: &PackageRecord,
 ) -> Result<NormalizedRecord, CandidateRejection> {
     use DependencyCategory::*;
+    match package.release_age_hold {
+        super::ReleaseAgeHold::None => {}
+        super::ReleaseAgeHold::Cooldown => {
+            return Err(CandidateRejection {
+                also_provenance: package.provenance_hold,
+                ..CandidateRejection::new(ExclusionReason::ReleaseAgeCooldown, None)
+            });
+        }
+        super::ReleaseAgeHold::TimesUnavailable => {
+            return Err(CandidateRejection::new(
+                ExclusionReason::ReleaseAgeTimesUnavailable,
+                None,
+            ));
+        }
+    }
+    if package.provenance_hold {
+        return Err(CandidateRejection::new(
+            ExclusionReason::ProvenanceDowngrade,
+            None,
+        ));
+    }
     if !current_platform_matches(&package.platform) {
         return Err(CandidateRejection::new(
             ExclusionReason::PlatformMismatch,
@@ -523,6 +551,7 @@ where
         fetch,
         &tapid_resolver::ResolutionPreferences::default(),
         Vec::new(),
+        Default::default(),
         progress,
     )
 }
@@ -543,6 +572,7 @@ pub(super) fn preserve_pinned_record(
     preserved
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_with_preferences<R, F>(
     roots: &[Dependency],
     mut registry_for_dependency: R,
@@ -550,6 +580,7 @@ pub(super) fn resolve_with_preferences<R, F>(
     mut fetch: F,
     preferred: &tapid_resolver::ResolutionPreferences,
     seed: Vec<PackageRecord>,
+    organization: crate::registry::OrganizationExceptions,
     mut progress: impl FnMut(usize),
 ) -> Result<ResolvedRecords, OperationalError>
 where
@@ -675,7 +706,13 @@ where
                                 "resolution failed: metadata for {registry}:{name} remains unavailable"
                             ),
                         );
-                        return Err(with_exclusions(error, &normalized, &registry, &name));
+                        return Err(with_exclusions(
+                            error,
+                            &normalized,
+                            &registry,
+                            &name,
+                            organization,
+                        ));
                     }
                     if metadata_progress_checkpoint(fetched.len()) {
                         progress(fetched.len());
@@ -712,6 +749,7 @@ where
                         &normalized,
                         &registry,
                         &name,
+                        organization,
                     ));
                 }
                 if metadata_progress_checkpoint(fetched.len()) {

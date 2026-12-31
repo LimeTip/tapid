@@ -2,7 +2,9 @@ use crate::commands::{self, Cli};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use std::process::ExitCode;
 
+mod advisory_hints;
 pub(crate) mod audit;
+pub(crate) mod check;
 #[cfg(test)]
 pub(crate) mod dependency_edit_evaluation;
 mod dependency_scripts;
@@ -11,11 +13,13 @@ pub(crate) mod explain;
 pub(crate) mod install;
 pub(crate) mod installer;
 pub(crate) mod lifecycle;
+mod organization;
 pub(crate) mod outcome;
 pub(crate) mod preview;
 mod release_record;
 pub(crate) mod release_verification;
 pub(crate) mod replay;
+pub(crate) mod sbom;
 pub(crate) mod status;
 
 pub(crate) mod tools;

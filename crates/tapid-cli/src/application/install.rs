@@ -31,6 +31,8 @@ pub(crate) struct ManifestEdit<'a> {
 
 #[derive(Debug)]
 pub(crate) struct InstallReport {
+    pub(crate) release_age: Option<tapid_policy::release_age::ReleaseAgeReport>,
+    pub(crate) provenance: Option<Box<tapid_policy::provenance::ProvenanceReport>>,
     pub(crate) candidate_exclusions: crate::application::outcome::CandidateExclusions,
     pub(crate) package_count: usize,
     pub(crate) replayed: bool,
@@ -347,6 +349,32 @@ pub(crate) fn run_with_execution(
         ..
     } = request;
     let mut session = InstallSession::new(project_dir);
+    let config = match load_layered_config(project_dir, &overrides) {
+        Ok(config) => config,
+        Err(error) => {
+            return Err(session.fail(OperationalError::new(
+                ErrorKind::RegistryConfiguration,
+                error,
+            )));
+        }
+    };
+    if let Some(policy) = config.security.clone() {
+        let decision = policy
+            .unavailable_evidence()
+            .expect("loaded policy is validated");
+        if decision.decision == tapid_policy::Decision::Deny {
+            return Err(session.fail(OperationalError::new(
+                ErrorKind::SecurityEvidenceUnavailable,
+                "POLICY_SECURITY_EVIDENCE_UNAVAILABLE: required authenticated security evidence is unavailable; no dependency hooks or activation were performed",
+            )));
+        }
+        if decision.decision == tapid_policy::Decision::Warn {
+            session
+                .outcome
+                .warnings
+                .push(Warning::SecurityEvidenceUnavailable);
+        }
+    }
     session.outcome.warnings.extend(overrides.warnings());
     if allow_unverified_registry_artifacts
         && matches!(
@@ -359,8 +387,14 @@ pub(crate) fn run_with_execution(
             .warnings
             .push(Warning::UnverifiedRegistryArtifactsAllowed);
     }
+    let release_age_sink = overrides.release_age_sink.clone();
+    let provenance_sink = overrides.provenance_sink.clone();
     match perform_install(&mut session, request, overrides, report_replay_progress) {
         Ok((package_count, replayed)) => Ok(InstallReport {
+            release_age: release_age_sink
+                .report()
+                .map(|report| with_advisory_hints(report, &session.outcome.project_dir)),
+            provenance: provenance_sink.report().map(Box::new),
             candidate_exclusions: session.candidate_exclusions,
             package_count,
             replayed,
@@ -369,6 +403,80 @@ pub(crate) fn run_with_execution(
         }),
         Err(error) => Err(session.fail(error)),
     }
+}
+
+/// Adds the opt-in OSV notice to the release-age report. It only informs; nothing it
+/// finds changes what was selected or held back.
+fn with_advisory_hints(
+    mut report: tapid_policy::release_age::ReleaseAgeReport,
+    project_dir: &Path,
+) -> tapid_policy::release_age::ReleaseAgeReport {
+    if report.advisory_hints != tapid_policy::release_age::AdvisoryHints::Osv {
+        return report;
+    }
+    match super::advisory_hints::collect(
+        project_dir,
+        &report.rejected,
+        &mut super::advisory_hints::osv_online,
+    ) {
+        Ok(hints) => report.hints = hints,
+        Err(code) => report.hints_unavailable = Some(code.to_owned()),
+    }
+    report
+}
+
+/// Loads project configuration and applies this invocation's release-age flags.
+/// Every resolution pass loads through here so flags cannot be skipped by a reload.
+fn load_layered_config(
+    project_dir: &Path,
+    overrides: &super::dependency_scripts::ExecutionOverrides,
+) -> Result<crate::registry::RegistryConfig, String> {
+    let config = load_reporting_config(project_dir, overrides)?;
+    // Whether a flag weakens the rule depends on the organization's, which only
+    // resolution reads; [`load_resolution_config`] judges the flags then.
+    if super::organization::token().is_some() {
+        // A replay never gets there, so refuse malformed values here. Interactively,
+        // layering checks the values without asking whether they weaken a rule.
+        let mut check = crate::registry::RegistryConfig::default();
+        let anyone = tapid_policy::release_age::Invocation::Interactive;
+        check.layer_release_age(&overrides.release_age, anyone)?;
+        check.layer_provenance(&overrides.provenance, anyone)?;
+        return Ok(config);
+    }
+    layer_flags(config, overrides)
+}
+
+fn load_reporting_config(
+    project_dir: &Path,
+    overrides: &super::dependency_scripts::ExecutionOverrides,
+) -> Result<crate::registry::RegistryConfig, String> {
+    Ok(crate::registry::RegistryConfig::load(project_dir)?
+        .with_release_age_sink(&overrides.release_age_sink)
+        .with_provenance_sink(&overrides.provenance_sink)
+        .with_fix_index(overrides.fix_index.clone()))
+}
+
+fn layer_flags(
+    mut config: crate::registry::RegistryConfig,
+    overrides: &super::dependency_scripts::ExecutionOverrides,
+) -> Result<crate::registry::RegistryConfig, String> {
+    config.layer_release_age(&overrides.release_age, overrides.invocation())?;
+    config.layer_provenance(&overrides.provenance, overrides.invocation())?;
+    Ok(config)
+}
+
+/// [`load_layered_config`] with the organization's rules between the committed file and
+/// the flags. Only resolution needs them, so a lockfile replay never contacts the portal.
+fn load_resolution_config(
+    project_dir: &Path,
+    overrides: &super::dependency_scripts::ExecutionOverrides,
+    warnings: &mut Vec<Warning>,
+) -> Result<crate::registry::RegistryConfig, String> {
+    let config = load_reporting_config(project_dir, overrides)?;
+    layer_flags(
+        super::organization::apply(config, super::organization::Cache::Update, warnings)?,
+        overrides,
+    )
 }
 
 fn perform_install(
@@ -484,7 +592,7 @@ fn perform_install(
     {
         let bytes = fs::read(&lock_path)
             .map_err(|error| OperationalError::from_source(ErrorKind::Lockfile, error))?;
-        parse_install_lock(&bytes, &lock_path, ci, overrides)?;
+        parse_install_lock(&bytes, &lock_path, ci, overrides.clone())?;
     }
     #[cfg(test)]
     outcome_tests::checkpoint("before_acquire", &project_dir, "")?;
@@ -525,7 +633,7 @@ fn perform_install(
     // under the project lock, before choosing native replay or npm hydration.
     let current_lock = original_lock
         .as_deref()
-        .map(|bytes| parse_install_lock(bytes, &lock_path, ci, overrides))
+        .map(|bytes| parse_install_lock(bytes, &lock_path, ci, overrides.clone()))
         .transpose()?;
     let (previous_lock, mut imported) = match current_lock {
         Some(InstallLock::Native(lock)) => (Some(lock), None),
@@ -620,7 +728,7 @@ fn perform_install(
         matches!(mode, InstallMode::Online) || update.is_some_and(|request| request.named);
     let replay_existing = if preserve && update.is_none() {
         if let Some(lock) = &previous_lock {
-            let registry_config = crate::registry::RegistryConfig::load(&project_dir)
+            let registry_config = load_layered_config(&project_dir, &overrides)
                 .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
             super::replay::can_replay_online(
                 &project_dir,
@@ -639,8 +747,13 @@ fn perform_install(
         session.outcome.lifecycle.as_mut().unwrap().reason = Some("imported_lock");
     }
     if imported.is_some() || !offline && !frozen && !replay_existing {
-        let registry_config = crate::registry::RegistryConfig::load(&project_dir)
-            .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
+        // An imported lock already pins every version, so hydrating it resolves nothing.
+        let registry_config = if imported.is_some() {
+            load_layered_config(&project_dir, &overrides)
+        } else {
+            load_resolution_config(&project_dir, &overrides, &mut session.outcome.warnings)
+        }
+        .map_err(|error| OperationalError::new(ErrorKind::RegistryConfiguration, error))?;
         let online::PreparedInstall {
             candidate_exclusions,
             mut lock,

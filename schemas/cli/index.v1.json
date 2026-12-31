@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "description": "Catalog of Tapid --json result schemas. Every result is an envelope validated by `envelope`; successful and diagnostic `data` objects are validated by the schema named for the result kind. A failure normally has `data: null`. Unknown fields may be added within version 1.",
+  "envelope": "envelope.v1.schema.json",
+  "results": [
+    {"id": "version", "operations": ["version"], "data": "version.data.v1.schema.json"},
+    {"id": "help", "operations": ["help"], "data": "help.data.v1.schema.json"},
+    {"id": "capabilities", "operations": ["capabilities"], "data": "capabilities.data.v1.schema.json"},
+    {"id": "status", "operations": ["status"], "data": "status.data.v1.schema.json"},
+    {"id": "validation", "operations": ["manifest", "lock"], "data": "validation.data.v1.schema.json"},
+    {"id": "install", "operations": ["install", "ci", "add", "remove", "update", "prune"], "data": "install.data.v1.schema.json"},
+    {"id": "edit-dependencies", "operations": ["edit-dependencies"], "data": "edit-dependencies.data.v1.schema.json"},
+    {"id": "preview", "operations": ["install", "add", "remove", "update"], "data": "preview.data.v1.schema.json", "when": "--dry-run"},
+    {"id": "import-package-lock", "operations": ["import-package-lock"], "data": "import-package-lock.data.v1.schema.json"},
+    {"id": "init", "operations": ["init"], "data": "init.data.v1.schema.json"},
+    {"id": "cache", "operations": ["cache", "clean"], "data": "cache.data.v1.schema.json"},
+    {"id": "why", "operations": ["why"], "data": "why.data.v1.schema.json"},
+    {"id": "sbom", "operations": ["sbom"], "data": "sbom.data.v1.schema.json"},
+    {"id": "outdated", "operations": ["outdated"], "data": "outdated.data.v1.schema.json"},
+    {"id": "tool", "operations": ["tool"], "data": "tool.data.v1.schema.json"},
+    {"id": "explain", "operations": ["explain"], "data": "explain.data.v1.schema.json"},
+    {"id": "audit", "operations": ["audit"], "data": "audit.data.v1.schema.json"},
+    {"id": "check", "operations": ["check"], "data": "check.data.v1.schema.json"}
+  ],
+  "unschematized": [
+    {"operations": ["lock"], "reason": "lock inspect and lock compare return paginated graph observations; their data schema is not published yet"},
+    {"operations": ["upgrade"], "reason": "prints its own tapid-upgrade-v1 object, not a version 1 envelope"}
+  ],
+  "unsupported_json": ["run", "license", "sandbox"]
+}

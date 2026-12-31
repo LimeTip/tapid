@@ -24,6 +24,14 @@ pub(crate) struct Args {
     /// its newest record is older than this many days.
     #[arg(long, value_name = "DAYS", requires = "advisory_db", value_parser = clap::value_parser!(u64).range(1..=3650))]
     pub(crate) max_advisory_age: Option<u64>,
+    #[command(flatten)]
+    pub(crate) provider: ProviderArgs,
+}
+
+/// Authenticated advisory provider inputs. Every path is explicit and outside the
+/// project; nothing is discovered. Shared by `audit` and `install`.
+#[derive(Debug, Default, ClapArgs)]
+pub(crate) struct ProviderArgs {
     /// Explicit provider configuration; never discovered in a project.
     #[arg(long, value_name = "PATH", requires_all = ["inventory_consent", "provider_trust", "replay_state", "credential_mode"])]
     pub(crate) provider_config: Option<PathBuf>,
@@ -39,6 +47,33 @@ pub(crate) struct Args {
     /// Explicit credential source; headless never falls back to account credentials.
     #[arg(long, value_enum, requires = "provider_config")]
     pub(crate) credential_mode: Option<CredentialMode>,
+}
+
+impl ProviderArgs {
+    /// Runs the configured provider against the project's lockfile. `None` when no
+    /// provider was configured.
+    pub(crate) fn inspect(
+        &self,
+        project: &std::path::Path,
+    ) -> Option<Result<crate::application::audit::AuditReport, &'static str>> {
+        let config = self.provider_config.as_deref()?;
+        Some(crate::application::audit::inspect_configured(
+            project,
+            config,
+            self.inventory_consent
+                .as_deref()
+                .expect("clap requires consent"),
+            self.provider_trust.as_deref().expect("clap requires trust"),
+            self.replay_state
+                .as_deref()
+                .expect("clap requires replay state"),
+            match self.credential_mode.expect("clap requires credential mode") {
+                CredentialMode::Anonymous => tapid_security_provider::CredentialMode::Anonymous,
+                CredentialMode::Account => tapid_security_provider::CredentialMode::Account,
+                CredentialMode::Headless => tapid_security_provider::CredentialMode::Headless,
+            },
+        ))
+    }
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -80,23 +115,8 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
         },
         None => None,
     };
-    let report = if let Some(config) = &args.provider_config {
-        crate::application::audit::inspect_configured(
-            &args.project_dir,
-            config,
-            args.inventory_consent
-                .as_deref()
-                .expect("clap requires consent"),
-            args.provider_trust.as_deref().expect("clap requires trust"),
-            args.replay_state
-                .as_deref()
-                .expect("clap requires replay state"),
-            match args.credential_mode.expect("clap requires credential mode") {
-                CredentialMode::Anonymous => tapid_security_provider::CredentialMode::Anonymous,
-                CredentialMode::Account => tapid_security_provider::CredentialMode::Account,
-                CredentialMode::Headless => tapid_security_provider::CredentialMode::Headless,
-            },
-        )
+    let report = if let Some(report) = args.provider.inspect(&args.project_dir) {
+        report
     } else if args.advisory_online {
         match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             Ok(now) => crate::application::audit::inspect_with_osv_online(
@@ -105,22 +125,7 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
                     now: now.as_secs(),
                     max_age: None,
                 },
-                &mut |packages| {
-                    let mut transport = tapid_advisories::https_transport(
-                        tapid_advisories::OSV_API,
-                        std::time::Duration::from_secs(30),
-                        std::time::Duration::from_secs(120),
-                    )
-                    .map_err(|_| "AUDIT_ADVISORY_UNAVAILABLE")?;
-                    tapid_advisories::query_npm(packages, &mut transport).map_err(|error| {
-                        match error {
-                            tapid_advisories::OnlineError::Unavailable => {
-                                "AUDIT_ADVISORY_UNAVAILABLE"
-                            }
-                            _ => "AUDIT_ADVISORY_RESPONSE_INVALID",
-                        }
-                    })
-                },
+                &mut crate::application::audit::query_osv,
             ),
             Err(_) => Err("AUDIT_CLOCK_INVALID"),
         }
