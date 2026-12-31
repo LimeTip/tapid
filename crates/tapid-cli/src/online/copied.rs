@@ -10,6 +10,9 @@ pub(crate) enum CopiedDeclaration {
 }
 
 pub(crate) fn declaration(raw: &str) -> Result<Option<CopiedDeclaration>, String> {
+    if tapid_manifest::dependency_folder(raw).is_some() {
+        return Ok(None);
+    }
     if let Some(path) = raw.strip_prefix("file:") {
         let path = path.strip_prefix("./").unwrap_or(path);
         if path.is_empty()
@@ -23,7 +26,7 @@ pub(crate) fn declaration(raw: &str) -> Result<Option<CopiedDeclaration>, String
                 .iter()
                 .any(|extension| path.ends_with(extension))
         {
-            return Err("file dependency must name a project-relative .tgz, .tar.gz, or .tar regular file; directory links and traversal are unsupported".into());
+            return Err("file dependency must name a project-relative .tgz, .tar.gz, or .tar regular file; traversal is unsupported".into());
         }
         return Ok(Some(CopiedDeclaration::File(path.into())));
     }

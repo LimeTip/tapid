@@ -155,7 +155,7 @@ pub(crate) fn plan_update(
             };
             declared = true;
             let requirement = if latest
-                && !requirement.starts_with("workspace:")
+                && !crate::online::is_local_declaration(requirement)
                 && crate::online::copied_declaration(requirement)?.is_none()
             {
                 let parsed = requirement.parse::<Requirement>().map_err(|error| {

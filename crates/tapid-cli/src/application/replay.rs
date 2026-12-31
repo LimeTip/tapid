@@ -684,7 +684,7 @@ fn replay_root_identities_with_config(
         }
         for (name, requirement) in map {
             let (registry, package) = registry_config.identity_for_spec(name)?;
-            if requirement.starts_with("workspace:") {
+            if crate::online::is_local_declaration(requirement) {
                 continue;
             }
             identities

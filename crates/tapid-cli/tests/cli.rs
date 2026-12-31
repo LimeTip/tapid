@@ -3127,6 +3127,60 @@ fn workspace_member_registry_dependencies_use_root_overrides_in_install_and_repl
 }
 
 #[test]
+fn a_folder_dependency_is_linked_replayed_and_removed() {
+    let dir = temp_dir("folder-dependency");
+    let store = dir.join("store");
+    let store = store.to_str().unwrap();
+    let tool = dir.join("tools/tool");
+    fs::create_dir_all(&tool).unwrap();
+    fs::write(
+        tool.join("package.json"),
+        r#"{"name":"tool","version":"1.2.3"}"#,
+    )
+    .unwrap();
+    fs::write(tool.join("index.js"), "module.exports = 1;").unwrap();
+    let empty = r#"{"name":"demo","version":"1.0.0"}"#;
+    fs::write(dir.join("package.json"), empty).unwrap();
+
+    let added = run(&dir, &["add", "tool@file:tools/tool", "--store-dir", store]);
+    assert!(!added.status.success());
+    let stderr = String::from_utf8_lossy(&added.stderr).into_owned();
+    assert!(stderr.contains("add it to package.json"), "{stderr}");
+    assert_eq!(fs::read_to_string(dir.join("package.json")).unwrap(), empty);
+
+    fs::write(
+        dir.join("package.json"),
+        r#"{"name":"demo","version":"1.0.0","dependencies":{"tool":"file:tools/tool"}}"#,
+    )
+    .unwrap();
+    let expect = |arguments: &[&str]| {
+        let output = run(&dir, &[arguments, &["--store-dir", store]].concat());
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let linked = dir.join("node_modules/tool");
+    expect(&["install"]);
+    assert_eq!(
+        fs::canonicalize(&linked).unwrap(),
+        fs::canonicalize(&tool).unwrap()
+    );
+    fs::remove_dir_all(dir.join("node_modules")).unwrap();
+    expect(&["install", "--frozen", "--offline"]);
+    assert!(linked.join("index.js").is_file());
+
+    expect(&["remove", "tool"]);
+    assert!(fs::symlink_metadata(&linked).is_err());
+    assert!(tool.join("index.js").is_file());
+    let lock = fs::read_to_string(dir.join("tapid.lock")).unwrap();
+    assert!(!lock.contains("tools/tool"), "{lock}");
+    expect(&["install", "--frozen", "--offline"]);
+    cleanup(dir);
+}
+
+#[test]
 fn a_nested_override_is_installed_and_replayed() {
     let dir = temp_dir("nested-override");
     let artifact = "base64:H4sIAGAyj2oC/+3NsQoCMQyA4c4+hWSWmki5wbcpUg8V2+OqLuK7W3U4cBYR/L/lT7JkiJtD7NNyeNXva8nuw7TpQni2ea9qsGl+3M26lbm5ui8411Mc23v3n66S4zHJWralyEIuaay7kttuXr3KbeYAAAAAAAAAAAAAAAAAAL/oDtGfbE0AKAAA";

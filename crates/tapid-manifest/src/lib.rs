@@ -14,7 +14,7 @@ pub use lifecycle::{
     dependency_lifecycle_plan,
 };
 pub use model::{BinTarget, DependencyKind, PackageBin, PackageManifest};
-pub use workspace::{Workspace, WorkspaceMember};
+pub use workspace::{Workspace, WorkspaceMember, dependency_folder};
 
 /// Maximum bytes read from each root or member manifest during workspace discovery.
 pub const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;

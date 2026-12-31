@@ -1,7 +1,7 @@
 use crate::{MAX_MANIFEST_BYTES, PackageManifest};
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -154,7 +154,24 @@ impl Workspace {
         paths.dedup();
         let mut members = Vec::new();
         let mut names = BTreeSet::from([root.name().to_string()]);
-        for path in paths {
+        let mut declared_folders = Vec::new();
+        let mut seen = paths.iter().cloned().collect::<BTreeSet<_>>();
+        let mut folders = folder_dependencies(&project_dir, &root)?;
+        let mut pending = VecDeque::from(paths);
+        loop {
+            for (name, path) in folders.drain(..) {
+                let path = linked_manifest(&project_dir, &name, &path)?;
+                if seen.insert(path.clone()) {
+                    if seen.len() > max_candidates {
+                        return Err(crate::WorkspaceError::DiscoveryLimitExceeded);
+                    }
+                    pending.push_back(path.clone());
+                }
+                declared_folders.push((name, path));
+            }
+            let Some(path) = pending.pop_front() else {
+                break;
+            };
             let canonical =
                 fs::canonicalize(&path).map_err(|error| crate::WorkspaceError::ManifestRead {
                     path: path.clone(),
@@ -211,11 +228,25 @@ impl Workspace {
                 );
             }
             observe(&canonical, &text);
+            folders = folder_dependencies(member_root, &manifest)?;
             members.push(WorkspaceMember {
                 name: manifest.name().to_string(),
                 path: canonical,
                 manifest,
             });
+        }
+        for (name, path) in declared_folders {
+            let found = members
+                .iter()
+                .find(|member: &&WorkspaceMember| member.path == path);
+            if let Some(found) = found.filter(|member| member.name != name) {
+                return Err(format!(
+                    "folder dependency '{name}' points to a package named '{}': {}",
+                    found.name,
+                    path.display()
+                )
+                .into());
+            }
         }
         members.sort_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
         Ok(Self {
@@ -270,6 +301,87 @@ impl Workspace {
 
 /// Resolve an existing path and reject canonical targets outside the workspace root.
 /// This is a pathname containment check, not protection against later replacement.
+/// Return the folder a dependency declaration points to, such as `file:packages/tool`,
+/// `link:../tool` or `./tool`. Archives and every other kind of declaration are `None`.
+pub fn dependency_folder(declaration: &str) -> Option<&str> {
+    let path = declaration
+        .strip_prefix("file:")
+        .or_else(|| declaration.strip_prefix("link:"))
+        .or_else(|| {
+            let relative = matches!(declaration, "." | "..")
+                || declaration.starts_with("./")
+                || declaration.starts_with("../");
+            relative.then_some(declaration)
+        })?;
+    let archive = [".tgz", ".tar.gz", ".tar"]
+        .iter()
+        .any(|extension| path.ends_with(extension));
+    (!archive).then_some(path)
+}
+
+/// Peers are requirements on someone else's choice, so npm does not link them.
+fn folder_dependencies(
+    directory: &Path,
+    manifest: &PackageManifest,
+) -> Result<Vec<(String, PathBuf)>, crate::WorkspaceError> {
+    let mut folders = Vec::new();
+    for (kind, dependencies) in manifest.dependency_sections() {
+        if kind == crate::DependencyKind::PeerDependencies {
+            continue;
+        }
+        for (name, declaration) in dependencies {
+            let Some(folder) = dependency_folder(declaration) else {
+                continue;
+            };
+            if folder.is_empty() || folder.starts_with(['/', '~']) || folder.contains('\\') {
+                return Err(format!(
+                    "folder dependency '{name}@{declaration}' must be a relative path with forward slashes"
+                )
+                .into());
+            }
+            folders.push((name.clone(), directory.join(folder)));
+        }
+    }
+    Ok(folders)
+}
+
+/// Resolve a folder dependency to its canonical manifest inside the project.
+fn linked_manifest(
+    project_dir: &Path,
+    name: &str,
+    folder: &Path,
+) -> Result<PathBuf, crate::WorkspaceError> {
+    let directory = fs::canonicalize(folder).map_err(|error| {
+        format!(
+            "cannot open the folder of dependency '{name}' at {}: {error}",
+            folder.display()
+        )
+    })?;
+    if directory == project_dir {
+        return Err(format!(
+            "folder dependency '{name}' points to the project itself, which is not supported"
+        )
+        .into());
+    }
+    if !directory.starts_with(project_dir) {
+        return Err(format!(
+            "folder dependency '{name}' is outside the project: {}",
+            folder.display()
+        )
+        .into());
+    }
+    let path = directory.join("package.json");
+    let regular = fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file());
+    if !regular {
+        return Err(format!(
+            "folder dependency '{name}' has no regular package.json in {}",
+            directory.display()
+        )
+        .into());
+    }
+    Ok(path)
+}
+
 fn contained_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
     let canonical = fs::canonicalize(path).map_err(|error| {
         format!(
@@ -763,6 +875,59 @@ mod tests {
 
         assert_eq!(workspace.members().len(), 1);
         assert_eq!(workspace.members()[0].name(), "foo-bar");
+    }
+
+    #[test]
+    fn folder_dependencies_become_members() {
+        let project = TempProject::new("folder-dependencies").unwrap();
+        let manifest = |path: &str, text: &str| {
+            project
+                .write(&format!("{path}package.json"), text.as_bytes())
+                .unwrap();
+        };
+        let discover = |dependencies: &str| {
+            manifest(
+                "",
+                &format!(
+                    r#"{{"name":"root","version":"1.0.0","workspaces":["packages/*"],"devDependencies":{dependencies}}}"#
+                ),
+            );
+            Workspace::discover(project.path()).map(|workspace| {
+                workspace
+                    .members()
+                    .iter()
+                    .map(|member| member.name().to_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        manifest(
+            "packages/ui/",
+            r#"{"name":"ui","dependencies":{"stub":"link:../../stubs/stub"}}"#,
+        );
+        manifest(
+            "stubs/stub/",
+            r#"{"name":"stub","dependencies":{"ui":"file:../../packages/ui"}}"#,
+        );
+        manifest("test/loader/", r#"{"name":"@test/loader"}"#);
+
+        assert_eq!(
+            discover(
+                r#"{"@test/loader":"./test/loader","ui":"file:packages/ui","other":"file:other.tgz"}"#
+            )
+            .unwrap(),
+            ["@test/loader", "stub", "ui"]
+        );
+        for (dependencies, reason) in [
+            (r#"{"loader":"./test/loader"}"#, "named '@test/loader'"),
+            (r#"{"a":"file:missing"}"#, "cannot open the folder"),
+            (r#"{"a":"file:test"}"#, "no regular package.json"),
+            (r#"{"root":"file:."}"#, "the project itself"),
+            (r#"{"a":"file:.."}"#, "outside the project"),
+            (r#"{"a":"link:/etc"}"#, "relative path"),
+        ] {
+            let error = discover(dependencies).unwrap_err();
+            assert!(error.contains(reason), "{dependencies}: {error}");
+        }
     }
 
     #[test]

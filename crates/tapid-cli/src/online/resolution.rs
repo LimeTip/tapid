@@ -1216,7 +1216,7 @@ pub(crate) fn manifest_roots(manifest: &PackageManifest) -> Result<Vec<Dependenc
             {
                 continue;
             }
-            if range.starts_with("workspace:") {
+            if is_local_declaration(range) {
                 continue;
             }
             let (registry, package) = dep_parts(name)?;

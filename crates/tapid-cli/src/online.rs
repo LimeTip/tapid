@@ -482,6 +482,11 @@ pub(crate) fn root_digest(project: &Path) -> Result<String, String> {
     Ok(digest(&data).to_string())
 }
 
+/// Whether a declaration names a package in the project itself: `workspace:*` or a folder.
+pub(crate) fn is_local_declaration(raw: &str) -> bool {
+    raw.starts_with("workspace:") || tapid_manifest::dependency_folder(raw).is_some()
+}
+
 pub(crate) fn workspace_requirement(
     dependency: &str,
     version: &PackageVersion,
@@ -497,6 +502,9 @@ pub(crate) fn workspace_requirement(
                 ));
             }
         }
+    } else if tapid_manifest::dependency_folder(dependency).is_some() {
+        // Discovery already checked that this folder holds the package of that name.
+        version.to_string()
     } else {
         dependency.to_owned()
     };
@@ -1351,6 +1359,11 @@ fn workspace_root_resolution(
             if range.starts_with("workspace:") {
                 return Err(format!(
                     "workspace dependency '{name}@{range}' has no matching local workspace member; refusing registry fallback"
+                ));
+            }
+            if tapid_manifest::dependency_folder(range).is_some() {
+                return Err(format!(
+                    "folder dependency '{name}@{range}' is not linked yet; add it to package.json and run 'tapid install'"
                 ));
             }
             if copied::declaration(range)
