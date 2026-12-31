@@ -421,8 +421,23 @@ pub(super) fn resolve_package_graph(
     let (shared_overrides, overrides_everywhere) =
         nested_overrides::split_shared(&nested, &overrides);
     let ignore_peers = super::npmrc::legacy_peer_deps(project);
+    let folder_overrides = resolution::folder_overrides(manifest)?;
     let prepare = |record: &mut PackageRecord, active: &nested_overrides::Active| {
         nested_overrides::apply(record, &shared_overrides, active);
+        // Local packages are linked at the top of the project, where Node.js finds them,
+        // so what they provide needs no edge in the registry graph.
+        for name in &folder_overrides {
+            record.dependencies.remove(*name);
+            record.optional_dependencies.remove(*name);
+            record.peer_dependencies.remove(*name);
+        }
+        record.peer_dependencies.retain(|name, range| {
+            workspace_members.get(name).is_none_or(|(_, version)| {
+                !range
+                    .parse::<Requirement>()
+                    .is_ok_and(|requirement| requirement.matches(version))
+            })
+        });
         if ignore_peers {
             record.peer_dependencies.clear();
             record.optional_peer_dependencies.clear();
@@ -508,7 +523,7 @@ pub(super) fn resolve_package_graph(
         return Err(OperationalError::new(
             ErrorKind::PeerDependency,
             format!(
-                "a package requires the peer dependency '{}', which is also the name of a local workspace package; workspace packages cannot satisfy peers of registry packages, and Tapid does not install a registry package of the same name instead",
+                "a package requires the peer dependency '{}', which is also the name of a local workspace package; the version of that package is outside the required range, and Tapid does not install a registry package of the same name instead",
                 peer.name
             ),
         ));

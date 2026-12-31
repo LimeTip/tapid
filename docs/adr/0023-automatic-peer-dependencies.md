@@ -24,7 +24,7 @@ it.
   some, so Tapid installs it too and reports `PEER_DEPENDENCY_MISMATCH`.
 - **No separate path.** The resolver reports the peer as missing metadata, so the CLI
   fetches and judges it like any other package. No rule has an exception for added peers.
-- **Local names stay local.** A peer with the name of a workspace package is an error.
+- **Local names stay local.** A workspace package satisfies a peer of its name when its version is in the range. Otherwise the install fails.
   Installing a registry package of that name would let a stranger's package take the
   place of a private one.
 - **The manifest stays unchanged.** `tapid.lock` records the added package and the edge

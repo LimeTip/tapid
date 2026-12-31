@@ -3220,6 +3220,56 @@ fn legacy_peer_deps_in_npmrc_ignores_peers_of_installed_packages() {
 }
 
 #[test]
+fn local_packages_satisfy_registry_packages() {
+    let dir = temp_dir("local-providers");
+    let write = |path: &str, text: &str| {
+        fs::create_dir_all(dir.join(path)).unwrap();
+        fs::write(dir.join(path).join("package.json"), text).unwrap();
+    };
+    write(
+        "",
+        r#"{"name":"demo","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"plugin":"1.0.0","stub":"file:stubs/stub"},"overrides":{"stub":"$stub"}}"#,
+    );
+    write("packages/host", r#"{"name":"host","version":"2.1.0"}"#);
+    write("stubs/stub", r#"{"name":"stub","version":"0.0.0"}"#);
+    let registry: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/npm-aliases.json")).unwrap();
+    let mut package = registry["packages"][0].clone();
+    package["name"] = "plugin".into();
+    package["version"] = "1.0.0".into();
+    named_archives::set_named_archive(&mut package);
+    // Neither package is in the registry.
+    package["dependencies"] = serde_json::json!({"stub": "^3"});
+    package["peerDependencies"] = serde_json::json!({"host": "^2"});
+    let fixture = dir.join("registry.json");
+    fs::write(
+        &fixture,
+        serde_json::json!({"packages": [package]}).to_string(),
+    )
+    .unwrap();
+    let store = dir.join("store");
+    for arguments in [
+        &["--registry-fixture", fixture.to_str().unwrap()][..],
+        &["--frozen", "--offline"],
+    ] {
+        let common = ["install", "--store-dir", store.to_str().unwrap()];
+        let output = run(&dir, &[&common, arguments].concat());
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for (name, path) in [("host", "packages/host"), ("stub", "stubs/stub")] {
+        assert_eq!(
+            fs::canonicalize(dir.join("node_modules").join(name)).unwrap(),
+            fs::canonicalize(dir.join(path)).unwrap()
+        );
+    }
+    cleanup(dir);
+}
+
+#[test]
 fn a_nested_override_is_installed_and_replayed() {
     let dir = temp_dir("nested-override");
     let artifact = "base64:H4sIAGAyj2oC/+3NsQoCMQyA4c4+hWSWmki5wbcpUg8V2+OqLuK7W3U4cBYR/L/lT7JkiJtD7NNyeNXva8nuw7TpQni2ea9qsGl+3M26lbm5ui8411Mc23v3n66S4zHJWralyEIuaay7kttuXr3KbeYAAAAAAAAAAAAAAAAAAL/oDtGfbE0AKAAA";
@@ -4518,7 +4568,7 @@ fn a_missing_peer_never_replaces_a_workspace_package_of_the_same_name() {
     let fixture = dir.join("registry.json");
     fs::write(
         &fixture,
-        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"*"}},{"registry":"https://registry.npmjs.org","name":"host","version":"9.0.0","artifact":"unused"}]}"#,
+        r#"{"packages":[{"registry":"https://registry.npmjs.org","name":"plugin","version":"1.0.0","artifact":"unused","peerDependencies":{"host":"^9"}},{"registry":"https://registry.npmjs.org","name":"host","version":"9.0.0","artifact":"unused"}]}"#,
     )
     .unwrap();
     let store = dir.join("store");

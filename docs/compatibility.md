@@ -14,7 +14,10 @@ manifest does not change; the package appears in `tapid.lock` and in install pre
   organization rules, root `overrides`, registry routing, and dependency scripts being
   denied by default all apply.
 - Optional peers are not added. A peer that the project declares under the same name
-  from another source, or that has the name of a local workspace package, is an error.
+  from another source is an error.
+- A local workspace package or linked folder satisfies a peer of the same name when its
+  version is in the range. Otherwise the install fails: a registry package never replaces
+  a local one.
 - When only some of a package's parents supply the peer, that provider is used for all
   of them. When parents supply different providers, an optional peer uses the newest one
   in its range. A required peer still fails.
@@ -232,6 +235,9 @@ An override can be limited to the dependencies of one package, at every depth be
 `.` sets the version of the package itself, and the most specific entry wins. A range
 after the name selects the versions whose dependencies are changed. It is not supported
 for the package that is replaced, such as `"glob@7": "^8"`.
+
+An override can also point to a [local folder](#local-folder-dependencies), when the
+project has the same folder dependency. Every package then uses that folder.
 
 npm can install one version twice, with and without an override. A Tapid graph holds each
 version once, so a version that is used both inside and outside the named package follows

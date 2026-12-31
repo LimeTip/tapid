@@ -1070,14 +1070,25 @@ where
     }
 }
 
-/// Parses the value of an override. `$name` stands for the range that the project itself
-/// declares for that dependency.
+/// Parses the value of an override as a version requirement.
 fn override_requirement(
     manifest: &PackageManifest,
     name: &str,
     value: &str,
 ) -> Result<Requirement, String> {
-    let range = match value.strip_prefix('$') {
+    let range = override_value(manifest, name, value)?;
+    range
+        .parse::<Requirement>()
+        .map_err(|error| format!("invalid override '{name}' range '{range}': {error}"))
+}
+
+/// Expands `$name` to the range that the project itself declares for that dependency.
+fn override_value<'a>(
+    manifest: &'a PackageManifest,
+    name: &str,
+    value: &'a str,
+) -> Result<&'a str, String> {
+    Ok(match value.strip_prefix('$') {
         Some(reference) => [
             manifest.dependencies(),
             manifest.dev_dependencies(),
@@ -1092,10 +1103,33 @@ fn override_requirement(
             )
         })?,
         None => value,
-    };
-    range
-        .parse::<Requirement>()
-        .map_err(|error| format!("invalid override '{name}' range '{range}': {error}"))
+    })
+}
+
+/// Packages that an override replaces with a folder of the project everywhere.
+pub(super) fn folder_overrides(manifest: &PackageManifest) -> Result<Vec<&str>, String> {
+    let mut names = Vec::new();
+    for (name, value) in manifest.overrides() {
+        let Ok(value) = override_value(manifest, name, value) else {
+            // `manifest_overrides` reports the invalid entry.
+            continue;
+        };
+        if tapid_manifest::dependency_folder(value).is_none() {
+            continue;
+        }
+        // The folder is linked through the project's own dependency.
+        let declared = manifest
+            .dependency_sections()
+            .filter(|(kind, _)| *kind != tapid_manifest::DependencyKind::PeerDependencies)
+            .any(|(_, dependencies)| dependencies.get(name).is_some_and(|raw| raw == value));
+        if !declared {
+            return Err(format!(
+                "override '{name}@{value}' needs the same folder dependency '{name}' in package.json"
+            ));
+        }
+        names.push(name.as_str());
+    }
+    Ok(names)
 }
 
 /// Overrides that apply only below a named package.
@@ -1157,6 +1191,7 @@ pub(crate) fn manifest_overrides(
     manifest: &PackageManifest,
 ) -> Result<BTreeMap<PackageName, Requirement>, String> {
     let mut overrides = BTreeMap::new();
+    let folders = folder_overrides(manifest)?;
     let own_versions = manifest
         .nested_overrides()
         .iter()
@@ -1165,6 +1200,7 @@ pub(crate) fn manifest_overrides(
         .overrides()
         .iter()
         .map(|(name, range)| (name, range.as_str()))
+        .filter(|(name, _)| !folders.contains(&name.as_str()))
         .chain(own_versions)
     {
         if name.starts_with("jsr:") {
