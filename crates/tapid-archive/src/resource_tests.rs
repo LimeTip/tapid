@@ -2,6 +2,13 @@
 use super::*;
 use std::io::Write;
 
+fn package_limits(validation: ValidationLimits) -> ArchiveLimits {
+    ArchiveLimits {
+        validation,
+        ..ArchiveLimits::default()
+    }
+}
+
 struct GuardedReader<'a, R> {
     inner: R,
     consumed: &'a Cell<usize>,
@@ -141,7 +148,7 @@ fn logical_limits_stop_at_the_violating_header_for_tar_and_gzip() {
                     consumed: &consumed,
                     stop,
                 },
-                limits,
+                package_limits(limits),
             )
             .unwrap_err();
             assert!(
@@ -190,7 +197,7 @@ fn hidden_metadata_consumption_is_bounded_before_and_between_entries() {
                             consumed: &consumed,
                             stop,
                         },
-                        ValidationLimits::default(),
+                        package_limits(ValidationLimits::default()),
                     )
                     .unwrap_err();
                     if repeated {
@@ -263,10 +270,10 @@ fn mixed_bounded_extensions_share_one_parser_budget() {
                     consumed: &consumed,
                     stop,
                 },
-                ValidationLimits {
+                package_limits(ValidationLimits {
                     max_path_bytes: 32 * 1024,
                     ..Default::default()
-                },
+                }),
             )
             .unwrap_err();
             assert!(
@@ -301,10 +308,10 @@ fn gzip_source_buffering_is_separate_from_parser_consumption() {
             consumed: &parser_count,
             stop: 512,
         },
-        ValidationLimits {
+        package_limits(ValidationLimits {
             max_entry_size: 10,
             ..Default::default()
-        },
+        }),
     )
     .unwrap_err();
     assert!(matches!(
@@ -332,7 +339,7 @@ fn exact_resource_boundaries_and_aggregate_overflow() {
         max_total_size: 131074,
     };
     for reader in readers(&bytes) {
-        validate_archive_reader(reader, limits).unwrap();
+        validate_archive_reader(reader, package_limits(limits)).unwrap();
     }
     for limits in [
         ValidationLimits {
@@ -366,7 +373,7 @@ fn exact_resource_boundaries_and_aggregate_overflow() {
     ] {
         for reader in readers(&bytes) {
             assert!(matches!(
-                validate_archive_reader(reader, limits),
+                validate_archive_reader(reader, package_limits(limits)),
                 Err(ExtractError::Invalid(_))
             ));
         }

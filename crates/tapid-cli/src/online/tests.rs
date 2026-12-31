@@ -2600,6 +2600,80 @@ fn prefetch_predicts_the_dependencies_of_the_highest_stable_version_only() {
 }
 
 #[test]
+fn automatic_peers_pass_the_same_policy_checks_as_other_packages() {
+    let config = release_age_config("[policy.release-age]\nmode='enforce'\n");
+    let peer = |range: &str| {
+        let mut plugin = timed("plugin", "1.0.0", Some(NOW - 10 * 86_400));
+        plugin.peer_dependencies.insert("host".into(), range.into());
+        plugin
+    };
+    let mut hosts = vec![
+        timed("host", "1.0.0", Some(NOW - 30 * 86_400)),
+        timed("host", "1.1.0", Some(NOW - 20 * 86_400)),
+        timed("host", "1.2.0", Some(NOW - 3_600)),
+        timed("host", "9.0.0", Some(NOW - 20 * 86_400)),
+    ];
+    // The new default is too young, and 9.0.0 was never made the default.
+    hosts[2].dist_tags.insert("latest".into());
+    apply_release_age(&mut hosts, &config, &BTreeSet::new(), NOW);
+    let mut reviewed = Vec::new();
+    let mut checked = BTreeSet::new();
+    let mut resolve = |range: &str, overrides: BTreeMap<PackageName, Requirement>| {
+        resolution::resolve_with_preferences(
+            &[Dependency::new(
+                NPM.parse().unwrap(),
+                "plugin".parse().unwrap(),
+                "1.0.0".parse().unwrap(),
+            )],
+            |parent, _| Ok(parent.clone()),
+            &overrides,
+            |_, name| {
+                Ok(match name.as_str() {
+                    "plugin" => vec![peer(range)],
+                    _ => hosts.clone(),
+                })
+            },
+            &tapid_resolver::ResolutionPreferences::default(),
+            Vec::new(),
+            Default::default(),
+            |resolution, _| {
+                reviewed.extend(resolution.selected.iter().map(ToString::to_string));
+                Default::default()
+            },
+            |_| {},
+            |keys| {
+                checked.extend(keys.iter().map(|key| format!("{}@{}", key.1, key.2)));
+                // 1.1.0 is reported as malware.
+                Ok(keys
+                    .into_iter()
+                    .filter(|key| key.1 == "host" && key.2 == "1.1.0")
+                    .collect())
+            },
+        )
+        .map(|(resolution, _, _)| {
+            resolution
+                .automatic_peers
+                .iter()
+                .map(|id| id.version.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    assert_eq!(resolve("*", BTreeMap::new()).unwrap(), ["1.0.0"]);
+    // A root override decides the version of a peer that has to be added.
+    let overrides = BTreeMap::from([("host".parse().unwrap(), "9.0.0".parse().unwrap())]);
+    assert_eq!(resolve("^1", overrides).unwrap(), ["9.0.0"]);
+    let error = resolve("^1.2.0", BTreeMap::new()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Resolution, "{error}");
+    assert!(error.to_string().contains("host"), "{error}");
+    assert!(checked.contains("host@1.1.0") && checked.contains("host@1.0.0"));
+    assert!(
+        reviewed.iter().any(|id| id.contains("host@1.0.0")),
+        "{reviewed:?}"
+    );
+}
+
+#[test]
 fn a_refused_version_is_replaced_and_its_siblings_are_asked_about_together() {
     let root = |name: &str, range: &str| {
         Dependency::new(

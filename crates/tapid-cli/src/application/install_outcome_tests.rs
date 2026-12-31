@@ -1004,7 +1004,16 @@ fn peer_failure_preserves_the_resolver_source() {
     let mut metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(&fixture).unwrap()).unwrap();
     metadata["packages"][0]["peerDependencies"] = serde_json::json!({"react": "^18"});
+    let mut react = metadata["packages"][0].clone();
+    react["name"] = "react".into();
+    react["version"] = "19.0.0".into();
+    react["peerDependencies"] = serde_json::json!({});
+    metadata["packages"].as_array_mut().unwrap().push(react);
     fs::write(&fixture, metadata.to_string()).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(project.path().join("package.json")).unwrap()).unwrap();
+    manifest["dependencies"]["react"] = "19.0.0".into();
+    fs::write(project.path().join("package.json"), manifest.to_string()).unwrap();
     let failure = run(
         InstallRequest {
             project_dir: project.path(),

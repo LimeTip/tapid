@@ -7,7 +7,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/LimeTip/tapid/blob/main/LICENSE)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
-`tapid-archive` validates archive entry metadata before extraction. Names using either slash style are checked. Traversal, absolute, drive, and UNC paths are rejected. Entry count, path length, compressed size, extracted size, and path limits are explicit. Duplicate and case-colliding names, links, device nodes, and other special files are rejected. Tar and tar.gz archives are extracted into a fresh staging directory.
+`tapid-archive` validates archive entry metadata before extraction. Names using either slash style are checked. Traversal, absolute, drive, and UNC paths are rejected. Entry count, path length, compressed size, extracted size, and path limits are explicit. Case-colliding names, links, device nodes, and other special files are rejected. A duplicate name is rejected unless it is a regular file repeated with identical contents and executable mode, which some npm versions produce for a package's main file. `ArchiveLimits::identical_repeats` turns that exception off; release artifacts do. Tar and tar.gz archives are extracted into a fresh staging directory.
 
 Validation applies entry and aggregate limits as each logical header arrives,
 before traversing that entry's payload. Size checks use the effective size,
