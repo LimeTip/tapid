@@ -48,7 +48,7 @@ pub(super) fn resolve_package_graph(
     let WorkspaceMaterialization {
         links: workspace_links,
         locked: workspace_locked,
-        members: _,
+        members: workspace_members,
         registry_dependencies: _,
         peer_dependencies: workspace_peer_dependencies,
         declarations,
@@ -183,6 +183,7 @@ pub(super) fn resolve_package_graph(
         refresh_roots: BTreeSet::new(),
         versions: preferred,
         roots: BTreeMap::new(),
+        withheld_latest: BTreeMap::new(),
     };
     if let Some(lock) = previous_lock {
         let bindings = if lock.root_bindings().is_empty() {
@@ -447,6 +448,20 @@ pub(super) fn resolve_package_graph(
         &resolution,
         &records,
     )?;
+    // Never let a registry package stand in for a local one that nobody asked to replace.
+    if let Some(peer) = resolution
+        .automatic_peers
+        .iter()
+        .find(|peer| workspace_members.contains_key(peer.name.as_str()))
+    {
+        return Err(OperationalError::new(
+            ErrorKind::PeerDependency,
+            format!(
+                "a package requires the peer dependency '{}', which is also the name of a local workspace package; workspace packages cannot satisfy peers of registry packages, and Tapid does not install a registry package of the same name instead",
+                peer.name
+            ),
+        ));
+    }
 
     let updated_manifest = update
         .map(|request| {
@@ -521,8 +536,8 @@ fn request_prefetch(
     }
 }
 
-/// Dependencies of the highest stable version, which resolution most often
-/// selects. Aliases, URLs and JSR parents are left to the ordinary fetch.
+/// Dependencies of the version tagged `latest`, or else the highest stable version,
+/// which resolution most often selects. Aliases, URLs and JSR parents are left to the ordinary fetch.
 pub(super) fn predicted_dependencies(
     registry_config: &crate::registry::RegistryConfig,
     parent: &PackageSource,
@@ -538,7 +553,12 @@ pub(super) fn predicted_dependencies(
         .iter()
         .filter(|record| record.version.prerelease().is_none())
         .filter(|record| current_platform_matches(&record.platform))
-        .max_by(|left, right| left.version.cmp(&right.version))
+        .max_by_key(|record| {
+            (
+                record.dist_tags.contains(tapid_resolver::LATEST_TAG),
+                &record.version,
+            )
+        })
     else {
         return Vec::new();
     };

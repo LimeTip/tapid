@@ -757,11 +757,8 @@ fn outdated_entries_with(
             Ok(versions) => {
                 let available = versions.last().map(|(version, _)| version.clone());
                 let compatible = requirement.as_ref().and_then(|requirement| {
-                    versions
-                        .iter()
-                        .filter(|(version, tags)| requirement.matches_tagged_version(version, tags))
-                        .map(|(version, _)| version)
-                        .max()
+                    requirement
+                        .best_match(versions.iter().map(|(version, tags)| (version, tags)))
                         .cloned()
                 });
                 let diagnostic = if versions.is_empty() {

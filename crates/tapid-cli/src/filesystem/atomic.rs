@@ -34,7 +34,11 @@ pub(crate) fn materialize_artifact(name: &str, bytes: &[u8]) -> Result<Vec<u8>, 
         unique_nonce()
     ));
     let result = (|| {
-        extract_to(bytes, ArchiveFormat::TarGz, &temp, ArchiveLimits::default())
+        let limits = ArchiveLimits {
+            identical_repeats: false,
+            ..ArchiveLimits::default()
+        };
+        extract_to(bytes, ArchiveFormat::TarGz, &temp, limits)
             .map_err(|e| format!("cannot safely extract verified artifact: {e}"))?;
         let mut entries = fs::read_dir(&temp)
             .map_err(|e| e.to_string())?
