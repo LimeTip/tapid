@@ -164,6 +164,7 @@ impl Workspace {
         let mut pending = VecDeque::from(paths);
         loop {
             for (name, path) in folders.drain(..) {
+                expansion_step(&mut remaining)?;
                 let path = linked_manifest(&project_dir, &name, &path)?;
                 if seen.insert(path.clone()) {
                     if seen.len() > max_candidates {
@@ -879,6 +880,24 @@ mod tests {
 
         assert_eq!(workspace.members().len(), 1);
         assert_eq!(workspace.members()[0].name(), "foo-bar");
+    }
+
+    #[test]
+    fn folder_dependencies_use_the_step_budget() {
+        let project = TempProject::new("folder-step-budget").unwrap();
+        let write = |path: &str, text: &str| project.write(path, text.as_bytes()).unwrap();
+        write("package.json", r#"{"dependencies":{"a":"file:a"}}"#);
+        write(
+            "a/package.json",
+            r#"{"name":"a","dependencies":{"b":"file:../b"}}"#,
+        );
+        write("b/package.json", r#"{"name":"b"}"#);
+        assert!(matches!(
+            Workspace::discover_bounded(project.path(), 100, 1),
+            Err(crate::WorkspaceError::DiscoveryLimitExceeded)
+        ));
+        let found = Workspace::discover_bounded(project.path(), 100, 2).unwrap();
+        assert_eq!(found.members().len(), 2);
     }
 
     #[test]
