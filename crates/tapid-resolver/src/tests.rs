@@ -1557,6 +1557,84 @@ fn one_package_reached_through_parents_with_different_peer_providers_is_rejected
 }
 
 #[test]
+fn a_required_peer_looks_past_parents_that_have_no_provider() {
+    // The shape of firebase: `compat` depends on `feature` without declaring its
+    // peer `app`, which only the shared parent of both provides.
+    let graph = |app_in_middle: Option<&str>| {
+        let mut compat = vec![("feature", "1.0.0")];
+        compat.extend(app_in_middle.map(|version| ("app", version)));
+        vec![
+            package(
+                "suite",
+                "1.0.0",
+                &[("app", "1.0.0"), ("compat", "1.0.0"), ("feature", "1.0.0")],
+            ),
+            package("compat", "1.0.0", &compat),
+            with_peers(package("feature", "1.0.0", &[]), &[("app", "*")]),
+            package("app", "1.0.0", &[]),
+            package("app", "2.0.0", &[]),
+        ]
+    };
+    let result = resolve_npm(&[("suite", "1.0.0")], graph(None)).unwrap();
+    let id = |name: &str| {
+        result
+            .selected
+            .iter()
+            .find(|package| package.name.as_str() == name)
+            .unwrap()
+    };
+    assert!(has_edge(&result, id("feature"), id("app")));
+    assert_eq!(id("app").version.to_string(), "1.0.0");
+
+    let conflict = resolve_npm(&[("suite", "1.0.0")], graph(Some("2.0.0"))).unwrap_err();
+    assert!(
+        conflict.to_string().contains("ambiguous peer provider"),
+        "{conflict}"
+    );
+    // `compat` installed directly has no `app` above it.
+    let root = resolve_npm(&[("compat", "1.0.0"), ("suite", "1.0.0")], graph(None)).unwrap_err();
+    assert!(
+        root.to_string().contains("ambiguous peer provider"),
+        "{root}"
+    );
+}
+
+#[test]
+fn an_optional_peer_stays_unbound_when_only_a_distant_ancestor_provides_it() {
+    let peer = "app".parse().unwrap();
+    let mut feature = with_peers(package("feature", "1.0.0", &[]), &[("app", "^2")]);
+    feature.optional_peer_dependencies.insert(peer);
+    let result = resolve_npm(
+        &[("suite", "1.0.0")],
+        vec![
+            package("suite", "1.0.0", &[("app", "1.0.0"), ("middle", "1.0.0")]),
+            package("middle", "1.0.0", &[("feature", "1.0.0")]),
+            feature,
+            package("app", "1.0.0", &[]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(result.selected.len(), 4);
+}
+
+#[test]
+fn a_dependency_cycle_without_a_peer_provider_still_fails() {
+    let error = resolve_npm(
+        &[("a", "1.0.0")],
+        vec![
+            package("a", "1.0.0", &[("b", "1.0.0")]),
+            package("b", "1.0.0", &[("a", "1.0.0"), ("plugin", "1.0.0")]),
+            with_peers(package("plugin", "1.0.0", &[]), &[("react", "*")]),
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("peer dependency unresolved"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_peer_with_no_provider_anywhere_still_fails() {
     let error = resolve_npm(
         &[("framework", "1.0.0")],

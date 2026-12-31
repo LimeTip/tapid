@@ -54,6 +54,7 @@ pub(super) fn package_commands(
             tree_root: package_root.to_owned(),
             package_json: manifest.to_json(),
             bin_dir: root.to_owned(),
+            direct: true,
         }],
         crate::application::replay::current_platform(),
     )

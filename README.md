@@ -220,7 +220,7 @@ A local build is weaker than a signed binary. The release record has no source d
 
 Released 0.0.10 clients still use signed discovery followed by GitHub checksum fallback and can reach the next release that way. Explicit installer versions through 0.0.10 use the historical GitHub assets and `SHA256SUMS` unless a record override is supplied. Clients older than 0.0.10 require rerunning the installer. Alternate repositories remain explicit through `--repo` or `TAPID_REPO`; their release controls are the operator's responsibility. Source installation remains the development path. Uninstall scripts never remove project-local `.tapid-store`, `tapid.lock`, or `node_modules` data.
 
-Installed package `bin` metadata produces executable entries in `node_modules/.bin`. Unix uses symlinks. Windows uses `.cmd` and PowerShell wrappers. Bin targets must be regular files inside the verified package tree; traversal, absolute paths, symlinks, collisions, and unsupported platforms are rejected.
+Installed package `bin` metadata produces executable entries in `node_modules/.bin`. Unix uses symlinks. Windows uses `.cmd` and PowerShell wrappers. Bin targets must be regular files inside the verified package tree; traversal, absolute paths, symlinks, and unsupported platforms are rejected. When several packages provide one command, a package the project or a workspace member declares gets it, then the package with the same name as the command; any other collision is rejected.
 
 Automation clients can use the compact [agent guide v1](docs/agent-guide.md) for command selection, JSON results, and recovery decisions. [Tapid for AI agents](docs/agents/README.md) adds a quick start, a command cheat sheet, audit usage, and failure remediations.
 
