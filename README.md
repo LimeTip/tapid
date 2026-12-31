@@ -167,10 +167,10 @@ For contributor development, install a specific source ref instead:
 curl -fsSL https://tapid.dev/install.sh | bash -s -- --source-ref main
 ```
 
-Select a specific published release explicitly, for example:
+The installer on tapid.dev can refuse releases older than the latest one. To install a specific release, use the installer published with it, for example:
 
 ```bash
-curl -fsSL https://tapid.dev/install.sh | bash -s -- --version v0.0.8
+curl -fsSL https://github.com/LimeTip/tapid/releases/download/v0.0.20/install.sh | bash -s -- --version v0.0.20
 ```
 
 On Windows, download the public installer when you need to review it or pass options such as `-SourceRef`:
