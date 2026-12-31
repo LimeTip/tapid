@@ -774,7 +774,8 @@ where
             .insert(dependency.requirement.clone());
     }
 
-    // Requirements only accumulate, and each comes from finite metadata, so this ends.
+    // Requirements and the packages that make them only accumulate, and both come from
+    // finite metadata, so this ends.
     let mut automatic = AutomaticPeers::new();
     loop {
         match resolve_attempt(
@@ -787,7 +788,10 @@ where
             Attempt::Resolved(resolution) => return Ok(resolution),
             Attempt::MissingPeers(missing) => {
                 for (key, requirements) in missing {
-                    automatic.entry(key).or_default().extend(requirements);
+                    let known = automatic.entry(key).or_default();
+                    for (requirement, requirers) in requirements {
+                        known.entry(requirement).or_default().extend(requirers);
+                    }
                 }
             }
         }
@@ -798,9 +802,11 @@ type RootConstraints =
     BTreeMap<(Option<String>, PackageSource, PackageName, PackageName), BTreeSet<Requirement>>;
 
 /// Required peers that nothing in the graph provides, by their target package. Each
-/// requirement keeps one requiring package and the declared name for diagnostics.
-type AutomaticPeers =
-    BTreeMap<(PackageSource, PackageName), BTreeMap<Requirement, (PackageName, RegistryPackageId)>>;
+/// requirement keeps the packages that make it, with the name they declare.
+type AutomaticPeers = BTreeMap<
+    (PackageSource, PackageName),
+    BTreeMap<Requirement, BTreeMap<RegistryPackageId, PackageName>>,
+>;
 
 enum Attempt {
     Resolved(Resolution),
@@ -883,46 +889,86 @@ where
 
     let mut dependencies = BTreeSet::new();
     let mut expanded = BTreeSet::new();
-    let mut remaining_peers = automatic.iter();
+    let mut remaining_peers = automatic.iter().collect::<Vec<_>>();
     let mut automatic_providers = BTreeMap::new();
     let mut automatic_peers = BTreeSet::new();
     loop {
         let Some(parent) = queue.pop() else {
-            // The declared graph is complete, so its versions can serve these peers.
-            let Some(((registry, name), requirements)) = remaining_peers.next() else {
+            // The declared graph is complete, so its versions can serve these peers. A
+            // requirement can come from an added version that a later one replaced, so
+            // only peers of packages in this graph are added.
+            let in_graph = |requirers: &BTreeMap<RegistryPackageId, PackageName>| {
+                requirers.keys().any(|id| selected.contains(id))
+            };
+            let Some(next) = remaining_peers
+                .iter()
+                .position(|(_, requirements)| requirements.values().any(in_graph))
+            else {
                 break;
             };
-            let ranges = requirements.keys().cloned().collect::<BTreeSet<_>>();
-            let existing = selected_packages
+            let ((registry, name), requirements) = remaining_peers.remove(next);
+            let all = requirements.keys().cloned().collect::<BTreeSet<_>>();
+            let current = requirements
                 .iter()
-                .filter(
-                    |(id, package): &(&RegistryPackageId, &PackageVersionMetadata)| {
-                        &id.registry == registry
-                            && &id.name == name
-                            && ranges.iter().all(|range| {
-                                range.matches_tagged_version(&package.version, &package.dist_tags)
-                            })
-                    },
-                )
-                .map(|(id, _)| id.clone())
-                .max_by(|left, right| left.version.cmp(&right.version));
-            if let Some(existing) = existing {
+                .filter(|(_, requirers)| in_graph(requirers))
+                .map(|(range, _)| range.clone())
+                .collect::<BTreeSet<_>>();
+            let existing = |ranges: &BTreeSet<Requirement>| {
+                selected_packages
+                    .iter()
+                    .filter(
+                        |(id, package): &(&RegistryPackageId, &PackageVersionMetadata)| {
+                            &id.registry == registry
+                                && &id.name == name
+                                && ranges.iter().all(|range| {
+                                    range.matches_tagged_version(
+                                        &package.version,
+                                        &package.dist_tags,
+                                    )
+                                })
+                        },
+                    )
+                    .map(|(id, _)| id.clone())
+                    .max_by(|left, right| left.version.cmp(&right.version))
+            };
+            if let Some(existing) = existing(&all) {
                 automatic_providers.insert((registry.clone(), name.clone()), existing);
                 continue;
             }
-            let (declared, requirer) = requirements.values().next().expect("a peer requirement");
-            match select_package(
-                registry,
-                name,
-                &ranges,
-                candidate_index,
-                preferred,
-                None,
-                || RequirementOrigin {
-                    name: declared.clone(),
-                    package: Some(Box::new(requirer.clone())),
-                },
-            ) {
+            let select = |ranges: &BTreeSet<Requirement>| {
+                select_package(
+                    registry,
+                    name,
+                    ranges,
+                    candidate_index,
+                    preferred,
+                    None,
+                    || {
+                        let (requirer, declared) = requirements
+                            .values()
+                            .flatten()
+                            .find(|(id, _)| selected.contains(*id))
+                            .expect("a package in the graph requires this peer");
+                        RequirementOrigin {
+                            name: declared.clone(),
+                            package: Some(Box::new(requirer.clone())),
+                        }
+                    },
+                )
+            };
+            // Requirements of packages that are not in the graph yet still guide the
+            // choice, but only those of packages in the graph can rule out every version.
+            let selection = match select(&all) {
+                Err(_) if current != all => {
+                    if let Some(existing) = existing(&current) {
+                        automatic_providers.insert((registry.clone(), name.clone()), existing);
+                        continue;
+                    }
+                    select(&current)
+                }
+                selection => selection,
+            };
+            match selection {
                 Ok(package) => {
                     let id = RegistryPackageId::from_source(
                         registry.clone(),
@@ -1158,9 +1204,11 @@ where
             if provider.is_none() && candidates.is_none() {
                 let target = target_for_dependency(&id.registry, requirement.package_name(peer))
                     .map_err(ResolveError::RegistryRouting)?;
-                let known = automatic
-                    .get(&target)
-                    .is_some_and(|requirements| requirements.contains_key(requirement));
+                let known = automatic.get(&target).is_some_and(|requirements| {
+                    requirements
+                        .get(requirement)
+                        .is_some_and(|requirers| requirers.contains_key(id))
+                });
                 match automatic_providers.get(&target).filter(|_| known) {
                     Some(added) => {
                         provider = Some(added);
@@ -1171,7 +1219,9 @@ where
                         missing_peers
                             .entry(target)
                             .or_default()
-                            .insert(requirement.clone(), (peer.clone(), id.clone()));
+                            .entry(requirement.clone())
+                            .or_default()
+                            .insert(id.clone(), peer.clone());
                         continue;
                     }
                 }
