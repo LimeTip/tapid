@@ -1,10 +1,8 @@
 # ADR 0011: Public security evidence contract and separate issuer trust
 
 Tapid's public repository owns versioned security interchange contracts, verification
-rules and offline conformance fixtures. Private Web owns sign-in and account interaction,
-with one account authority for users, organizations, memberships and roles. Private Cloud
-owns intelligence, analysis, issuance and publication or withdrawal. Client and Web
-consume the same results. Public builds and local operations require no private code
+rules and offline conformance fixtures. Evidence providers and account systems are
+outside this repository. Public builds and local operations require no private code
 or accounts. The [v1 contract](../security-evidence.md) defines the guarantees and limits.
 
 Keep account authorization separate from issuer authentication. An account session or
