@@ -12,6 +12,7 @@ use super::{
     routing::{self, TransportCache},
 };
 use crate::registry::RegistryConfig;
+use std::sync::Arc;
 
 /// Requested or unread documents held at once. Resolution keeps what it reads anyway, so
 /// this only stops a hostile graph from growing without limit before anything is read.
@@ -45,17 +46,43 @@ impl<'a> Lookahead<'a> {
         }
     }
 
-    /// Notes that something needs `name`, and requests its document unless that was done.
+    /// Follows `requirement` for `name`, requesting documents that were not requested yet.
     pub(super) fn want(
         &mut self,
         registry: &PackageSource,
         name: &PackageName,
         requirement: &Requirement,
     ) {
+        self.follow(vec![(registry.clone(), name.clone(), requirement.clone())]);
+    }
+
+    /// Works through a list instead of calling itself: a document can hold a chain as long
+    /// as its version count, which would otherwise decide how deep the stack gets.
+    fn follow(&mut self, mut pending: Vec<Prediction>) {
+        while let Some((registry, name, requirement)) = pending.pop() {
+            if let Some(artifacts) = self.note(&registry, &name, &requirement) {
+                pending.extend(predicted_dependencies(
+                    self.config,
+                    &registry,
+                    &artifacts,
+                    [&requirement],
+                ));
+            }
+        }
+    }
+
+    /// Notes that something needs `name`, and requests its document unless that was done.
+    /// Returns a document that has arrived when the requirement is new for it.
+    fn note(
+        &mut self,
+        registry: &PackageSource,
+        name: &PackageName,
+        requirement: &Requirement,
+    ) -> Option<Arc<Vec<RegistryArtifact>>> {
         let key = (registry.clone(), name.clone());
         let known = self.wanted.get(&key);
         if known.is_some_and(|known| known.contains_key(&requirement.raw)) {
-            return;
+            return None;
         }
         let requested = known.is_some();
         self.wanted
@@ -65,16 +92,11 @@ impl<'a> Lookahead<'a> {
         if requested {
             // A document that is waiting to be read can select another version for this
             // requirement. One that is still on its way is handled when it arrives.
-            if let Some(artifacts) = self.prefetcher.finished(&key) {
-                self.follow(registry, &artifacts, [requirement]);
-            }
-            return;
+            return self.prefetcher.finished(&key);
         }
         // An invalid route or credential is left for the ordinary fetch to report, if
         // resolution needs the package.
-        let Some(origin) = registry.registry() else {
-            return;
-        };
+        let origin = registry.registry()?;
         if let Ok(transport) = routing::metadata_transport_handle_for_package(
             &mut self.transports,
             self.config,
@@ -90,6 +112,7 @@ impl<'a> Lookahead<'a> {
                 self.quiet_before,
             );
         }
+        None
     }
 
     /// Returns the document if it was requested, following arrivals while it waits.
@@ -111,22 +134,16 @@ impl<'a> Lookahead<'a> {
             .get(key)
             .map(|known| known.values().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
-        self.follow(&key.0, artifacts, &requirements);
-    }
-
-    fn follow<'r>(
-        &mut self,
-        parent: &PackageSource,
-        artifacts: &[RegistryArtifact],
-        requirements: impl IntoIterator<Item = &'r Requirement>,
-    ) {
-        for (source, name, requirement) in
-            predicted_dependencies(self.config, parent, artifacts, requirements)
-        {
-            self.want(&source, &name, &requirement);
-        }
+        self.follow(predicted_dependencies(
+            self.config,
+            &key.0,
+            artifacts,
+            &requirements,
+        ));
     }
 }
+
+type Prediction = (PackageSource, PackageName, Requirement);
 
 /// Dependencies of the version each requirement most likely selects: the one tagged
 /// `latest` when it matches, otherwise the highest match for this platform. Aliases, URLs
@@ -136,7 +153,7 @@ fn predicted_dependencies<'r>(
     parent: &PackageSource,
     artifacts: &[RegistryArtifact],
     requirements: impl IntoIterator<Item = &'r Requirement>,
-) -> Vec<(PackageSource, PackageName, Requirement)> {
+) -> Vec<Prediction> {
     if parent
         .registry()
         .is_none_or(|origin| origin.to_string() == JSR)
@@ -218,6 +235,36 @@ mod tests {
             platform: PackagePlatform::unrestricted(),
             registry_kind: RegistryKind::Npm,
         }
+    }
+
+    #[test]
+    fn a_long_chain_inside_one_document_does_not_deepen_the_stack() {
+        const VERSIONS: usize = 3000;
+        let config = RegistryConfig::default();
+        let mut lookahead = Lookahead::new(&config, &[], false);
+        lookahead.prefetcher = Prefetcher::with_fetch(MAX_OUTSTANDING, |_| {
+            Ok((0..VERSIONS)
+                .map(|n| match n.checked_sub(1) {
+                    Some(older) => {
+                        artifact(&format!("1.0.{n}"), &[("app", &format!("1.0.{older}"))])
+                    }
+                    None => artifact("1.0.0", &[("end", "^1")]),
+                })
+                .collect())
+        });
+        let (source, name) = (NPM.parse().unwrap(), "app".parse().unwrap());
+        let newest = format!("1.0.{}", VERSIONS - 1).parse().unwrap();
+        lookahead.want(&source, &name, &newest);
+
+        let key = (source, name);
+        assert!(lookahead.take(&key).unwrap().is_ok());
+
+        assert_eq!(lookahead.wanted[&key].len(), VERSIONS);
+        assert!(
+            lookahead
+                .wanted
+                .contains_key(&(key.0, "end".parse().unwrap()))
+        );
     }
 
     fn names(parent: &str, artifacts: &[RegistryArtifact], ranges: &[&str]) -> Vec<String> {

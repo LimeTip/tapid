@@ -26,7 +26,7 @@ enum Slot {
     Done(Result<Arc<Vec<RegistryArtifact>>, RegistryClientError>),
 }
 
-struct Job {
+pub(super) struct Job {
     key: Key,
     transport: Arc<HttpsTransport>,
     registry: RegistryOrigin,
@@ -71,7 +71,7 @@ impl Prefetcher {
         })
     }
 
-    fn with_fetch(
+    pub(super) fn with_fetch(
         max_outstanding: usize,
         fetch: impl Fn(&Job) -> Fetched + Send + Sync + 'static,
     ) -> Self {

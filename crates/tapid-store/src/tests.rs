@@ -773,9 +773,8 @@ fn transaction_stages_tree_without_publishing_it_and_rolls_back_on_drop() {
 
 #[test]
 fn transaction_takes_over_an_unpacked_tree_and_verifies_it_after_the_move() {
-    let root = root();
-    let _ = fs::remove_dir_all(&root);
-    let store = Store::new(root.join("store"));
+    let project = tapid_test_support::TempProject::new("take-over-tree").unwrap();
+    let store = Store::new(project.path().join("store"));
     let unpack = |name: &str, contents: &[u8]| {
         let tree = store.root().join(name);
         fs::create_dir_all(&tree).unwrap();
@@ -803,14 +802,12 @@ fn transaction_takes_over_an_unpacked_tree_and_verifies_it_after_the_move() {
     let publication = transaction.publish().unwrap();
     publication.commit().unwrap();
     assert!(store.verified_tree_path(&digest).is_ok());
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
 fn an_unpacked_tree_with_other_contents_is_refused_and_removed() {
-    let root = root();
-    let _ = fs::remove_dir_all(&root);
-    let store = Store::new(root.join("store"));
+    let project = tapid_test_support::TempProject::new("refuse-tree").unwrap();
+    let store = Store::new(project.path().join("store"));
     let source = store.root().join("unpacked");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("package.json"), b"expected").unwrap();
@@ -825,10 +822,9 @@ fn an_unpacked_tree_with_other_contents_is_refused_and_removed() {
         transaction.stage_unpacked_tree(&digest, &source),
         Err(IngestError::TreeDigestMismatch { .. })
     ));
-    let left = fs::read_dir(store.root())
+    let left = fs::read_dir(store.root().join(".staging"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name.to_string_lossy().contains("transaction-tree"))
         .collect::<Vec<_>>();
     assert!(left.is_empty(), "{left:?}");
     transaction.publish().unwrap().commit().unwrap();
@@ -843,7 +839,6 @@ fn an_unpacked_tree_with_other_contents_is_refused_and_removed() {
             .is_err()
     );
     assert!(file.exists());
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

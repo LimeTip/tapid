@@ -130,10 +130,12 @@ fn execute_bounded_get(
 
 /// A deliberately small boundary: production uses HTTPS, tests can use a local server.
 pub trait HttpTransport: Send + Sync {
+    /// Fetches a resource and returns its bytes exactly as sent, as archives require.
     fn get(&self, url: &str) -> Result<HttpResponse, TransportError>;
 
     /// Fetches a resource with an explicit response media type.
     ///
+    /// The transfer may be compressed, and the body is then returned decoded.
     /// Test and compatibility transports may use the ordinary response when they
     /// do not support content negotiation.
     fn get_with_accept(&self, url: &str, _accept: &str) -> Result<HttpResponse, TransportError> {
@@ -186,6 +188,8 @@ fn client_builder(
 /// HTTPS transport with an allow-list and bounded response body. It sends no credentials.
 pub struct HttpsTransport {
     client: reqwest::blocking::Client,
+    /// Asks for gzip and decodes it. Metadata transports use it for `get_with_accept`.
+    gzip_client: Option<reqwest::blocking::Client>,
     allowed_origins: Vec<Origin>,
     credentials: Vec<(Origin, reqwest::header::HeaderValue)>,
     max_response_bytes: usize,
@@ -332,12 +336,17 @@ impl HttpsTransport {
                 Ok((origin, value))
             })
             .collect::<Result<Vec<_>, TransportError>>()?;
-        let client =
+        let client = |coding| {
             crate::tls::with_extra_roots(client_builder(allowed_origins.clone(), timeout, coding))?
                 .build()
-                .map_err(|error| TransportError::Http(error.to_string()))?;
+                .map_err(|error| TransportError::Http(error.to_string()))
+        };
         Ok(Self {
-            client,
+            client: client(ContentCoding::Identity)?,
+            gzip_client: match coding {
+                ContentCoding::Identity => None,
+                ContentCoding::Gzip => Some(client(ContentCoding::Gzip)?),
+            },
             allowed_origins,
             credentials,
             max_response_bytes,
@@ -426,9 +435,15 @@ impl HttpsTransport {
             .map(reqwest::header::HeaderValue::from_str)
             .transpose()
             .map_err(|_| TransportError::InvalidResponse("invalid Accept header value".into()))?;
+        // Only negotiated metadata may be compressed. Archive integrity covers the exact
+        // bytes, and archives can also be downloaded through a metadata transport.
+        let client = match (&accept, &self.gzip_client) {
+            (Some(_), Some(gzip_client)) => gzip_client,
+            _ => &self.client,
+        };
         execute_bounded_get(
             || {
-                let mut request = self.client.get(parsed.clone());
+                let mut request = client.get(parsed.clone());
                 if let Some(credential) = self.authorization_for(&parsed) {
                     request = request.header(reqwest::header::AUTHORIZATION, credential);
                 }
@@ -603,15 +618,24 @@ mod tests {
     ) -> HttpsTransport {
         let timeout = Duration::from_secs(2);
         let mut transport =
-            HttpsTransport::new_authenticated(origins, credentials, timeout, 4096).unwrap();
+            HttpsTransport::build(origins, credentials, timeout, 4096, coding).unwrap();
         // Trust this test CA explicitly; normal certificate validation stays enabled.
         let certificate =
             reqwest::Certificate::from_der(include_bytes!("../tests/fixtures/local-test-ca.der"))
                 .unwrap();
-        transport.client = client_builder(transport.allowed_origins.clone(), timeout, coding)
-            .add_root_certificate(certificate)
-            .build()
-            .unwrap();
+        let trusting = |coding| {
+            client_builder(transport.allowed_origins.clone(), timeout, coding)
+                .add_root_certificate(certificate.clone())
+                .build()
+                .unwrap()
+        };
+        let client = trusting(ContentCoding::Identity);
+        let gzip_client = transport
+            .gzip_client
+            .is_some()
+            .then(|| trusting(ContentCoding::Gzip));
+        transport.client = client;
+        transport.gzip_client = gzip_client;
         transport
     }
 
@@ -624,6 +648,7 @@ mod tests {
     /// Answers one request with a gzip-coded body.
     fn get_coded(
         coding: ContentCoding,
+        accept: Option<&str>,
         body: Vec<u8>,
     ) -> (Result<HttpResponse, TransportError>, CapturedHeaders) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -636,13 +661,21 @@ mod tests {
             body,
         );
         let transport = local_transport(std::slice::from_ref(&origin), Vec::new(), coding);
-        let response = transport.get(&format!("{origin}/package"));
+        let url = format!("{origin}/package");
+        let response = match accept {
+            Some(accept) => transport.get_with_accept(&url, accept),
+            None => transport.get(&url),
+        };
         (response, server.join().unwrap())
     }
 
     #[test]
     fn metadata_is_requested_compressed_and_decoded() {
-        let (response, headers) = get_coded(ContentCoding::Gzip, gzip(b"{\"name\":\"a\"}"));
+        let (response, headers) = get_coded(
+            ContentCoding::Gzip,
+            Some("application/json"),
+            gzip(b"{\"name\":\"a\"}"),
+        );
 
         assert_eq!(headers.accept_encoding.as_deref(), Some("gzip"));
         assert_eq!(response.unwrap().body, b"{\"name\":\"a\"}");
@@ -653,7 +686,7 @@ mod tests {
         let body = gzip(&vec![b' '; 4097]);
         assert!(body.len() < 100);
 
-        let (response, _) = get_coded(ContentCoding::Gzip, body);
+        let (response, _) = get_coded(ContentCoding::Gzip, Some("application/json"), body);
 
         assert!(matches!(
             response,
@@ -665,10 +698,13 @@ mod tests {
     fn archive_bytes_are_never_decoded() {
         let archive = gzip(b"archive");
 
-        let (response, headers) = get_coded(ContentCoding::Identity, archive.clone());
+        // Also when a library caller downloads through a metadata transport.
+        for coding in [ContentCoding::Identity, ContentCoding::Gzip] {
+            let (response, headers) = get_coded(coding, None, archive.clone());
 
-        assert_eq!(headers.accept_encoding, None);
-        assert_eq!(response.unwrap().body, archive);
+            assert_eq!(headers.accept_encoding, None);
+            assert_eq!(response.unwrap().body, archive);
+        }
     }
 
     #[test]

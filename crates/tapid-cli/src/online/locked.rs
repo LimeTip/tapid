@@ -118,11 +118,17 @@ fn hydrate_with_fetch(
     // One download serves every locked context that uses the same tree.
     let mut wanted = BTreeSet::new();
     let mut missing = Vec::new();
+    // A bad package ends the scan, but is reported only after the packages before it, so
+    // the first error in lockfile order wins.
+    let mut invalid = None;
     for (key, package) in lock.packages_typed()? {
-        let digest: ArtifactDigest = package
-            .tree_digest()
-            .parse()
-            .map_err(|error: tapid_core::DomainError| error.to_string())?;
+        let digest = match package.tree_digest().parse::<ArtifactDigest>() {
+            Ok(digest) => digest,
+            Err(error) => {
+                invalid = Some(error.to_string().into());
+                break;
+            }
+        };
         if wanted.contains(digest.as_str()) {
             continue;
         }
@@ -130,14 +136,16 @@ fn hydrate_with_fetch(
             Ok(_) => continue,
             Err(tapid_store::IngestError::TreeMissing(_)) => {}
             Err(error) => {
-                return Err(OperationalError::from(error).context("locked store tree is invalid"));
+                invalid =
+                    Some(OperationalError::from(error).context("locked store tree is invalid"));
+                break;
             }
         }
         wanted.insert(digest.to_string());
         missing.push((key, package, digest));
     }
     if missing.is_empty() {
-        return Ok(None);
+        return invalid.map_or(Ok(None), Err);
     }
     let obtain = |(key, package, digest): &(LockfilePackageKey, &LockedPackage, ArtifactDigest)|
      -> Result<artifact::ObtainedTree, OperationalError> {
@@ -224,7 +232,7 @@ fn hydrate_with_fetch(
         tree.stage(&missing[index].2, &mut transaction)?;
         Ok::<_, OperationalError>(())
     })?;
-    Ok(Some(transaction))
+    invalid.map_or(Ok(Some(transaction)), Err)
 }
 
 // A mixed JSR graph replays as one local unit. Check all trees before a caller
@@ -461,6 +469,46 @@ mod tests {
         assert!(hydrate_with_fetch(&lock, &store, true, fetch).is_err());
         assert_eq!(fetches.into_inner(), 0);
         assert_eq!(lock.to_json().unwrap(), before);
+    }
+
+    #[test]
+    fn an_earlier_failed_download_is_reported_before_a_later_corrupt_tree() {
+        let project = tapid_test_support::TempProject::new("hydrate-error-order").unwrap();
+        let store = Store::new(project.path().join("store"));
+        project.write("tree/index.js", b"original").unwrap();
+        let source = project.path().join("tree");
+        let cached: ArtifactDigest = canonical_tree_digest(&source).unwrap().parse().unwrap();
+        let tree = store.activate_verified_tree(&cached, &source).unwrap();
+        fs::write(tree.join("index.js"), b"tampered").unwrap();
+        let mut lock = Lockfile::new(cached.as_str()).unwrap();
+        let missing = format!("sha256-{}", "1".repeat(64));
+        for (name, digest) in [("aaa", missing.as_str()), ("bbb", cached.as_str())] {
+            let mut package = LockedPackage::new_with_provenance(
+                NPM,
+                name,
+                "1.0.0",
+                &integrity(b"archive").to_string(),
+                digest,
+                RegistryIntegrityProvenance::RegistryDeclared,
+            )
+            .unwrap();
+            package
+                .set_artifact_url(&format!(
+                    "https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz"
+                ))
+                .unwrap();
+            lock.insert_package(package).unwrap();
+        }
+        let hydrate = |bytes: &'static [u8]| {
+            hydrate_with_fetch(&lock, &store, true, move |_, _| Ok(bytes.to_vec()))
+                .err()
+                .unwrap()
+        };
+
+        let failure = hydrate(b"other bytes");
+
+        assert_eq!(failure.kind, ErrorKind::Integrity);
+        assert!(failure.to_string().contains("aaa"), "{failure}");
     }
 
     #[test]
