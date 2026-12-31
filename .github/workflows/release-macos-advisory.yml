@@ -129,13 +129,17 @@ jobs:
           clean() { env -i HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin SHELL=/bin/zsh "$@"; }
           # The website serves the latest release's installer; a release selected by hand is tested with its own.
           if [ "$SELECTED_BY_HAND" = true ]; then
-            installer "https://github.com/LimeTip/tapid/releases/download/$RELEASE_TAG/install.sh" | clean bash -s -- --version "$RELEASE_TAG"
+            url="https://github.com/LimeTip/tapid/releases/download/$RELEASE_TAG/install.sh"
+            options=(--version "$RELEASE_TAG")
           else
-            installer https://tapid.dev/install.sh | clean bash
+            url=https://tapid.dev/install.sh
+            options=()
           fi
+          installer "$url" | clean bash -s -- ${options[@]+"${options[@]}"}
           # Identical bytes prove the prebuilt archive was installed rather than a local source build.
           cmp "$RUNNER_TEMP/home/.local/bin/tapid" "$RUNNER_TEMP/archive/tapid"
-          # A new terminal must find the command.
+          # Startup files change only on request; a new terminal then finds the command.
+          installer "$url" | clean bash -s -- ${options[@]+"${options[@]}"} --configure-path
           test "$(env -i HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin TERM=dumb /bin/zsh -lic 'tapid --version')" = "tapid ${RELEASE_TAG#v}"
       - name: Run the published quickstart
         shell: bash
