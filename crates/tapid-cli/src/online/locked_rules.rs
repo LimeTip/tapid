@@ -1,14 +1,16 @@
 //! What the install rules say about versions another package manager already locked.
 //!
 //! This reuses the evaluation an install applies to fresh candidates, with the rules
-//! Tapid applies by default. It selects nothing and writes nothing. Requests go to the
-//! public npm registry only, carry package names only, and use no credentials.
+//! Tapid applies by default. It selects nothing and writes nothing. Requests carry no
+//! credentials: package names go to the public npm registry, and names and versions of
+//! packages with a version inside the cooldown go to OSV.
 use super::prefetch::{MAX_OUTSTANDING, Prefetcher};
 use super::{
-    BTreeMap, BTreeSet, NPM, OperationalError, PackageName, PackageSource, ProvenanceHold,
-    RegistryArtifact, RegistryOrigin, ReleaseAgeHold, apply_provenance, apply_release_age,
-    fetch_artifacts, quiet_before, registry_record,
+    BTreeMap, BTreeSet, NPM, OperationalError, PackageName, PackageRecord, PackageSource,
+    ProvenanceHold, RegistryArtifact, RegistryOrigin, ReleaseAgeHold, apply_provenance,
+    apply_release_age, fetch_artifacts, quiet_before, registry_record,
 };
+use super::{security_fixes::SecurityFixReview, source_review::Records};
 use crate::{application::outcome::ErrorKind, registry::RegistryConfig};
 use std::sync::Arc;
 use tapid_policy::{
@@ -57,6 +59,9 @@ pub(crate) fn check_public_npm(
     let mut upcoming = wanted.keys();
     upcoming.by_ref().take(MAX_OUTSTANDING).for_each(request);
     let mut results = BTreeMap::new();
+    // Packages whose wanted version waits for its age, which an advisory can end.
+    let mut waiting = Records::new();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     for (name, versions) in &wanted {
         let artifacts = prefetcher
             .take(&source, name)
@@ -67,18 +72,33 @@ pub(crate) fn check_public_npm(
         if let Some(next) = upcoming.next() {
             request(next);
         }
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        results.extend(evaluate(artifacts, versions, &config, now));
+        let records = judge(artifacts, &config, now);
+        let rules = rules_for(&records, versions);
+        if rules
+            .iter()
+            .any(|(_, rules)| rules.blocked.contains(&REASON_COOLDOWN))
+        {
+            waiting.extend(records.into_iter().map(|record| {
+                let (source, name) = (record.registry.to_string(), record.name.to_string());
+                ((source, name, record.version.to_string()), record)
+            }));
+        }
+        results.extend(rules);
+    }
+    for record in SecurityFixReview::new(&config, now).release(&waiting) {
+        if let Some(rules) = results.get_mut(&(record.name.to_string(), record.version.to_string()))
+        {
+            rules.blocked.retain(|code| *code != REASON_COOLDOWN);
+        }
     }
     Ok(results)
 }
 
-fn evaluate(
+fn judge(
     artifacts: Vec<RegistryArtifact>,
-    versions: &BTreeSet<&str>,
     config: &RegistryConfig,
     now: i64,
-) -> Vec<((String, String), PublicNpmRules)> {
+) -> Vec<PackageRecord> {
     let mut records = artifacts
         .into_iter()
         .map(registry_record)
@@ -89,7 +109,14 @@ fn evaluate(
     apply_provenance(&mut records, config, &locked, now);
     apply_release_age(&mut records, config, &locked, now);
     records
-        .into_iter()
+}
+
+fn rules_for(
+    records: &[PackageRecord],
+    versions: &BTreeSet<&str>,
+) -> Vec<((String, String), PublicNpmRules)> {
+    records
+        .iter()
         .filter_map(|record| {
             let version = record.version.to_string();
             versions.contains(version.as_str()).then(|| {
@@ -146,7 +173,7 @@ mod tests {
 
     fn rules(artifacts: Vec<RegistryArtifact>, version: &str) -> Option<PublicNpmRules> {
         let config = RegistryConfig::parse_toml_bytes(b"").unwrap();
-        evaluate(artifacts, &BTreeSet::from([version]), &config, NOW)
+        rules_for(&judge(artifacts, &config, NOW), &BTreeSet::from([version]))
             .into_iter()
             .map(|(_, rules)| rules)
             .next()

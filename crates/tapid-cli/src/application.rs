@@ -10,6 +10,7 @@ pub(crate) mod check;
 pub(crate) mod dependency_edit_evaluation;
 mod dependency_scripts;
 pub(crate) mod malware;
+pub(crate) mod security_fixes;
 pub(crate) use dependency_scripts::ExecutionOverrides;
 pub(crate) mod explain;
 pub(crate) mod install;

@@ -577,6 +577,7 @@ where
         &tapid_resolver::ResolutionPreferences::default(),
         Vec::new(),
         Default::default(),
+        |_| Vec::new(),
         |_, _| Default::default(),
         progress,
         |_| Ok(BTreeSet::new()),
@@ -612,6 +613,7 @@ pub(super) fn resolve_with_preferences<R, F>(
     preferred: &tapid_resolver::ResolutionPreferences,
     seed: Vec<PackageRecord>,
     organization: crate::registry::OrganizationExceptions,
+    mut release_fixes: impl FnMut(&source_review::Records) -> Vec<PackageRecord>,
     mut review: impl FnMut(&Resolution, &source_review::Records) -> source_review::HeldSources,
     mut progress: impl FnMut(usize),
     mut refuse_malware: impl FnMut(
@@ -676,7 +678,7 @@ where
         #[cfg(test)]
         RESOLVER_METADATA_BUILD_COUNT.set(RESOLVER_METADATA_BUILD_COUNT.get() + 1);
 
-        match tapid_resolver::resolve_graph_with_targets(
+        let attempt = tapid_resolver::resolve_graph_with_targets(
             &roots,
             &metadata,
             ResolutionOptions::default(),
@@ -684,7 +686,25 @@ where
                 routing::dependency_target(parent, dependency, &mut registry_for_dependency)
             },
             &preferred,
-        ) {
+        );
+        // A project may ask for exactly the fix that is held back.
+        if matches!(&attempt, Err(error) if !matches!(error, ResolveError::MissingMetadata { .. }))
+        {
+            let released = release_fixes(&records);
+            if !released.is_empty() {
+                insert_records(
+                    &mut records,
+                    &mut normalized,
+                    &mut metadata,
+                    overrides,
+                    &malware,
+                    released,
+                    &mut registry_for_dependency,
+                )?;
+                continue;
+            }
+        }
+        match attempt {
             Ok(resolution) => {
                 let mut optional_frontier = BTreeSet::<(PackageSource, PackageName)>::new();
                 for parent in &resolution.selected {
@@ -731,6 +751,19 @@ where
                         overrides,
                         &malware,
                         wave,
+                        &mut registry_for_dependency,
+                    )?;
+                    continue;
+                }
+                let released = release_fixes(&records);
+                if !released.is_empty() {
+                    insert_records(
+                        &mut records,
+                        &mut normalized,
+                        &mut metadata,
+                        overrides,
+                        &malware,
+                        released,
                         &mut registry_for_dependency,
                     )?;
                     continue;

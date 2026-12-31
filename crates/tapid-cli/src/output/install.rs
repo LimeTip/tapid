@@ -240,6 +240,27 @@ impl Reporter {
                 ));
             }
         }
+        for fix in report.released_fixes.iter().take(5) {
+            let sanitize = crate::application::outcome::sanitize;
+            lines.push(format!(
+                "Release age: {}@{} may be used before its cooldown ends, because it fixes {} in {}.",
+                sanitize(&fix.package),
+                sanitize(&fix.version),
+                fix.advisories
+                    .iter()
+                    .take(3)
+                    .map(|id| sanitize(id))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                sanitize(&fix.affected_version),
+            ));
+        }
+        if report.released_fixes.len() > 5 {
+            lines.push(format!(
+                "Release age: {} more security fixes may be used early; --json lists them.",
+                report.released_fixes.len() - 5
+            ));
+        }
         for hint in report.hints.iter().take(5) {
             lines.push(format!(
                 "Release age: OSV (unsigned) says {}@{} fixes {} in your {}@{}. It is still held back; allow it with an exception if you accept that.",
@@ -523,6 +544,7 @@ mod tests {
             version: "1.3.1",
             published_at: Some(1_000),
             lowest_fixed_versions: &[],
+            reviewed_fixes: &[],
             times_unavailable: false,
         };
         let verdict = policy.evaluate(&candidate, 1_060);

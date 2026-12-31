@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{OsvSnapshot, SnapshotError, osv::SnapshotBuilder};
+use crate::{OsvSnapshot, ReviewedFix, SnapshotError, osv::SnapshotBuilder};
 
 /// OSV's documented maximum number of queries per batch request.
 const BATCH: usize = 1000;
@@ -15,6 +15,8 @@ const MAX_BATCH_RESPONSE: u64 = 32 * 1024 * 1024;
 const MAX_RECORD_RESPONSE: u64 = 4 * 1024 * 1024;
 /// Upper bound on distinct advisories fetched in one audit.
 const MAX_ADVISORIES: usize = 20_000;
+/// Upper bound on distinct advisories fetched to look for security fixes.
+const MAX_FIX_ADVISORIES: usize = 200;
 pub const OSV_API: &str = "https://api.osv.dev";
 
 /// One HTTP exchange the transport must perform against the OSV API.
@@ -113,6 +115,71 @@ fn query_batch(
         return Err(OnlineError::InvalidResponse);
     }
     Ok(response.results)
+}
+
+/// Whether `version` of a public npm package fixes something in `older`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FixQuery {
+    pub name: String,
+    pub version: String,
+    pub older: String,
+}
+
+/// Ask OSV which GitHub-reviewed vulnerabilities of `older` each `version` is the lowest
+/// fix for, in the order of `queries`.
+///
+/// A version with a report that `older` does not have gets no answer, because the new
+/// report may say that this version is malware. Only the records of advisories that
+/// `older` has and `version` does not are fetched; most queries need none. A record that
+/// cannot be used names no fix. Any transport failure fails the whole query.
+pub fn query_npm_fixes(
+    queries: &[FixQuery],
+    transport: &mut dyn FnMut(OsvRequest) -> Result<Vec<u8>, OnlineError>,
+) -> Result<Vec<Vec<ReviewedFix>>, OnlineError> {
+    let pairs = queries
+        .iter()
+        .flat_map(|query| [&query.older, &query.version].map(|v| (query.name.clone(), v.clone())))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut reports = BTreeMap::<&(String, String), BTreeSet<String>>::new();
+    for chunk in pairs.chunks(BATCH) {
+        for (pair, result) in chunk.iter().zip(query_batch(chunk, transport)?) {
+            // A further page could hold a report of malware, so this is not an answer.
+            if result.next_page_token.is_none() {
+                reports.insert(pair, result.vulns.into_iter().map(|vuln| vuln.id).collect());
+            }
+        }
+    }
+    let fixed_ids = |query: &FixQuery| -> Vec<&String> {
+        let of = |version: &String| reports.get(&(query.name.clone(), version.clone()));
+        match (of(&query.older), of(&query.version)) {
+            (Some(older), Some(newer)) if newer.is_subset(older) => older
+                .difference(newer)
+                .filter(|id| id.starts_with("GHSA-"))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let ids = queries.iter().flat_map(fixed_ids).collect::<BTreeSet<_>>();
+    if ids.len() > MAX_FIX_ADVISORIES {
+        return Err(OnlineError::TooManyAdvisories);
+    }
+    let mut builder = SnapshotBuilder::default();
+    for id in ids {
+        let bytes = transport(OsvRequest::Vulnerability(id.clone()))?;
+        let _ = builder.add(&format!("{id}.json"), &bytes);
+    }
+    let snapshot = builder.finish();
+    Ok(queries
+        .iter()
+        .map(|query| {
+            let fixed = fixed_ids(query);
+            let mut fixes = snapshot.reviewed_fixes(&query.name, &query.older);
+            fixes.retain(|fix| fix.version == query.version && fixed.contains(&&fix.advisory));
+            fixes
+        })
+        .collect())
 }
 
 /// What OSV said about a set of exact versions. A report stands even when other

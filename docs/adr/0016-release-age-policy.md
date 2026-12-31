@@ -2,7 +2,9 @@
 
 Status: Accepted (2026-12-27). The owner chose a 24 hour default and asked that the
 security fast path allow only the lowest fixed version. Amended 2026-12-30: the rule is
-on by default for every project, replacing the original opt-in.
+on by default for every project, replacing the original opt-in. Amended 2026-12-31 by
+[ADR 0024](0024-security-fixes-skip-the-cooldown.md): a GitHub-reviewed advisory can end
+the cooldown of the version that fixes it.
 
 ## Context
 
@@ -54,13 +56,12 @@ every bypass with its source and reason.
 Security fast path: a candidate skips the cooldown only if it equals the lowest version
 that fixes an advisory affecting the currently selected version. A fix range such as
 "1.3.0 and later" admits 1.3.0 alone. Evidence must come from authenticated advisory
-data. The only authenticated source is the configured security provider, which
-needs explicit `--provider-config`, `--inventory-consent`, `--provider-trust`,
-`--replay-state` and `--credential-mode` (the `audit` inputs). OSV data is unsigned and
-is not accepted. Without a provider, or when it fails, the fast path is closed, the
-report carries `fast_path_unavailable` with a stable code, and an urgent fix waits out
-the cooldown. Teams that need fast security fixes configure a provider or add an
-expiring exception.
+data, or meet the stricter conditions of
+[ADR 0024](0024-security-fixes-skip-the-cooldown.md) for public advisories. The only
+authenticated source is the configured security provider, which needs explicit `--provider-config`, `--inventory-consent`, `--provider-trust`,
+`--replay-state` and `--credential-mode` (the `audit` inputs). When the evidence cannot
+be used, the report carries `fast_path_unavailable` with a stable code, and an urgent fix
+waits out the cooldown unless an expiring exception allows it.
 
 Advisory hints. `advisory-hints = "osv"` in `[policy.release-age]` (default `"off"`) makes
 `tapid install` ask OSV, after resolution, whether a held-back version fixes an advisory
@@ -69,7 +70,6 @@ locked version of packages that had a version held back, at most 100, only for t
 public npm registry, and nothing otherwise. OSV is unsigned and a maintainer can publish
 an advisory, so the notice never releases a version, never adds an exception and never
 feeds the fast path. If OSV is unreachable the report says so and nothing else changes.
-There is deliberately no setting that lets OSV release a version.
 
 ## Trust boundaries and limits
 

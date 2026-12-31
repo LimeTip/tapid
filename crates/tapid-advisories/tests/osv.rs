@@ -210,3 +210,83 @@ fn a_shared_fix_clears_every_advisory_in_semver_order() {
     let (_dir, db) = snapshot(&[("1.json", &first), ("4.json", &unfixed)]);
     assert_eq!(db.shared_fix("p", "1.0.0"), None);
 }
+
+fn reviewed(id: &str, extra: &str, affected: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","modified":"2026-01-02T00:00:00Z","summary":"s",{extra}"affected":[{affected}],
+          "database_specific":{{"severity":"CRITICAL","github_reviewed":true,"github_reviewed_at":"2026-01-01T00:00:00Z"}}}}"#
+    )
+}
+
+fn range(events: &str) -> String {
+    format!(
+        r#"{{"package":{{"name":"p","ecosystem":"npm"}},"ranges":[{{"type":"SEMVER","events":[{events}]}}]}}"#
+    )
+}
+
+#[test]
+fn a_reviewed_advisory_names_the_lowest_fix_of_the_release_line_in_use() {
+    let lines = [
+        range(r#"{"introduced":"15.0.0"},{"fixed":"15.0.5"}"#),
+        range(r#"{"introduced":"16.0.0"},{"fixed":"16.0.7"}"#),
+    ]
+    .join(",");
+    let (_dir, db) = snapshot(&[("1.json", &reviewed("GHSA-1", "", &lines))]);
+    let fixes = db.reviewed_fixes("p", "16.0.6");
+    assert_eq!(fixes.len(), 1);
+    assert_eq!(fixes[0].advisory, "GHSA-1");
+    assert_eq!(fixes[0].version, "16.0.7");
+    assert_eq!(fixes[0].severity.as_deref(), Some("critical"));
+    assert_eq!(fixes[0].reviewed_at, 1_767_225_600);
+    assert_eq!(db.reviewed_fixes("p", "15.0.4")[0].version, "15.0.5");
+    for unaffected in ["14.0.0", "15.0.5", "16.0.7"] {
+        assert!(db.reviewed_fixes("p", unaffected).is_empty());
+    }
+    assert!(db.reviewed_fixes("other", "16.0.6").is_empty());
+}
+
+#[test]
+fn a_listed_fix_that_the_same_advisory_still_covers_is_passed_over() {
+    let entries = [
+        range(r#"{"introduced":"0"},{"fixed":"1.0.1"}"#),
+        range(r#"{"introduced":"1.0.0"},{"fixed":"1.0.3"}"#),
+    ]
+    .join(",");
+    let (_dir, db) = snapshot(&[("1.json", &reviewed("GHSA-1", "", &entries))]);
+    assert_eq!(db.reviewed_fixes("p", "1.0.0")[0].version, "1.0.3");
+}
+
+#[test]
+fn only_active_complete_github_reviewed_vulnerabilities_name_a_fix() {
+    let fixed = range(r#"{"introduced":"0"},{"fixed":"1.0.1"}"#);
+    let good = reviewed("GHSA-1", "", &fixed);
+    let (_dir, db) = snapshot(&[("1.json", &good)]);
+    assert_eq!(db.reviewed_fixes("p", "1.0.0").len(), 1);
+    let unusable = [
+        // Someone else's database claiming a GitHub review.
+        reviewed("OTHER-1", "", &fixed),
+        good.replace(r#""github_reviewed":true"#, r#""github_reviewed":false"#),
+        good.replace(r#""github_reviewed":true"#, r#""github_reviewed":"true""#),
+        good.replace(r#","github_reviewed_at":"2026-01-01T00:00:00Z""#, ""),
+        good.replace("2026-01-01T00:00:00Z", "yesterday"),
+        reviewed("GHSA-1", r#""withdrawn":"2026-01-02T00:00:00Z","#, &fixed),
+        reviewed("GHSA-1", r#""aliases":["MAL-2026-1"],"#, &fixed),
+        good.replace(r#""severity""#, r#""cwe_ids":["CWE-506"],"severity""#),
+        // No fix, or a range this crate cannot evaluate.
+        reviewed("GHSA-1", "", &range(r#"{"introduced":"0"}"#)),
+        reviewed(
+            "GHSA-1",
+            "",
+            &range(r#"{"introduced":"0"},{"last_affected":"1.0.0"}"#),
+        ),
+        reviewed(
+            "GHSA-1",
+            "",
+            &format!("{fixed},{}", fixed.replace("SEMVER", "GIT")),
+        ),
+    ];
+    for record in unusable {
+        let (_dir, db) = snapshot(&[("1.json", &record)]);
+        assert!(db.reviewed_fixes("p", "1.0.0").is_empty(), "{record}");
+    }
+}

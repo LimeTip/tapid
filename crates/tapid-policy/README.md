@@ -81,6 +81,12 @@ fresh malicious release cannot ride a fix. `FixIndex` builds those versions from
 `SecurityResultV2` results the caller already authenticated; withdrawn findings add
 nothing. It is empty unless the CLI is given a security provider.
 
+`Candidate::reviewed_fixes` carries unsigned claims from public advisories. They open the
+fast path only under `security-fixes = "release"`, the default, and only for the exact
+fixed version, a high or critical severity, and a review that came after the version was
+published. The caller establishes that GitHub reviewed the advisory and that it covers the
+version used instead. See [ADR 0024](../../docs/adr/0024-security-fixes-skip-the-cooldown.md).
+
 `Overlay` carries flags and environment above the committed file. For an
 `Invocation::Unattended` run, an overlay that switches mode toward `warn` or `off`,
 shortens the cooldown, or adds a bypass fails with a `LayerError`.

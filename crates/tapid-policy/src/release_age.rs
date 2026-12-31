@@ -87,6 +87,8 @@ pub struct ReleaseAgePolicy {
     exceptions: Vec<ReleaseAgeException>,
     #[serde(default)]
     advisory_hints: AdvisoryHints,
+    #[serde(default)]
+    security_fixes: SecurityFixes,
     #[serde(skip)]
     organization_exceptions: Vec<ReleaseAgeException>,
     /// The organization overrules this project, so no flag may relax the rule.
@@ -136,6 +138,45 @@ impl OrganizationReleaseAge {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         self.policy().validate()
     }
+}
+
+/// Whether a public security advisory can end the cooldown of the version that fixes it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecurityFixes {
+    /// Ask OSV about packages with a version inside the cooldown, and release the exact
+    /// version that a GitHub-reviewed advisory names as the fix. See [`ReviewedFix`].
+    #[default]
+    Release,
+    /// Ask nothing. A fix waits like any other version, unless authenticated evidence
+    /// names it.
+    Wait,
+}
+
+/// A fix that a GitHub-reviewed advisory names for the newest older version outside the
+/// cooldown, which is the version a project would get instead.
+///
+/// The advisory is not signed, so a claim alone releases nothing: [`ReleaseAgePolicy`]
+/// also checks its severity and that the review came after the publication.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReviewedFix {
+    pub advisory: String,
+    pub severity: Option<String>,
+    /// The version that the advisory covers.
+    pub affected_version: String,
+    /// The lowest version that fixes it.
+    pub version: String,
+    /// When GitHub reviewed the advisory, Unix seconds.
+    pub reviewed_at: i64,
+}
+
+/// A version used before its cooldown ended, and the advisories that allowed it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ReleasedFix {
+    pub package: String,
+    pub version: String,
+    pub affected_version: String,
+    pub advisories: Vec<String>,
 }
 
 /// Optional notice that a held-back version is said to fix an advisory in the
@@ -206,9 +247,29 @@ pub struct Candidate<'a> {
     /// "fixed in X and later" range does not: a malicious release published after
     /// the fix would otherwise ride the fast path.
     pub lowest_fixed_versions: &'a [&'a str],
+    /// What GitHub-reviewed advisories say about the version this one would replace.
+    /// Unsigned, so stricter conditions apply than to `lowest_fixed_versions`.
+    pub reviewed_fixes: &'a [ReviewedFix],
     /// The registry has times for this package but they could not be fetched. Such a
     /// candidate is held back under `enforce` whatever `unknown-publication-time` says.
     pub times_unavailable: bool,
+}
+
+impl Candidate<'_> {
+    /// The reviewed advisories that end this candidate's cooldown.
+    ///
+    /// Low and moderate severity can wait a day. An advisory reviewed before the version
+    /// existed proves nothing about it: anyone who can publish the package could take a
+    /// version number that was announced in advance.
+    fn released_by(&self) -> impl Iterator<Item = &ReviewedFix> {
+        self.reviewed_fixes.iter().filter(|fix| {
+            fix.version == self.version
+                && matches!(fix.severity.as_deref(), Some("high" | "critical"))
+                && self
+                    .published_at
+                    .is_some_and(|published| fix.reviewed_at >= published)
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -243,6 +304,7 @@ impl ReleaseAgePolicy {
             unknown_publication_time: UnknownTime::Report,
             exceptions: Vec::new(),
             advisory_hints: AdvisoryHints::Off,
+            security_fixes: SecurityFixes::Release,
             organization_exceptions: Vec::new(),
             overruled: false,
             project_exceptions_ignored: false,
@@ -293,6 +355,10 @@ impl ReleaseAgePolicy {
 
     pub fn advisory_hints(&self) -> AdvisoryHints {
         self.advisory_hints
+    }
+
+    pub fn security_fixes(&self) -> SecurityFixes {
+        self.security_fixes
     }
 
     pub fn source(&self) -> PolicySource {
@@ -404,7 +470,10 @@ impl ReleaseAgePolicy {
                 bypass: Some(bypass),
             };
         }
-        if candidate.lowest_fixed_versions.contains(&candidate.version) {
+        if candidate.lowest_fixed_versions.contains(&candidate.version)
+            || (self.security_fixes == SecurityFixes::Release
+                && candidate.released_by().next().is_some())
+        {
             return Verdict::Allowed {
                 fast_path: true,
                 bypass: None,
@@ -502,6 +571,8 @@ pub struct Tally {
     rejected: Vec<Finding>,
     warned: Vec<Finding>,
     fast_path: Vec<Finding>,
+    released_fixes: Vec<ReleasedFix>,
+    fixes_unavailable: Option<&'static str>,
     unchecked: Vec<Finding>,
     unchecked_count: u64,
     times_unavailable_count: u64,
@@ -514,6 +585,28 @@ impl Tally {
     /// back, so a lock written before the rule existed keeps working.
     pub fn record_locked(&mut self) {
         self.kept_locked += 1;
+    }
+
+    /// Advisories could not be read, so a security fix may have been held back.
+    pub fn record_fixes_unavailable(&mut self, code: &'static str) {
+        self.fixes_unavailable = Some(code);
+    }
+
+    /// Replaces the rejection recorded for `candidate` with `verdict`, once advisories
+    /// have been read.
+    pub fn revise_rejected(&mut self, candidate: &Candidate<'_>, verdict: &Verdict) {
+        let listed = self.rejected.iter().position(|finding| {
+            finding.package == candidate.package && finding.version == candidate.version
+        });
+        match listed {
+            Some(index) => {
+                self.rejected.remove(index);
+            }
+            None => self.omitted = self.omitted.saturating_sub(1),
+        }
+        self.held_back = self.held_back.saturating_sub(1);
+        self.evaluated = self.evaluated.saturating_sub(1);
+        self.record(candidate, verdict);
     }
 
     pub fn record(&mut self, candidate: &Candidate<'_>, verdict: &Verdict) {
@@ -537,7 +630,19 @@ impl Tally {
             }
             Verdict::Allowed { fast_path, bypass } => {
                 if *fast_path {
+                    let known = self.fast_path.len();
                     list(&mut self.fast_path, &mut self.omitted, REASON_COOLDOWN);
+                    let mut fixes = candidate.released_by().peekable();
+                    if self.fast_path.len() > known
+                        && let Some(first) = fixes.peek()
+                    {
+                        self.released_fixes.push(ReleasedFix {
+                            package: candidate.package.to_owned(),
+                            version: candidate.version.to_owned(),
+                            affected_version: first.affected_version.clone(),
+                            advisories: fixes.map(|fix| fix.advisory.clone()).collect(),
+                        });
+                    }
                 }
                 if let Some(bypass) = bypass {
                     if self.bypasses.len() < MAX_LISTED {
@@ -591,8 +696,8 @@ pub struct ReleaseAgeReport {
     /// Candidates whose publication times exist but could not be fetched. Exact even
     /// when the listings below are truncated.
     pub times_unavailable_count: u64,
-    /// Why the security fast path is closed, or `None` when authenticated advisory
-    /// evidence was supplied.
+    /// Why a security fix could not skip the cooldown, or `None` when advisories were
+    /// read or none were needed.
     pub fast_path_unavailable: Option<String>,
     pub advisory_hints: AdvisoryHints,
     /// Unsigned notices; none of these versions was released. Empty unless `osv` hints are on.
@@ -602,6 +707,9 @@ pub struct ReleaseAgeReport {
     pub rejected: Vec<Finding>,
     pub warned: Vec<Finding>,
     pub fast_path: Vec<Finding>,
+    pub security_fixes: SecurityFixes,
+    /// The entries of `fast_path` that a GitHub-reviewed advisory allowed.
+    pub released_fixes: Vec<ReleasedFix>,
     pub bypasses: Vec<Bypass>,
     /// Findings beyond the listing bound; counts above remain exact for held back.
     pub omitted: u64,
@@ -622,13 +730,15 @@ impl ReleaseAgePolicy {
             unchecked_count: tally.unchecked_count,
             unchecked: tally.unchecked.clone(),
             times_unavailable_count: tally.times_unavailable_count,
-            fast_path_unavailable: None,
+            fast_path_unavailable: tally.fixes_unavailable.map(str::to_owned),
             advisory_hints: self.advisory_hints,
             hints: Vec::new(),
             hints_unavailable: None,
             rejected: tally.rejected.clone(),
             warned: tally.warned.clone(),
             fast_path: tally.fast_path.clone(),
+            security_fixes: self.security_fixes,
+            released_fixes: tally.released_fixes.clone(),
             bypasses: tally.bypasses.clone(),
             omitted: tally.omitted,
         }

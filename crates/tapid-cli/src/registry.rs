@@ -2,10 +2,12 @@ use crate::application::outcome::{ErrorKind, OperationalError};
 use serde::Deserialize;
 use std::{collections::BTreeMap, env};
 use tapid_core::{PackageName, RegistryOrigin};
+use tapid_policy::release_age::SecurityFixes;
 
 const NPM: &str = "https://registry.npmjs.org";
 const JSR: &str = "https://jsr.io";
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+pub(crate) const NO_PROVIDER: &str = "RELEASE_AGE_FAST_PATH_NO_PROVIDER";
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,6 +73,7 @@ pub(crate) struct RegistryConfig {
     malware_check: crate::application::malware::MalwareCheck,
     organization_required: bool,
     fix_index: std::sync::Arc<tapid_policy::release_age::FixIndex>,
+    security_fixes: crate::application::security_fixes::SecurityFixLookup,
 }
 
 /// Shared between every config load in one invocation so the report covers all
@@ -107,12 +110,17 @@ impl ReleaseAgeSink {
         let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.0.as_ref().map(|policy| {
             let mut report = policy.report(&guard.1);
-            report.fast_path_unavailable = guard.2.clone();
+            // Without a provider, public advisories can still name a fix.
+            if let Some(reason) = &guard.2
+                && (reason != NO_PROVIDER || policy.security_fixes() == SecurityFixes::Wait)
+            {
+                report.fast_path_unavailable = Some(reason.clone());
+            }
             report
         })
     }
 
-    /// Records why the security fast path is closed for this invocation.
+    /// Records why authenticated evidence is missing for this invocation.
     pub(crate) fn set_fast_path_unavailable(&self, reason: impl Into<String>) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).2 = Some(reason.into());
     }
@@ -313,8 +321,55 @@ impl RegistryConfig {
             .record_locked();
     }
 
-    /// Supplies fixed versions from authenticated advisory evidence. Without it the
-    /// fast path stays closed and every young version waits out the cooldown.
+    pub(crate) fn with_security_fixes(
+        mut self,
+        lookup: &crate::application::security_fixes::SecurityFixLookup,
+    ) -> Self {
+        self.security_fixes = lookup.clone();
+        self
+    }
+
+    /// Whether public advisories may be asked about `name`. Nothing is asked about a package
+    /// that the public npm registry does not serve or that may be private.
+    pub(crate) fn asks_for_security_fixes(&self, registry: &str, name: &str) -> bool {
+        registry == NPM
+            && self
+                .release_age()
+                .is_some_and(|policy| policy.security_fixes() == SecurityFixes::Release)
+            && !self.may_be_private(name)
+    }
+
+    /// What public advisories say about each query, or nothing when they cannot be read.
+    pub(crate) fn reviewed_fixes(
+        &self,
+        queries: &[tapid_advisories::FixQuery],
+    ) -> Vec<Vec<tapid_policy::release_age::ReviewedFix>> {
+        self.security_fixes.claims(queries).unwrap_or_else(|code| {
+            self.release_age_sink
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .1
+                .record_fixes_unavailable(code);
+            Vec::new()
+        })
+    }
+
+    /// Records that advisories ended the cooldown of a version that was held back.
+    pub(crate) fn record_released_fix(
+        &self,
+        candidate: &tapid_policy::release_age::Candidate<'_>,
+        verdict: &tapid_policy::release_age::Verdict,
+    ) {
+        self.release_age_sink
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .revise_rejected(candidate, verdict);
+    }
+
+    /// Supplies fixed versions from authenticated advisory evidence.
     pub(crate) fn with_fix_index(mut self, index: tapid_policy::release_age::FixIndex) -> Self {
         self.fix_index = std::sync::Arc::new(index);
         self

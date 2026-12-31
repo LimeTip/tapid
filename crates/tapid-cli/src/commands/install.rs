@@ -121,13 +121,13 @@ pub(crate) fn is_interactive() -> bool {
         && std::env::var_os("CI").is_none()
 }
 
-/// Reads the security fast path's evidence from the explicitly configured provider.
-/// Anything short of verified evidence leaves the fast path closed, and the report
-/// says why, so a young security fix is never released on unauthenticated data.
+/// Reads authenticated evidence for the security fast path from the explicitly
+/// configured provider. Anything short of verified evidence adds nothing here, and the
+/// report says why. Public advisories are judged separately, under stricter conditions.
 fn configure_fast_path(args: &Args, overrides: &mut crate::application::ExecutionOverrides) {
     let sink = &overrides.release_age_sink;
     match args.provider.inspect(&args.project_dir) {
-        None => sink.set_fast_path_unavailable("RELEASE_AGE_FAST_PATH_NO_PROVIDER"),
+        None => sink.set_fast_path_unavailable(crate::registry::NO_PROVIDER),
         Some(Err(code)) => sink.set_fast_path_unavailable(code),
         Some(Ok(report)) => {
             for evidence in &report.evidence {

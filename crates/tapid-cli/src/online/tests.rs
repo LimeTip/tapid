@@ -61,6 +61,7 @@ fn fetched_locked_versions_fill_missing_registry_urls_without_changing_pins() {
             &tapid_resolver::ResolutionPreferences::default(),
             vec![pinned.clone(), named_record("dep", "1.0.0", &[])],
             Default::default(),
+            |_| Vec::new(),
             |_, _| Default::default(),
             |_| {},
             |_| Ok(BTreeSet::new()),
@@ -123,6 +124,7 @@ fn fetched_locked_versions_refresh_only_peer_metadata() {
             named_record("react", "18.3.0", &[]),
         ],
         Default::default(),
+        |_| Vec::new(),
         |_, _| Default::default(),
         |_| {},
         |_| Ok(BTreeSet::new()),
@@ -1246,6 +1248,7 @@ fn dist_tag_peers_fetch_metadata_for_locked_root_providers() {
         &tapid_resolver::ResolutionPreferences::default(),
         seed,
         Default::default(),
+        |_| Vec::new(),
         |_, _| Default::default(),
         |_| {},
         |_| Ok(BTreeSet::new()),
@@ -1592,6 +1595,7 @@ fn candidate_exclusions_count_without_retaining_unbounded_history() {
                 &Default::default(),
                 seed,
                 Default::default(),
+                |_| Vec::new(),
                 |_, _| Default::default(),
                 |_| {},
                 |_| Ok(BTreeSet::new()),
@@ -1669,6 +1673,7 @@ fn terminal_conflict_exclusions_ignore_unrelated_history_and_other_origins() {
             &Default::default(),
             seed.clone(),
             Default::default(),
+            |_| Vec::new(),
             |_, _| Default::default(),
             |_| {},
             |_| Ok(BTreeSet::new()),
@@ -1740,6 +1745,7 @@ fn candidate_exclusions_keep_primary_reason_and_dependency_category() {
             peer,
         ],
         Default::default(),
+        |_| Vec::new(),
         |_, _| Default::default(),
         |_| {},
         |_| Ok(BTreeSet::new()),
@@ -1856,6 +1862,10 @@ fn metadata_route_mismatch_fails_before_transport_creation() {
 
 fn release_age_config(toml: &str) -> crate::registry::RegistryConfig {
     crate::registry::RegistryConfig::from_toml(toml).unwrap()
+}
+
+pub(super) fn release_age_record(name: &str, version: &str, published_at: i64) -> PackageRecord {
+    timed(name, version, Some(published_at))
 }
 
 fn timed(name: &str, version: &str, published_at: Option<i64>) -> PackageRecord {
@@ -2549,6 +2559,7 @@ fn a_failed_resolution_names_who_can_allow_a_held_back_version() {
             &Default::default(),
             Vec::new(),
             config.organization_exceptions(),
+            |_| Vec::new(),
             |_, _| Default::default(),
             |_| {},
             |_| Ok(BTreeSet::new()),
@@ -2627,6 +2638,7 @@ fn a_refused_version_is_replaced_and_its_siblings_are_asked_about_together() {
         &tapid_resolver::ResolutionPreferences::default(),
         vec![named_record("evil", "1.0.3", &[])],
         Default::default(),
+        |_| Vec::new(),
         |_, _| Default::default(),
         |_| {},
         |keys| {

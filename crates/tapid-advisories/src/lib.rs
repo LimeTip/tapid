@@ -5,8 +5,8 @@
 //! an empty result says nothing about bytes or runtime safety. Callers must
 //! apply only npm-registry identities: the OSV `npm` ecosystem describes the
 //! public npm registry, and a private package with the same name is unrelated.
-//! Live queries happen only through `query_npm`, which callers must gate behind
-//! an explicit opt-in.
+//! Live queries happen only through the `query_npm` functions. Callers decide when a
+//! query may happen and must let the project turn it off.
 #![deny(unsafe_code)]
 
 mod online;
@@ -14,7 +14,8 @@ mod osv;
 mod time;
 
 pub use online::{
-    MalwareAnswer, OSV_API, OnlineError, OsvRequest, https_transport, query_npm, query_npm_malware,
+    FixQuery, MalwareAnswer, OSV_API, OnlineError, OsvRequest, https_transport, query_npm,
+    query_npm_fixes, query_npm_malware,
 };
 
-pub use osv::{OsvSnapshot, PackageCheck, SnapshotError};
+pub use osv::{OsvSnapshot, PackageCheck, ReviewedFix, SnapshotError};

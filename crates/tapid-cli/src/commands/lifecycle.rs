@@ -494,6 +494,7 @@ mod tests {
             version: "1.3.1",
             published_at: Some(1_000),
             lowest_fixed_versions: &[],
+            reviewed_fixes: &[],
             times_unavailable: false,
         };
         let mut tally = Tally::default();
