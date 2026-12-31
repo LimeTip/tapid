@@ -111,12 +111,30 @@ mod tests {
     }
 
     #[test]
+    fn parses_and_preserves_nested_overrides() {
+        let input = r#"{"name":"app","version":"1.0.0","overrides":{"lodash":"4","mocha@^11":{".":"11.7.0","glob":{"minimatch":"^11"}}}}"#;
+        let manifest = PackageManifest::parse(input).unwrap();
+        assert_eq!(manifest.overrides().len(), 1);
+        assert_eq!(
+            manifest.nested_overrides()["mocha@^11"]["glob"]["minimatch"],
+            "^11"
+        );
+        let written: serde_json::Value = serde_json::from_str(&manifest.to_json()).unwrap();
+        let original: serde_json::Value = serde_json::from_str(input).unwrap();
+        assert_eq!(written["overrides"], original["overrides"]);
+        for invalid in [r#"{"mocha":true}"#, r#"{"mocha":{"glob":14}}"#, "[]"] {
+            let input = format!(r#"{{"name":"app","version":"1.0.0","overrides":{invalid}}}"#);
+            assert!(PackageManifest::parse(&input).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn dependency_manifests_ignore_nested_overrides_that_only_roots_honor() {
         let input = r#"{"name":"rollup","version":"4.0.0","bin":{"rollup":"dist/bin/rollup"},"overrides":{"glob":{"path-scurry":"^1.10.1"}}}"#;
 
-        assert!(PackageManifest::parse(input).is_err());
         let manifest = PackageManifest::parse_dependency(input).unwrap();
         assert!(manifest.overrides().is_empty());
+        assert!(manifest.nested_overrides().is_empty());
         assert_eq!(manifest.bin().unwrap().targets().len(), 1);
     }
 

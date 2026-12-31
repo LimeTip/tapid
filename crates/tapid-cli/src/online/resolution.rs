@@ -7,6 +7,7 @@ use crate::application::outcome::{
 };
 
 mod exclusions;
+use super::nested_overrides::{NestedOverride, Selector};
 use exclusions::{candidate_exclusions, with_exclusions};
 
 fn resolution_error(
@@ -449,7 +450,14 @@ fn withheld_latest(
         .collect()
 }
 
-fn overridden_requirement(name: &PackageName, previous: &str, replacement: &Requirement) -> String {
+pub(super) fn overridden_requirement(
+    name: &PackageName,
+    previous: &str,
+    replacement: &Requirement,
+) -> String {
+    if replacement.is_alias() {
+        return replacement.raw.clone();
+    }
     if previous.trim().starts_with("npm:") {
         return match previous.parse::<Requirement>() {
             Ok(alias) => format!("npm:{}@{}", alias.package_name(name), replacement.raw),
@@ -1062,11 +1070,103 @@ where
     }
 }
 
+/// Parses the value of an override. `$name` stands for the range that the project itself
+/// declares for that dependency.
+fn override_requirement(
+    manifest: &PackageManifest,
+    name: &str,
+    value: &str,
+) -> Result<Requirement, String> {
+    let range = match value.strip_prefix('$') {
+        Some(reference) => [
+            manifest.dependencies(),
+            manifest.dev_dependencies(),
+            manifest.optional_dependencies(),
+            manifest.peer_dependencies(),
+        ]
+        .into_iter()
+        .find_map(|dependencies| dependencies.get(reference))
+        .ok_or_else(|| {
+            format!(
+                "override '{name}' refers to '{value}', but the project does not depend on '{reference}'"
+            )
+        })?,
+        None => value,
+    };
+    range
+        .parse::<Requirement>()
+        .map_err(|error| format!("invalid override '{name}' range '{range}': {error}"))
+}
+
+/// Overrides that apply only below a named package.
+pub(super) fn manifest_nested_overrides(
+    manifest: &PackageManifest,
+) -> Result<Vec<NestedOverride>, String> {
+    let mut rules = Vec::new();
+    let mut pending = manifest
+        .nested_overrides()
+        .iter()
+        .map(|(selector, value)| (Vec::new(), selector, value))
+        .collect::<Vec<_>>();
+    while let Some((mut path, key, value)) = pending.pop() {
+        if let Some(children) = value.as_object() {
+            path.push(key);
+            pending.extend(
+                children
+                    .iter()
+                    .map(|(child, value)| (path.clone(), child, value)),
+            );
+            continue;
+        }
+        // `.` is the version of the package itself.
+        let name = if key == "." {
+            let package = path.pop().expect("a nested override has a parent");
+            if path.is_empty() {
+                // Applies everywhere, so `manifest_overrides` returns it.
+                continue;
+            }
+            package
+        } else {
+            key
+        };
+        let target = Selector::parse(name)?;
+        if target.versions.is_some() {
+            return Err(format!(
+                "unsupported override selector '{name}': version-qualified selectors are supported only for the package that contains the override"
+            ));
+        }
+        rules.push(NestedOverride {
+            path: path
+                .iter()
+                .map(|selector| Selector::parse(selector))
+                .collect::<Result<_, _>>()?,
+            name: target.name,
+            requirement: override_requirement(
+                manifest,
+                name,
+                value
+                    .as_str()
+                    .expect("the manifest parser checked this value"),
+            )?,
+        });
+    }
+    Ok(rules)
+}
+
 pub(crate) fn manifest_overrides(
     manifest: &PackageManifest,
 ) -> Result<BTreeMap<PackageName, Requirement>, String> {
     let mut overrides = BTreeMap::new();
-    for (name, range) in manifest.overrides() {
+    let own_versions = manifest
+        .nested_overrides()
+        .iter()
+        .filter_map(|(name, value)| Some((name, value.get(".")?.as_str()?)));
+    for (name, range) in manifest
+        .overrides()
+        .iter()
+        .map(|(name, range)| (name, range.as_str()))
+        .chain(own_versions)
+    {
         if name.starts_with("jsr:") {
             return Err(format!(
                 "unsupported override target '{name}': npm registry package names only are supported"
@@ -1089,14 +1189,7 @@ pub(crate) fn manifest_overrides(
                 "unsupported override target '{name}': npm registry package names only are supported"
             ));
         }
-        let requirement = range
-            .parse::<Requirement>()
-            .map_err(|error| format!("invalid override '{name}' range '{range}': {error}"))?;
-        if requirement.is_alias() {
-            return Err(format!(
-                "unsupported alias override '{name}': override values must be version ranges"
-            ));
-        }
+        let requirement = override_requirement(manifest, name, range)?;
         match overrides.insert(package.clone(), requirement.clone()) {
             Some(previous) if previous != requirement => {
                 return Err(format!("conflicting override declarations for '{package}'"));
@@ -1104,6 +1197,7 @@ pub(crate) fn manifest_overrides(
             _ => {}
         }
     }
+    manifest_nested_overrides(manifest)?;
     Ok(overrides)
 }
 

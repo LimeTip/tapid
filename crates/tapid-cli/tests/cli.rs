@@ -3127,6 +3127,95 @@ fn workspace_member_registry_dependencies_use_root_overrides_in_install_and_repl
 }
 
 #[test]
+fn a_nested_override_is_installed_and_replayed() {
+    let dir = temp_dir("nested-override");
+    let artifact = "base64:H4sIAGAyj2oC/+3NsQoCMQyA4c4+hWSWmki5wbcpUg8V2+OqLuK7W3U4cBYR/L/lT7JkiJtD7NNyeNXva8nuw7TpQni2ea9qsGl+3M26lbm5ui8411Mc23v3n66S4zHJWralyEIuaay7kttuXr3KbeYAAAAAAAAAAAAAAAAAAL/oDtGfbE0AKAAA";
+    let integrity = "sha512-Z12EKCpZh3kuBL3pKV8o2ZuPciIuehb1HyMTRvu6Al6OCWioeFUYjtqd4t0Hr2/7GRSqyuzJ99duHhJSIFKIZQ==";
+    let package = |name: &str, version: &str, dependencies: serde_json::Value| {
+        serde_json::json!({
+            "registry": "https://registry.npmjs.org", "name": name, "version": version,
+            "integrity": integrity, "artifact": artifact, "dependencies": dependencies,
+        })
+    };
+    let fixture = dir.join("registry.json");
+    fs::write(
+        &fixture,
+        serde_json::json!({"packages": [
+            package("first", "1.0.0", serde_json::json!({"shared": "^1.0.0"})),
+            package("second", "1.0.0", serde_json::json!({"shared": "^1.0.0"})),
+            package("shared", "1.0.0", serde_json::json!({})),
+            package("shared", "2.0.0", serde_json::json!({})),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let store = dir.join("store");
+    let store = store.to_str().unwrap();
+    let install = |overrides: serde_json::Value| {
+        fs::write(
+            dir.join("package.json"),
+            serde_json::json!({
+                "name": "demo", "version": "1.0.0",
+                "dependencies": {"first": "1.0.0", "second": "1.0.0"},
+                "overrides": overrides,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let output = run(
+            &dir,
+            &[
+                "install",
+                "--store-dir",
+                store,
+                "--registry-fixture",
+                fixture.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let lock: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("tapid.lock")).unwrap()).unwrap();
+        ["first", "second"].map(|parent| {
+            let packages = lock["packages"].as_object().unwrap();
+            let (_, package) = packages
+                .iter()
+                .find(|(key, _)| key.contains(&format!("|{parent}@")))
+                .unwrap();
+            let shared = package["dependencies"].to_string();
+            if shared.contains("shared@2.0.0") {
+                2
+            } else {
+                1
+            }
+        })
+    };
+
+    // Adding the override changes an existing lockfile too.
+    assert_eq!(install(serde_json::json!({})), [1, 1]);
+    assert_eq!(
+        install(serde_json::json!({"second": {"shared": "^2.0.0"}})),
+        [1, 2]
+    );
+    let lock = fs::read(dir.join("tapid.lock")).unwrap();
+    fs::remove_dir_all(dir.join("node_modules")).unwrap();
+    let replay = run(
+        &dir,
+        &["install", "--offline", "--frozen", "--store-dir", store],
+    );
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(fs::read(dir.join("tapid.lock")).unwrap(), lock);
+    cleanup(dir);
+}
+
+#[test]
 fn selected_member_install_uses_root_lock_and_activates_the_workspace_graph() {
     let dir = temp_dir("selected-workspace-install");
     let root_manifest = r#"{"name":"root","version":"1.0.0","private":true,"workspaces":["apps/*","packages/*"],"dependencies":{"is-char":"^1.0.0"}}"#;

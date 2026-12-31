@@ -62,7 +62,20 @@ impl PackageManifest {
             manifest.peer_dependencies = parse_string_map(value, "peerDependencies", true)?;
         }
         if root_project && let Some(value) = object.get("overrides") {
-            manifest.overrides = parse_string_map(value, "overrides", false)?;
+            let object = value
+                .as_object()
+                .ok_or(ManifestError::ExpectedMap("overrides"))?;
+            let (nested, everywhere): (Vec<_>, Vec<_>) = object
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .partition(|(_, value)| value.is_object());
+            manifest.overrides = parse_string_map(
+                &Value::Object(everywhere.into_iter().collect()),
+                "overrides",
+                false,
+            )?;
+            validate_nested_overrides(nested.iter().map(|(name, value)| (name, value)))?;
+            manifest.nested_overrides = nested.into_iter().collect();
         }
         if let Some(value) = object.get("scripts") {
             manifest.scripts = parse_string_map(value, "scripts", false)?;
@@ -199,6 +212,24 @@ fn descriptive_string(
 ) -> Option<String> {
     object.get(key).and_then(Value::as_str).map(str::to_owned)
 }
+fn validate_nested_overrides<'a>(
+    entries: impl IntoIterator<Item = (&'a String, &'a Value)>,
+) -> Result<(), ManifestError> {
+    for (key, value) in entries {
+        match value {
+            Value::String(_) => {}
+            Value::Object(children) => validate_nested_overrides(children)?,
+            _ => {
+                return Err(ManifestError::ExpectedMapValueString {
+                    field: "overrides",
+                    key: key.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn parse_string_map(
     value: &Value,
     field: &'static str,

@@ -38,6 +38,18 @@ pub(super) fn resolve_package_graph(
         registry_dependencies: workspace_registry_dependencies,
         overrides,
     } = workspace_root_resolution(manifest, &workspace, registry_config)?;
+    let nested = resolution::manifest_nested_overrides(manifest)?;
+    if let Some(member) = nested
+        .iter()
+        .flat_map(|rule| &rule.path)
+        .find(|selector| workspace.members.contains_key(selector.name.as_str()))
+    {
+        // The registry graph starts below the members, so the rule would have no effect.
+        return Err(OperationalError::from(format!(
+            "unsupported override selector '{}': overrides below a workspace package are not supported",
+            member.name
+        )));
+    }
     let direct_local_names = manifest
         .dependencies()
         .keys()
@@ -359,7 +371,7 @@ pub(super) fn resolve_package_graph(
             }
             records
         };
-        if !resolving.get() || save_peer_metadata {
+        if !resolving.get() || save_peer_metadata || !nested.is_empty() {
             Ok(metadata.entry(key).or_insert(records).clone())
         } else {
             Ok(records)
@@ -406,49 +418,72 @@ pub(super) fn resolve_package_graph(
         .iter()
         .map(|(source, name, version)| (source.to_string(), name.to_string(), version.to_string()))
         .collect::<BTreeSet<PackageRecordKey>>();
-    let (resolution, records, candidate_exclusions) = resolution::resolve_with_preferences(
-        &roots,
-        |parent, dependency| registry_config.registry_for_dependency(parent, dependency),
-        &overrides,
-        &mut fetch_records,
-        &preferred,
-        seed,
-        registry_config.organization_exceptions(),
-        |resolution, records| sources.review(resolution, records),
-        |fetched| progress(crate::application::install::Progress::Metadata(fetched)),
-        |selected| {
-            let candidates = selected
-                .into_iter()
-                .map(|(source, name, version)| Candidate {
-                    locked: locked_names.contains(&(source.clone(), name.clone(), version.clone())),
-                    source,
-                    name,
-                    version,
-                })
-                .collect();
-            let refused =
-                registry_config
-                    .malware_check()
-                    .refused(registry_config, candidates, evidence)?;
-            Ok(refused
-                .into_iter()
-                .map(|finding| (NPM.to_owned(), finding.package, finding.version))
-                .collect())
-        },
-    )
-    .map_err(|mut error| {
-        if let Some(context) = &mut error.diagnostic {
-            context.locate_requirements(&declarations);
-            resolution::locate_override_requirements(
-                context,
-                &declarations,
-                manifest,
-                &project.join("package.json"),
-                &overrides,
-            );
-        }
-        error
-    })?;
+    let (shared_overrides, overrides_everywhere) =
+        nested_overrides::split_shared(&nested, &overrides);
+    let (resolution, (records, candidate_exclusions)) =
+        nested_overrides::settle(&nested, |active| {
+            resolution::resolve_with_preferences(
+                &roots,
+                |parent, dependency| registry_config.registry_for_dependency(parent, dependency),
+                &overrides_everywhere,
+                |registry, name| {
+                    let mut records = fetch_records(registry, name)?;
+                    for record in &mut records {
+                        nested_overrides::apply(record, &shared_overrides, active);
+                    }
+                    Ok(records)
+                },
+                &preferred,
+                seed.iter()
+                    .cloned()
+                    .map(|mut record| {
+                        nested_overrides::apply(&mut record, &shared_overrides, active);
+                        record
+                    })
+                    .collect(),
+                registry_config.organization_exceptions(),
+                |resolution, records| sources.review(resolution, records),
+                |fetched| progress(crate::application::install::Progress::Metadata(fetched)),
+                |selected| {
+                    let candidates = selected
+                        .into_iter()
+                        .map(|(source, name, version)| Candidate {
+                            locked: locked_names.contains(&(
+                                source.clone(),
+                                name.clone(),
+                                version.clone(),
+                            )),
+                            source,
+                            name,
+                            version,
+                        })
+                        .collect();
+                    let refused = registry_config.malware_check().refused(
+                        registry_config,
+                        candidates,
+                        evidence,
+                    )?;
+                    Ok(refused
+                        .into_iter()
+                        .map(|finding| (NPM.to_owned(), finding.package, finding.version))
+                        .collect())
+                },
+            )
+            .map(|(resolution, records, exclusions)| (resolution, (records, exclusions)))
+        })
+        .map_err(|mut error| {
+            if let Some(context) = &mut error.diagnostic {
+                context.locate_requirements(&declarations);
+                resolution::locate_override_requirements(
+                    context,
+                    &declarations,
+                    manifest,
+                    &project.join("package.json"),
+                    &overrides,
+                );
+            }
+            error
+        })?;
     resolving.set(false);
     validate_workspace_peer_providers(
         &workspace_peer_dependencies,
