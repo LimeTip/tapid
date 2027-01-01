@@ -180,6 +180,8 @@ impl Workspace {
         }
         paths = paths
             .into_iter()
+            // An excluded folder may hold anything, such as a broken test fixture.
+            .filter(|path| !is_excluded(&project_dir, path, &excluded))
             .map(|path| {
                 let read_error = |message| crate::WorkspaceError::ManifestRead {
                     path: path.clone(),
@@ -203,7 +205,8 @@ impl Workspace {
             .collect::<Result<Vec<_>, _>>()?;
         paths.sort();
         paths.dedup();
-        // pnpm lists the root as `.`; it is the workspace, not a member of it.
+        // pnpm lists the root as `.`; it is the workspace, not a member of it. Exclusions
+        // apply again because a symlink can lead to an excluded folder.
         paths.retain(|path| *path != root_path && !is_excluded(&project_dir, path, &excluded));
         let mut members = Vec::new();
         let mut names = BTreeSet::new();
@@ -1004,6 +1007,27 @@ mod tests {
     use proptest::prelude::*;
     use std::{fs, path::Path};
     use tapid_test_support::TempProject;
+
+    #[test]
+    fn an_excluded_folder_is_not_validated() {
+        let project = TempProject::new("workspace-excluded-invalid").unwrap();
+        for (path, text) in [
+            (
+                "package.json",
+                r#"{"name":"root","version":"1.0.0","workspaces":["packages/**","!**/fixtures/**"]}"#,
+            ),
+            (
+                "packages/a/package.json",
+                r#"{"name":"a","version":"1.0.0"}"#,
+            ),
+            // The fixture's `package.json` is a directory.
+            ("packages/a/fixtures/odd/package.json/file", ""),
+        ] {
+            project.write(path, text.as_bytes()).unwrap();
+        }
+        let workspace = Workspace::discover(project.path()).unwrap();
+        assert_eq!(workspace.members().len(), 1);
+    }
 
     #[test]
     fn bounded_discovery_counts_entries_without_manifests_and_across_patterns() {

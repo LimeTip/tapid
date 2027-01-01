@@ -1892,3 +1892,33 @@ fn npm_import_nonstandard_archive_root_installs_and_replays() {
         assert_eq!(fs::read(project.path().join("tapid.lock")).unwrap(), lock);
     }
 }
+
+#[test]
+fn npm_import_keeps_the_path_of_the_registry_it_was_made_for() {
+    let project = reference_project("npm-import-registry-path");
+    let route = |path: &str| {
+        let config = format!("[registries.default]\nurl = \"https://registry.npmjs.org/{path}\"\n");
+        project.write("tapid.toml", config.as_bytes()).unwrap();
+    };
+    route("registry-a");
+    let imported = invoke(&project, &["import-package-lock", "package-lock.json"]);
+    assert!(imported.status.success(), "{imported:?}");
+    let store = project.path().join("store");
+    let install = [
+        "install",
+        "--frozen",
+        "--offline",
+        "--store-dir",
+        store.to_str().unwrap(),
+    ];
+
+    // The route is accepted, and the install stops later for lack of stored packages.
+    let same = invoke(&project, &install);
+    assert!(!String::from_utf8_lossy(&same.stderr).contains("registry identity mismatch"));
+
+    route("registry-b");
+    let other = invoke(&project, &install);
+    assert!(!other.status.success());
+    let message = String::from_utf8_lossy(&other.stderr);
+    assert!(message.contains("registry identity mismatch"), "{message}");
+}

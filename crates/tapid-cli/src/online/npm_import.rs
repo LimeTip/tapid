@@ -36,10 +36,9 @@ pub(crate) fn fetch_imported(
     imported
         .validate_workspace_manifests(&imported_workspace_manifests(project, &workspace)?)
         .map_err(|e| OperationalError::new(ErrorKind::LockManifestMismatch, e.to_string()))?;
-    let mut graph = imported
+    let graph = imported
         .graph()
         .map_err(|e| OperationalError::new(ErrorKind::Lockfile, e.to_string()))?;
-    registry_config.adopt_registry_paths(&mut graph)?;
     let selected = graph
         .selected_paths(std::env::consts::OS, std::env::consts::ARCH, current_libc())
         .map_err(|e| OperationalError::new(ErrorKind::Lockfile, e.to_string()))?;

@@ -563,28 +563,26 @@ impl RegistryConfig {
     }
 
     /// An npm lockfile records tarball addresses, which show only the host of a registry
-    /// that has a path. Name the configured registry where that host is the same.
-    pub(crate) fn adopt_registry_paths(
+    /// that has a path. Record the configured registry where that host is the same.
+    pub(crate) fn record_registry_paths(
         &self,
-        graph: &mut std::sync::Arc<tapid_lockfile::ImportedNpmGraph>,
+        lock: &mut tapid_lockfile::ImportedNpmLockfile,
     ) -> Result<(), OperationalError> {
-        let mut adopted = Vec::new();
+        let graph = lock
+            .graph()
+            .map_err(|e| OperationalError::from_source(ErrorKind::Lockfile, e))?;
+        let mut registries = BTreeMap::new();
         for (path, package) in &graph.packages {
             let configured = self
                 .origin_for_name(&package.name)
                 .map_err(|e| OperationalError::new(ErrorKind::RegistryConfiguration, e))?;
             if configured.path().is_some() && configured.host_origin() == package.registry.as_str()
             {
-                adopted.push((path.clone(), configured));
+                registries.insert(path.clone(), configured);
             }
         }
-        if !adopted.is_empty() {
-            let graph = std::sync::Arc::make_mut(graph);
-            for (path, configured) in adopted {
-                graph.packages.get_mut(&path).expect("listed path").registry = configured;
-            }
-        }
-        Ok(())
+        lock.record_registries(registries)
+            .map_err(|e| OperationalError::from_source(ErrorKind::Lockfile, e))
     }
 
     pub(crate) fn registry_for_dependency(
@@ -1112,20 +1110,24 @@ environment=['ACME_TOKEN']
             "node_modules/@b/tool":{"version":"1.0.0","integrity":integrity,
                 "resolved":"https://other.example/@b/tool/-/tool-1.0.0.tgz"}
         }});
-        let mut graph = tapid_lockfile::ImportedNpmLockfile::import(
+        let mut lock = tapid_lockfile::ImportedNpmLockfile::import(
             &lock.to_string(),
             &manifest.to_string(),
             DIGEST,
         )
-        .unwrap()
-        .graph()
         .unwrap();
         let config = RegistryConfig::from_toml(
             "[registries.'@a']\nurl='https://gitlab.example/api/v4/packages/npm'\n[registries.'@b']\nurl='https://gitlab.example/npm'\n",
         )
         .unwrap();
 
-        config.adopt_registry_paths(&mut graph).unwrap();
+        config.record_registry_paths(&mut lock).unwrap();
+        // The saved lock names the registry itself, whatever is configured later.
+        let saved = lock.to_json().unwrap();
+        let graph = tapid_lockfile::ImportedNpmLockfile::from_json(&saved)
+            .unwrap()
+            .graph()
+            .unwrap();
 
         assert_eq!(
             graph.packages["node_modules/@a/tool"].registry.as_str(),
@@ -1136,5 +1138,10 @@ environment=['ACME_TOKEN']
             graph.packages["node_modules/@b/tool"].registry.as_str(),
             "https://other.example"
         );
+        let moved = saved.replace(
+            "https://gitlab.example/api/v4/packages/npm",
+            "https://attacker.example/npm",
+        );
+        assert!(tapid_lockfile::ImportedNpmLockfile::from_json(&moved).is_err());
     }
 }

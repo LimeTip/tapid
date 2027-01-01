@@ -23,6 +23,10 @@ pub struct ImportedNpmLockfile {
     graph: std::sync::OnceLock<std::sync::Arc<ImportedNpmGraph>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     workspace_manifest_digests: BTreeMap<String, String>,
+    /// Registries with a path, by placement. npm records only tarball addresses, which
+    /// do not show that path.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    registries: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     verified_trees: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -58,14 +62,14 @@ pub struct ImportedNpmPackage {
 }
 
 /// Registry entry points for one project manifest, with npm optional overrides.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ImportedNpmEntryPoints {
     pub dependencies: BTreeMap<String, String>,
     pub optional_dependencies: BTreeSet<String>,
 }
 
 /// Validated npm placement graph; edges target paths, never newly resolved versions.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ImportedNpmGraph {
     /// Root-relative local targets and their selected npm manifest fields.
     pub workspaces: BTreeMap<String, Value>,
@@ -92,6 +96,7 @@ impl ImportedNpmLockfile {
             npm_lock,
             graph: std::sync::OnceLock::from(std::sync::Arc::new(graph)),
             workspace_manifest_digests: BTreeMap::new(),
+            registries: BTreeMap::new(),
             verified_trees: BTreeMap::new(),
             verified_artifacts: BTreeMap::new(),
         })
@@ -216,7 +221,8 @@ impl ImportedNpmLockfile {
         if let Some(graph) = self.graph.get() {
             return Ok(graph.clone());
         }
-        let graph = parse::graph(&self.npm_lock)?;
+        let mut graph = parse::graph(&self.npm_lock)?;
+        apply_registries(&mut graph, &self.registries)?;
         let _ = self.graph.set(std::sync::Arc::new(graph));
         Ok(self
             .graph
@@ -224,6 +230,23 @@ impl ImportedNpmLockfile {
             .expect("validated graph was initialized")
             .clone())
     }
+    /// Record the registry, which has a path, that each given placement was selected from.
+    /// Its origin must be the one that the npm lock records for the package.
+    pub fn record_registries(
+        &mut self,
+        registries: BTreeMap<String, tapid_core::RegistryOrigin>,
+    ) -> Result<(), NpmImportError> {
+        let registries = registries
+            .into_iter()
+            .map(|(path, registry)| (path, registry.to_string()))
+            .collect();
+        let mut graph = parse::graph(&self.npm_lock)?;
+        apply_registries(&mut graph, &registries)?;
+        self.registries = registries;
+        self.graph = std::sync::OnceLock::from(std::sync::Arc::new(graph));
+        Ok(())
+    }
+
     pub fn root_manifest_digest(&self) -> &str {
         &self.root_manifest_digest
     }
@@ -316,6 +339,30 @@ impl ImportedNpmLockfile {
         self.verified_artifacts.extend(validated);
         Ok(())
     }
+}
+
+fn apply_registries(
+    graph: &mut ImportedNpmGraph,
+    registries: &BTreeMap<String, String>,
+) -> Result<(), NpmImportError> {
+    for (path, registry) in registries {
+        let invalid = |reason: &str| parse::error("/registries", path, "registry", reason);
+        let package = graph
+            .packages
+            .get_mut(path)
+            .ok_or_else(|| invalid("unknown package placement"))?;
+        let parsed = registry
+            .parse::<tapid_core::RegistryOrigin>()
+            .map_err(|error| invalid(&error.to_string()))?;
+        if parsed.as_str() != registry
+            || parsed.path().is_none()
+            || parsed.host_origin() != package.registry.as_str()
+        {
+            return Err(invalid("does not match the imported artifact selection"));
+        }
+        package.registry = parsed;
+    }
+    Ok(())
 }
 
 impl ImportedNpmGraph {
