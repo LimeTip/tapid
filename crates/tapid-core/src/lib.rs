@@ -175,7 +175,8 @@ impl RegistryOrigin {
 /// A path is part of the identity, so every registry has only one accepted spelling.
 fn registry_path<'a>(value: &'a str, parsed: &url::Url) -> Option<&'a str> {
     let written = value.splitn(4, '/').nth(3).unwrap_or_default();
-    if written.bytes().all(|byte| byte == b'/') {
+    // `https:host/a` has a path that is not where `written` looks for it.
+    if written.bytes().all(|byte| byte == b'/') && parsed.path().bytes().all(|byte| byte == b'/') {
         return Some("");
     }
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~%/".contains(&byte);
@@ -601,6 +602,9 @@ mod tests {
             "a#b",
         ] {
             let value = format!("https://gitlab.example/{path}");
+            assert!(value.parse::<RegistryOrigin>().is_err(), "{value}");
+        }
+        for value in ["https:gitlab.example/a", "https:/gitlab.example/a"] {
             assert!(value.parse::<RegistryOrigin>().is_err(), "{value}");
         }
     }

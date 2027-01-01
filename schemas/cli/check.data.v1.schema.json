@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://tapid.dev/schemas/cli/check.data.v1.schema.json",
   "title": "`data` of `tapid --json check`",
-  "description": "An empty list or a zero is not a clean result for a rule that `rules` does not report as `evaluated`. `vulnerable` is null when advisories were not evaluated, and `not_checked` is null without --online. A checked lockfile has `packages`, `blocked`, `vulnerable` and `not_checked`; a failed one has `error` instead.",
+  "description": "An empty list or a zero is not a clean result for a rule that `rules` does not report as `evaluated`. `vulnerable` is null when advisories were not evaluated, and `not_checked` is null without --online. A checked lockfile has `packages`, `blocked`, `vulnerable` and `not_checked`; a failed one has `error` instead. Results of v0.1.0 and earlier have no `excepted`.",
   "type": "object",
-  "required": ["lockfiles", "blocked", "vulnerable", "excepted", "rules"],
+  "required": ["lockfiles", "blocked", "vulnerable", "rules"],
   "properties": {
     "lockfiles": {"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/checked"}, {"$ref": "#/$defs/failed"}]}},
     "blocked": {"type": "integer", "minimum": 0},
@@ -19,8 +19,8 @@
       "path": {"type": "string"},
       "status": {"const": "checked"},
       "packages": {"type": "integer", "minimum": 0},
-      "blocked": {"type": "array", "items": {"type": "object", "required": ["package", "version", "reasons", "excepted"], "properties": {"package": {"type": "string"}, "version": {"type": ["string", "null"]}, "reasons": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}}, "excepted": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}}}}},
-      "vulnerable": {"type": ["array", "null"], "items": {"type": "object", "required": ["package", "version", "advisories"], "properties": {"package": {"type": "string"}, "version": {"type": ["string", "null"]}, "advisories": {"type": "array", "items": {"type": "object", "required": ["id", "classification", "severity", "summary", "fixed_versions", "excepted"], "properties": {"id": {"type": "string"}, "classification": {"enum": ["advisory", "reported_malware"]}, "severity": {"type": ["string", "null"]}, "summary": {"type": ["string", "null"]}, "fixed_versions": {"type": "array", "items": {"type": "string"}}, "excepted": {"type": "boolean"}}}}}}},
+      "blocked": {"type": "array", "items": {"type": "object", "required": ["package", "version", "reasons"], "properties": {"package": {"type": "string"}, "version": {"type": ["string", "null"]}, "reasons": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}}, "excepted": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}}}}},
+      "vulnerable": {"type": ["array", "null"], "items": {"type": "object", "required": ["package", "version", "advisories"], "properties": {"package": {"type": "string"}, "version": {"type": ["string", "null"]}, "advisories": {"type": "array", "items": {"type": "object", "required": ["id", "classification", "severity", "summary", "fixed_versions"], "properties": {"id": {"type": "string"}, "classification": {"enum": ["advisory", "reported_malware"]}, "severity": {"type": ["string", "null"]}, "summary": {"type": ["string", "null"]}, "fixed_versions": {"type": "array", "items": {"type": "string"}}, "excepted": {"type": "boolean"}}}}}}},
       "not_checked": {"type": ["array", "null"], "items": {"type": "object", "required": ["package", "version", "reason"], "properties": {"package": {"type": "string"}, "version": {"type": ["string", "null"]}, "reason": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}}}}
     }}
   }

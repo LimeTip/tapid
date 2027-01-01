@@ -345,6 +345,10 @@ struct ConfigDocument {
     _security: Option<toml::Value>,
     #[serde(default, rename = "registries")]
     _registries: Option<toml::Value>,
+    #[serde(default, rename = "policy")]
+    _policy: Option<toml::Value>,
+    #[serde(default, rename = "check")]
+    _check: Option<toml::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]

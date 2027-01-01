@@ -8,7 +8,7 @@ use tapid_core::RegistryOrigin;
 /// A file that cannot be read safely, such as a symlink, counts as absent, so the
 /// stricter default applies.
 pub(crate) fn legacy_peer_deps(project: &Path) -> bool {
-    settings(&read(project))
+    settings(&read(project).unwrap_or_default())
         .rfind(|(key, _)| *key == "legacy-peer-deps")
         .is_some_and(|(_, value)| value == "true")
 }
@@ -17,9 +17,16 @@ pub(crate) fn legacy_peer_deps(project: &Path) -> bool {
 ///
 /// Without these a private package would be looked up on the public registry, where
 /// anyone can publish its name if the scope is free. Only addresses are read, never
-/// the credentials that npm keeps in the same file.
-pub(crate) fn scope_registries(project: &Path) -> BTreeMap<String, Result<RegistryOrigin, String>> {
-    settings(&read(project))
+/// the credentials that npm keeps in the same file. For the same reason a file that
+/// exists but cannot be read is an error.
+pub(crate) fn scope_registries(
+    project: &Path,
+) -> Result<BTreeMap<String, Result<RegistryOrigin, String>>, String> {
+    let text = read(project).map_err(|()| {
+        ".npmrc must be a readable regular file no larger than 1 MiB, because it can name the registries of scopes"
+            .to_owned()
+    })?;
+    Ok(settings(&text)
         .filter_map(|(key, value)| {
             let scope = key.strip_suffix(":registry")?;
             let registry = value.parse().map_err(|_| {
@@ -29,13 +36,19 @@ pub(crate) fn scope_registries(project: &Path) -> BTreeMap<String, Result<Regist
             });
             Some((scope.to_owned(), registry))
         })
-        .collect()
+        .collect())
 }
 
-fn read(project: &Path) -> String {
-    crate::filesystem::read::read_bounded_file(&project.join(".npmrc"), 1024 * 1024)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
+/// The text of `.npmrc`, which is empty when there is no such file.
+fn read(project: &Path) -> Result<String, ()> {
+    use crate::filesystem::read::{ReadError, read_bounded_file};
+    match read_bounded_file(&project.join(".npmrc"), 1024 * 1024) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(ReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(String::new())
+        }
+        Err(_) => Err(()),
+    }
 }
 
 /// Keys and values in file order. A later line wins over an earlier one.
@@ -87,7 +100,7 @@ mod tests {
                 [section]\n@late:registry=https://late.example\n",
             )
             .unwrap();
-        let scopes = scope_registries(project.path());
+        let scopes = scope_registries(project.path()).unwrap();
         assert_eq!(
             scopes.keys().collect::<Vec<_>>(),
             ["@env", "@group", "@plain"]

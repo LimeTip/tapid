@@ -164,6 +164,7 @@ impl Inputs {
         )
         .map_err(|_| changed())?;
         if workspace.root() != self.workspace.root()
+            || workspace.linked_folders() != self.workspace.linked_folders()
             || workspace
                 .members()
                 .iter()

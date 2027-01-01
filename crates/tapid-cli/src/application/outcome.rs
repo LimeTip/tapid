@@ -552,10 +552,15 @@ impl fmt::Display for Warning {
             return write!(f, "update graph change for {package}: {reason}");
         }
         if let Self::LinkedFolderMissing { package, folder } = self {
+            // package.json wrote this path.
+            let folder = folder
+                .to_string_lossy()
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect::<String>();
             return write!(
                 f,
-                "'{package}' is linked to {}, which does not exist; the link works once something creates that folder",
-                folder.display()
+                "'{package}' is linked to {folder}, which does not exist; the link works once something creates that folder"
             );
         }
         if let Self::DependencyLifecycleDiscoveryFailed { package } = self {
@@ -711,6 +716,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_linked_folder_path_cannot_control_the_terminal() {
+        let warning = Warning::LinkedFolderMissing {
+            package: "tool".parse().unwrap(),
+            folder: "/tmp/\u{1b}[2J\nerror".into(),
+        };
+        assert!(warning.to_string().contains("linked to /tmp/[2Jerror,"));
+    }
 
     #[test]
     fn credential_bearing_urls_are_redacted_in_display_and_debug() {

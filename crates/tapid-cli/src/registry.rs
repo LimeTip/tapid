@@ -414,7 +414,7 @@ impl RegistryConfig {
                 Err(crate::filesystem::read::ReadError::Io(error))
                     if error.kind() == std::io::ErrorKind::NotFound =>
                 {
-                    return Self::parse("").map(|config| config.with_npmrc(project));
+                    return Self::parse("").and_then(|config| config.with_npmrc(project));
                 }
                 Err(crate::filesystem::read::ReadError::CapacityExceeded) => {
                     return Err(
@@ -426,16 +426,16 @@ impl RegistryConfig {
                     return Err(format!("cannot read registry configuration: {error}"));
                 }
             };
-        Self::parse_toml_bytes(&input).map(|config| config.with_npmrc(project))
+        Self::parse_toml_bytes(&input).and_then(|config| config.with_npmrc(project))
     }
 
     /// Adds the scopes that only `.npmrc` routes. `tapid.toml` wins: once it routes a
     /// scope, or every package through `default`, `.npmrc` does not change that.
-    fn with_npmrc(mut self, project: &std::path::Path) -> Self {
+    fn with_npmrc(mut self, project: &std::path::Path) -> Result<Self, String> {
         if self.routes.contains_key("default") {
-            return self;
+            return Ok(self);
         }
-        for (scope, registry) in crate::npmrc::scope_registries(project) {
+        for (scope, registry) in crate::npmrc::scope_registries(project)? {
             if !valid_scope(&scope) || self.routes.contains_key(&scope) {
                 continue;
             }
@@ -452,7 +452,7 @@ impl RegistryConfig {
                 }
             }
         }
-        self
+        Ok(self)
     }
 
     pub(crate) fn parse_toml_bytes(input: &[u8]) -> Result<Self, String> {
@@ -1143,5 +1143,28 @@ environment=['ACME_TOKEN']
             "https://attacker.example/npm",
         );
         assert!(tapid_lockfile::ImportedNpmLockfile::from_json(&moved).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_npmrc_stops_instead_of_using_the_public_registry() {
+        let project = tapid_test_support::TempProject::new("npmrc-unreadable").unwrap();
+        std::fs::create_dir(project.path().join(".npmrc")).unwrap();
+        let error = RegistryConfig::load(project.path()).unwrap_err();
+        assert!(error.contains(".npmrc"), "{error}");
+        // `default` routes every package, so `.npmrc` does not matter then.
+        project
+            .write(
+                "tapid.toml",
+                b"[registries.default]\nurl='https://mirror.example'\n",
+            )
+            .unwrap();
+        RegistryConfig::load(project.path()).unwrap();
+    }
+
+    #[test]
+    fn the_run_configuration_accepts_every_table_of_tapid_toml() {
+        let config = b"[run.scripts.build]\nnetwork=false\n[registries.default]\nurl='https://mirror.example'\n[policy.malware]\nmode='enforce'\n[[check.exceptions]]\npackage='esbuild'\nversion='0.27.2'\nfinding='INSTALL_SCRIPT'\nreason='Reviewed'\nexpires='2999-01-01T00:00:00Z'\n";
+        RegistryConfig::parse_toml_bytes(config).unwrap();
+        tapid_runner::RunConfig::parse_toml_bytes(config).unwrap();
     }
 }

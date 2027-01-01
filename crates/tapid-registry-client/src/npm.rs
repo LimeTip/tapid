@@ -383,6 +383,7 @@ pub(super) fn parse_npm_object(
     })?;
     let mut artifacts = Vec::new();
     let mut undeclared_integrity = false;
+    let mut declared_integrity = false;
     for (key, value) in versions {
         let Ok(version) = key.parse::<PackageVersion>() else {
             continue;
@@ -427,6 +428,7 @@ pub(super) fn parse_npm_object(
                 continue;
             }
             Some(value) => {
+                declared_integrity = true;
                 let value = value.as_str().ok_or_else(|| {
                     RegistryClientError::Metadata(MetadataError::InvalidIntegrity(key.clone()))
                 })?;
@@ -520,7 +522,7 @@ pub(super) fn parse_npm_object(
             registry_kind: RegistryKind::Npm,
         });
     }
-    if artifacts.is_empty() && undeclared_integrity {
+    if undeclared_integrity && !declared_integrity {
         return Err(RegistryClientError::Metadata(
             MetadataError::UndeclaredIntegrity(name.to_string()),
         ));
@@ -1479,6 +1481,21 @@ mod tests {
                 MetadataError::UndeclaredIntegrity(name)
             )) if name == "@org/foo"
         ));
+
+        // Another version has a digest, and only its platform metadata excludes it.
+        let integrity = format!("sha512-{}==", "A".repeat(86));
+        let mixed = body.replacen(
+            r#""versions":{"#,
+            &format!(
+                r#""versions":{{"2.0.0":{{"name":"@org/foo","version":"2.0.0","os":5,"dist":{{"integrity":"{integrity}","tarball":"{tarball}"}}}},"#
+            ),
+            1,
+        );
+        let origin: RegistryOrigin = "https://gitlab.com/api/v4/packages/npm".parse().unwrap();
+        let artifacts = NpmRegistry::new(fake(mixed.as_bytes(), url), origin)
+            .fetch("@org/foo")
+            .unwrap();
+        assert!(artifacts.is_empty());
     }
 
     #[test]

@@ -314,7 +314,8 @@ A dependency declared as `catalog:` or `catalog:<name>` takes its range from the
 project's catalogs: `catalog` and `catalogs` in `pnpm-workspace.yaml`, in Yarn's
 `.yarnrc.yml`, or in `package.json` and its `workspaces` object, where Bun keeps them. A
 missing entry is an error. `tapid.lock` records the selected versions, and a changed
-catalog entry counts as a changed declaration. Tapid keeps `catalog:` references in
+range that excludes the locked version needs a new resolution. Changing an entry to a
+tag, such as `next`, takes effect with `tapid update`. Tapid keeps `catalog:` references in
 `package.json` but does not edit the catalogs.
 
 ## npm scoped registries

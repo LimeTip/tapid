@@ -205,9 +205,8 @@ impl Workspace {
             .collect::<Result<Vec<_>, _>>()?;
         paths.sort();
         paths.dedup();
-        // pnpm lists the root as `.`; it is the workspace, not a member of it. Exclusions
-        // apply again because a symlink can lead to an excluded folder.
-        paths.retain(|path| *path != root_path && !is_excluded(&project_dir, path, &excluded));
+        // pnpm lists the root as `.`; it is the workspace, not a member of it.
+        paths.retain(|path| *path != root_path);
         let mut members = Vec::new();
         let mut names = BTreeSet::new();
         if root.name_declared {
@@ -225,7 +224,7 @@ impl Workspace {
                     Folder::Member(manifest) => manifest,
                     Folder::Linked(directory) => {
                         let version = if directory == project_dir {
-                            Some(root.version().clone())
+                            declared_version(&root)
                         } else {
                             linked_version(&directory)?
                         };
@@ -542,7 +541,11 @@ fn linked_version(directory: &Path) -> Result<Option<PackageVersion>, crate::Wor
             diagnostic: Box::new(error.diagnostic(&text)),
             error: Box::new(error),
         })?;
-    Ok(Some(manifest.version().clone()))
+    Ok(declared_version(&manifest))
+}
+
+fn declared_version(manifest: &PackageManifest) -> Option<PackageVersion> {
+    manifest.version_declared.then(|| manifest.version())
 }
 
 fn contained_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
@@ -907,8 +910,14 @@ fn expand_pattern_bounded(
     expansion_step(remaining)?;
     let names = pattern_components(pattern)?;
     let mut paths = vec![root.to_path_buf()];
+    let mut below_globstar = false;
     for name in &names {
         expansion_step(remaining)?;
+        if below_globstar {
+            // Below `**`, most directories do not have the next name, or have a file there.
+            paths.retain(|path| path.is_dir());
+        }
+        below_globstar |= name == "**";
         if name == "**" {
             for path in &paths {
                 if path.exists() {
@@ -919,11 +928,7 @@ fn expand_pattern_bounded(
         } else if name.contains('*') {
             let mut next = Vec::new();
             for path in paths {
-                // Below `**`, most directories do not have the next name.
-                if names.iter().any(|name| name == "**") && !path.exists() {
-                    continue;
-                }
-                let path = contained_path(root, &path)?;
+                contained_path(root, &path)?;
                 let entries = fs::read_dir(&path).map_err(|error| {
                     format!(
                         "cannot read workspace directory {}: {error}",
@@ -961,7 +966,9 @@ fn expand_pattern_bounded(
                     } else if !file_type.is_dir() {
                         continue;
                     }
-                    next.push(contained_path(root, &candidate)?);
+                    contained_path(root, &candidate)?;
+                    // Keep the declared path, which exclusions are matched against.
+                    next.push(candidate);
                 }
             }
             paths = next;
@@ -971,6 +978,9 @@ fn expand_pattern_bounded(
                 path.push(name);
             }
         }
+    }
+    if below_globstar {
+        paths.retain(|path| path.is_dir());
     }
     let mut manifests = Vec::new();
     for path in paths {
@@ -1027,6 +1037,80 @@ mod tests {
         }
         let workspace = Workspace::discover(project.path()).unwrap();
         assert_eq!(workspace.members().len(), 1);
+    }
+
+    #[test]
+    fn files_named_like_a_part_of_a_recursive_pattern_are_skipped() {
+        for pattern in ["**/packages", "**/packages/*", "**/packages/**"] {
+            let project = TempProject::new("workspace-globstar-file").unwrap();
+            project
+                .write(
+                    "package.json",
+                    format!(r#"{{"name":"root","version":"1.0.0","workspaces":["{pattern}"]}}"#)
+                        .as_bytes(),
+                )
+                .unwrap();
+            project.write("docs/packages", b"a file").unwrap();
+            for path in ["apps/packages/package.json", "apps/packages/b/package.json"] {
+                let name = path.replace('/', "-");
+                project
+                    .write(path, format!(r#"{{"name":"{name}"}}"#).as_bytes())
+                    .unwrap();
+            }
+            let workspace = Workspace::discover(project.path()).unwrap();
+            assert!(!workspace.members().is_empty(), "{pattern}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exclusions_match_the_declared_path_of_a_linked_folder() {
+        let project = TempProject::new("workspace-excluded-link").unwrap();
+        project
+            .write(
+                "package.json",
+                br#"{"name":"root","version":"1.0.0","workspaces":["packages/*","!packages/member"]}"#,
+            )
+            .unwrap();
+        project
+            .write("real/member/package.json", br#"{"name":"member"}"#)
+            .unwrap();
+        fs::create_dir(project.path().join("packages")).unwrap();
+        std::os::unix::fs::symlink("../real/member", project.path().join("packages/member"))
+            .unwrap();
+        let workspace = Workspace::discover(project.path()).unwrap();
+        assert!(workspace.members().is_empty());
+
+        project
+            .write(
+                "package.json",
+                br#"{"name":"root","version":"1.0.0","workspaces":["groups/*/*","!groups/a/member"]}"#,
+            )
+            .unwrap();
+        fs::create_dir(project.path().join("groups")).unwrap();
+        std::os::unix::fs::symlink("../real", project.path().join("groups/a")).unwrap();
+        let workspace = Workspace::discover(project.path()).unwrap();
+        assert!(workspace.members().is_empty());
+    }
+
+    #[test]
+    fn a_linked_folder_without_a_version_has_none() {
+        let project = TempProject::new("workspace-folder-version").unwrap();
+        project
+            .write(
+                "app/package.json",
+                br#"{"name":"app","dependencies":{"app":"file:.","tool":"file:../tool"}}"#,
+            )
+            .unwrap();
+        project
+            .write("tool/package.json", br#"{"name":"tool"}"#)
+            .unwrap();
+        let workspace = Workspace::discover(&project.path().join("app")).unwrap();
+        let versions = workspace
+            .linked_folders()
+            .iter()
+            .map(|folder| folder.version());
+        assert_eq!(versions.collect::<Vec<_>>(), [None, None]);
     }
 
     #[test]
