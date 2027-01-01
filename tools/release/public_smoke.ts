@@ -22,6 +22,9 @@ type Options = { tag?: string; releaseId?: string; commit?: string; runnerSha: s
   expectedLatest?: { tag: string; commit: string }; expectedSelectedCommit?: string };
 type PublicFetch = (url: string, options: RequestInit) => Promise<Response>;
 type Clock = { now(): number; sleep(ms: number): Promise<void> };
+/** tapid.dev is built into releases up to 0.1.0, so its installers and records must keep working. */
+const SITES = [{ name: 'website', root: 'https://limetip.com/tapid' }, { name: 'old-website', root: 'https://tapid.dev' }];
+const DOCUMENTATION = 'https://help.limetip.com/tapid/';
 const systemClock: Clock = { now: Date.now, sleep: ms => new Promise(done => setTimeout(done, ms)) };
 /** GitHub limits anonymous API requests per address and hour, and hosted runners share addresses. */
 const RATE_LIMIT_BUDGET_MS = 61 * 60_000;
@@ -205,12 +208,12 @@ export async function verifyPublicInventory(identity: SmokeIdentity, directory: 
       if (release.assets.find(expected => expected.name === asset.name)?.size !== asset.size) throw Error(`public asset size mismatch: ${asset.name}`);
     }
     for (const route of [release.tag, ...(release.tag === identity.latest.tag ? ['latest'] : [])]) {
-      for (const [suffix, expected] of [['', record], ['.sig', signature]] as const) {
-        const path = join(root, `route-${route}${suffix}`);
-        const url = `https://tapid.dev/releases/v1/${route}.tsv${suffix}`;
+      for (const site of SITES) for (const [suffix, expected] of [['', record], ['.sig', signature]] as const) {
+        const path = join(root, `${site.name}-route-${route}${suffix}`);
+        const url = `${site.root}/releases/v1/${route}.tsv${suffix}`;
         await download(url, path, 256 * 1024, adapters.fetch);
         await adapters.onPublicUrl?.(url);
-        if (!(await readFile(path)).equals(expected)) throw Error(`stale or mismatched owned discovery: ${route}${suffix}`);
+        if (!(await readFile(path)).equals(expected)) throw Error(`stale or mismatched owned discovery: ${url}`);
       }
     }
     const generated = join(root, 'generated');
@@ -225,26 +228,25 @@ export async function verifyPublicInventory(identity: SmokeIdentity, directory: 
       if (release.assets.find(a => a.name === name)?.size !== result.size) throw Error(`public installer size mismatch: ${name}`);
       const canonical = await readFile(join(generated, name));
       if (!(await readFile(join(root, name))).equals(canonical)) throw Error(`generated installer mismatch: ${name}`);
-      if (release.tag === identity.latest.tag) {
-        const path = join(root, `website-${name}`);
-        const url = `https://tapid.dev/${name}`;
+      if (release.tag === identity.latest.tag) for (const site of SITES) {
+        const path = join(root, `${site.name}-${name}`);
+        const url = `${site.root}/${name}`;
         await download(url, path, 256 * 1024, adapters.fetch);
         await adapters.onPublicUrl?.(url);
-        if (!(await readFile(path)).equals(canonical)) throw Error(`website installer mismatch: ${name}`);
+        if (!(await readFile(path)).equals(canonical)) throw Error(`website installer mismatch: ${url}`);
       }
     }
   }
   // Website source is maintained outside this checkout. Discover release docs
   // from public navigation rather than guessing a deployment path.
   const homepage = join(directory, 'website.html');
-  await download('https://tapid.dev/', homepage, 2 * 1024 * 1024, adapters.fetch);
-  await adapters.onPublicUrl?.('https://tapid.dev/');
+  await download('https://limetip.com/tapid/', homepage, 2 * 1024 * 1024, adapters.fetch);
+  await adapters.onPublicUrl?.('https://limetip.com/tapid/');
   const html = await readFile(homepage, 'utf8');
-  const routes = [...new Set([...html.matchAll(/href="(\/docs\/releases\/[A-Za-z0-9/_-]+\/)"/g)].map(match => match[1]))];
+  const routes = [...new Set([...html.matchAll(/href="(https:\/\/help\.limetip\.com\/tapid\/releases\/[A-Za-z0-9/_-]+\/)["#]/g)].map(match => match[1]))];
   if (!routes.length || routes.length > 10) throw Error('missing or excessive public release documentation routes');
-  for (const [index, route] of routes.entries()) {
-    const url = new URL(route, 'https://tapid.dev').href;
-    if (new URL(url).origin !== 'https://tapid.dev') throw Error('unsafe public documentation route');
+  for (const [index, url] of routes.entries()) {
+    if (!new URL(url).href.startsWith(DOCUMENTATION)) throw Error('unsafe public documentation route');
     const path = join(directory, `documentation-${index}.html`);
     await download(url, path, 2 * 1024 * 1024, adapters.fetch);
     if (!/<(?:html|h1)\b/i.test(await readFile(path, 'utf8'))) throw Error('public release documentation is not HTML');

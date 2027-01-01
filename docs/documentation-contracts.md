@@ -88,7 +88,7 @@ this output assertion because they always reported reinstallation as an upgrade.
 
 These public installation and upgrade checks run on Linux daily, and on Linux,
 macOS and Windows for release/manual runs. Both tagged installers and the actual
-`https://tapid.dev/install.sh` and `.ps1` paths are tested. Before execution, each
+`https://limetip.com/tapid/install.sh` and `.ps1` paths are tested. Before execution, each
 public script must match its separately downloaded latest-tag script exactly,
 even when testing an older selected release. Public installers must also produce
 the same selected-version binary as the tagged installers; latest

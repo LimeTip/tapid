@@ -40,8 +40,8 @@ tapid --json capabilities        # machine facts; exit 0 means the report was pr
 tapid --json status              # local preflight; data.assessment: no_local_blockers | blocked
 ```
 
-1. **Install.** `curl -fsSL https://tapid.dev/install.sh | bash` on macOS and
-   Linux, `iwr -useb https://tapid.dev/install.ps1 | iex` on Windows. Done when
+1. **Install.** `curl -fsSL https://limetip.com/tapid/install.sh | bash` on macOS and
+   Linux, `iwr -useb https://limetip.com/tapid/install.ps1 | iex` on Windows. Done when
    `tapid --version` prints a version.
 2. **Probe the machine.** `capabilities` reports platform, libc, root, store
    path, proxy and CA-bundle variable names, and whether `tapid run` containment

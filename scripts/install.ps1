@@ -451,10 +451,10 @@ try {
         if ($env:TAPID_RELEASE_RECORD_URL) {
             $recordUrl = $env:TAPID_RELEASE_RECORD_URL
         } elseif ($Version -eq 'latest') {
-            $recordUrl = 'https://tapid.dev/releases/v1/latest.tsv'
+            $recordUrl = 'https://limetip.com/tapid/releases/v1/latest.tsv'
             $recordFallbackUrl = 'https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv'
         } else {
-            $recordUrl = "https://tapid.dev/releases/v1/v$Version.tsv"
+            $recordUrl = "https://limetip.com/tapid/releases/v1/v$Version.tsv"
             $recordFallbackUrl = "https://github.com/LimeTip/tapid/releases/download/v$Version/tapid-release-v1.tsv"
         }
         Assert-ReleaseHttpsUrl $recordUrl
@@ -469,7 +469,7 @@ try {
             # Validation failures from received data (Fail) are not outages.
             if (-not $recordFallbackUrl -or $_.Exception.Message -like 'tapid installer:*') { throw }
             Remove-Item -LiteralPath $recordPath, $signaturePath -Force -ErrorAction SilentlyContinue
-            Write-Warning 'tapid.dev was unreachable; using the signed release record from the GitHub release assets (github.com/LimeTip/tapid).'
+            Write-Warning 'limetip.com was unreachable; using the signed release record from the GitHub release assets (github.com/LimeTip/tapid).'
             Save-BoundedHttpsFile $recordFallbackUrl $recordPath $MAX_RECORD_BYTES
             Save-BoundedHttpsFile "$recordFallbackUrl.sig" $signaturePath $MAX_RECORD_BYTES
         }

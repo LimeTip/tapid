@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://tapid.dev">Website</a> ·
+  <a href="https://limetip.com/tapid/">Website</a> ·
   <a href="crates/tapid-cli/README.md">CLI guide</a> ·
   <a href="docs/compatibility.md">Compatibility</a> ·
   <a href="#contributing">Contribute</a>
@@ -25,7 +25,7 @@
 macOS and Linux:
 
 ```bash
-curl -fsSL https://tapid.dev/install.sh | bash
+curl -fsSL https://limetip.com/tapid/install.sh | bash
 ```
 
 If a release has no prebuilt binary for Apple Silicon, the same command builds it on your Mac. You do not need Rust: a temporary copy is downloaded and removed afterwards. Apple's Command Line Tools are required (`xcode-select --install`), and the build takes several minutes.
@@ -33,10 +33,10 @@ If a release has no prebuilt binary for Apple Silicon, the same command builds i
 Windows PowerShell:
 
 ```powershell
-iwr -useb https://tapid.dev/install.ps1 | iex
+iwr -useb https://limetip.com/tapid/install.ps1 | iex
 ```
 
-These install the latest published development release. On macOS and Linux, the installer adds `~/.local/bin` to PATH in your shell's startup files, so new terminals find `tapid`; it prints one line to run for the terminal you already have open. To leave startup files unchanged, use `curl -fsSL https://tapid.dev/install.sh | bash -s -- --no-modify-path`. On Windows, it adds `$HOME\.local\bin` to your user PATH, so `tapid` works in the same PowerShell window and in new ones. To leave PATH unchanged there, download the installer and run it with `-NoModifyPath`.
+These install the latest published release. On macOS and Linux, the installer adds `~/.local/bin` to PATH in your shell's startup files, so new terminals find `tapid`; it prints one line to run for the terminal you already have open. To leave startup files unchanged, use `curl -fsSL https://limetip.com/tapid/install.sh | bash -s -- --no-modify-path`. On Windows, it adds `$HOME\.local\bin` to your user PATH, so `tapid` works in the same PowerShell window and in new ones. To leave PATH unchanged there, download the installer and run it with `-NoModifyPath`.
 
 For specific versions, source builds, verification, upgrades, and uninstall instructions, see the [installation details](#installation-details). For release readiness, see [Development status](#development-status).
 
@@ -58,17 +58,17 @@ See the [CLI guide](crates/tapid-cli/README.md) for adding, removing, updating, 
 
 ## Evaluate an existing project
 
-Tapid releases are available for development and compatibility evaluation; production support has not been declared. It manages packages and lockfiles, not application execution: keep Node.js (or your existing runtime), build/test tools, and deployment workflow unchanged during evaluation. Start with the [supported compatibility subset](docs/compatibility.md), then follow the [existing-project npm lock migration and rollback guide](docs/npm-lockfile-import.md) in a disposable checkout. Keep the npm lock and known-good install path until your application passes its own checks; dependency lifecycle scripts are disabled by default. A successful import or fixture run is not a production-support claim.
+Tapid manages packages and lockfiles, not application execution: keep Node.js (or your existing runtime), build/test tools, and deployment workflow unchanged during evaluation. Start with the [supported compatibility subset](docs/compatibility.md), then follow the [existing-project npm lock migration and rollback guide](docs/npm-lockfile-import.md) in a disposable checkout. Keep the npm lock and known-good install path until your application passes its own checks; dependency lifecycle scripts are disabled by default. A successful import does not show that your application works.
 
 Standalone commands can use `tapid tool install <package>` without a project. Each tool has an isolated lock and dependency environment, with managed commands exposed from the reported bin directory. See the [tool workflow](crates/tapid-cli/README.md#standalone-cli-tools) for PATH setup, runtime requirements, and update/removal behavior.
 
 ## Development status
 
-Tapid is under active development. Releases are available for evaluation and compatibility testing; production support is not yet available. The current target is a bounded subset of the Node.js/npm ecosystem. Deno and Bun compatibility remains a future goal.
+Tapid can be used in production for the [supported subset](#supported-subset-and-limitations) of the Node.js/npm ecosystem. Features marked as experimental can still change. Deno and Bun are not covered.
 
 Download verification checks package bytes against registry-declared integrity. It does not authenticate publishers or detect malicious or vulnerable packages. Experimental `tapid run` is a separate Node.js-only script launcher with platform-specific containment limits.
 
-See the [supported subset and limitations](#supported-subset-and-limitations) and [production adoption gate](docs/production-adoption.md) before evaluating Tapid for a production project.
+See the [supported subset and limitations](#supported-subset-and-limitations) before you move a production project, and the [adoption checklist](docs/production-adoption.md) for testing it in staging and going back to npm.
 
 ## What Tapid manages
 
@@ -151,23 +151,23 @@ The non-fixture online path requests abbreviated npm install metadata and requir
 
 ## Installation details
 
-The public installers at `tapid.dev` install the latest published release:
+The public installers at `limetip.com` install the latest published release:
 
 ```bash
-curl -fsSL https://tapid.dev/install.sh | bash
+curl -fsSL https://limetip.com/tapid/install.sh | bash
 ```
 
 ```powershell
-iwr -useb https://tapid.dev/install.ps1 | iex
+iwr -useb https://limetip.com/tapid/install.ps1 | iex
 ```
 
 For contributor development, install a specific source ref instead:
 
 ```bash
-curl -fsSL https://tapid.dev/install.sh | bash -s -- --source-ref main
+curl -fsSL https://limetip.com/tapid/install.sh | bash -s -- --source-ref main
 ```
 
-The installer on tapid.dev can refuse releases older than the latest one. To install a specific release, use the installer published with it, for example:
+The installer on limetip.com can refuse releases older than the latest one. To install a specific release, use the installer published with it, for example:
 
 ```bash
 curl -fsSL https://github.com/LimeTip/tapid/releases/download/v0.0.20/install.sh | bash -s -- --version v0.0.20
@@ -177,7 +177,7 @@ On Windows, download the public installer when you need to review it or pass opt
 
 ```powershell
 $installer = Join-Path $env:TEMP "tapid-install.ps1"
-Invoke-WebRequest https://tapid.dev/install.ps1 -OutFile $installer
+Invoke-WebRequest https://limetip.com/tapid/install.ps1 -OutFile $installer
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -SourceRef main
 Remove-Item $installer
 ```
@@ -210,7 +210,7 @@ Windows uninstall:
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1
 ```
 
-The next-release installers and upgrade command, expected for 0.0.11, select immutable HTTPS archives through `https://tapid.dev/releases/v1/latest.tsv`. They verify the release record's size and SHA-256, require exactly the expected regular executable in the archive, and stage the destination before replacement. GitHub remains the initial archive host; the owned discovery address permits a future provider change. The [release-record contract](docs/release-record-v1.md) and [release runbook](docs/release-distribution.md) describe the coordinated first rollout. This source documentation does not establish that the new routes or release are public.
+The next-release installers and upgrade command, expected for 0.0.11, select immutable HTTPS archives through `https://limetip.com/tapid/releases/v1/latest.tsv`. They verify the release record's size and SHA-256, require exactly the expected regular executable in the archive, and stage the destination before replacement. GitHub remains the initial archive host; the owned discovery address permits a future provider change. The [release-record contract](docs/release-record-v1.md) and [release runbook](docs/release-distribution.md) describe the coordinated first rollout. This source documentation does not establish that the new routes or release are public.
 
 Use `tapid upgrade --dry-run` to inspect the selected release. The new default has no GitHub discovery fallback. Invalid received metadata or mismatched downloads fail; unavailable discovery can use local recovery while reporting that the latest release could not be checked. Verified identical executable bytes produce an already-up-to-date result without replacement. `--release-url` or `TAPID_RELEASE_RECORD_URL` selects another release record; explicit `--endpoint` retains the historical signed protocol. These HTTPS and checksum paths do not provide independent release authentication.
 
@@ -303,7 +303,7 @@ node --experimental-strip-types scripts/dev.ts test --manifest-path tests/integr
 git diff --check
 ```
 
-The workspace is under active development. Do not treat the current binary or registry behavior as a production package-management guarantee. Do not push, publish, or release from a documentation-only checkout.
+Do not push, publish, or release from a documentation-only checkout.
 
 ## Project direction
 

@@ -11,7 +11,7 @@ pub(crate) struct Args {
     /// Legacy signed discovery URL. Repeat to try endpoints in order; cannot be combined with --release-url.
     #[arg(long = "endpoint", value_name = "HTTPS_URL")]
     pub(crate) endpoints: Vec<String>,
-    /// Signed release record URL. Defaults to tapid.dev; TAPID_RELEASE_RECORD_URL overrides the default.
+    /// Signed release record URL. Defaults to limetip.com; TAPID_RELEASE_RECORD_URL overrides the default.
     #[arg(long, value_name = "HTTPS_URL", conflicts_with_all = ["endpoints", "keyring"])]
     pub(crate) release_url: Option<String>,
     /// Trusted release keyring JSON for controlled testing. Defaults to the embedded production keyring.
@@ -144,7 +144,7 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
             }
             if report.used_fallback {
                 println!(
-                    "Note: tapid.dev was unreachable; used the signed release record from the GitHub release assets (github.com/LimeTip/tapid). Signature and checksum verification are unchanged"
+                    "Note: limetip.com was unreachable; used the signed release record from the GitHub release assets (github.com/LimeTip/tapid). Signature and checksum verification are unchanged"
                 );
             }
             if report.recovered {

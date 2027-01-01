@@ -25,7 +25,7 @@ import { parseArgs } from "node:util";
 import { fixtureArchive } from "../tests/script-support.ts";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const discovery = "https://tapid.dev/releases/v1/latest.tsv";
+const discovery = "https://limetip.com/tapid/releases/v1/latest.tsv";
 const targets = [
   "aarch64-apple-darwin",
   "aarch64-pc-windows-msvc",
@@ -175,8 +175,8 @@ function release(
   const mapping: Record<string, string> = {
     [discovery]: record,
     [discovery + ".sig"]: signature,
-    [`https://tapid.dev/releases/v1/v${version}.tsv`]: record,
-    [`https://tapid.dev/releases/v1/v${version}.tsv.sig`]: signature,
+    [`https://limetip.com/tapid/releases/v1/v${version}.tsv`]: record,
+    [`https://limetip.com/tapid/releases/v1/v${version}.tsv.sig`]: signature,
   };
   for (const name of readdirSync(directory).filter((name) =>
     name.endsWith(".tar.gz"),

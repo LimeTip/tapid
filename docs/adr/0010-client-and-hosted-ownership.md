@@ -10,7 +10,7 @@ evidence-verification rules, their limitations, and the conformance fixtures. Th
 that contract. The client builds, tests, and runs its local operations without
 private source, credentials, an account, or a running service.
 
-The hosted portal at `app.tapid.dev` is a separate application. It uses the public
+The hosted portal at `app.limetip.com` is a separate application. It uses the public
 contracts at reviewed versions. Accounts and organizations belong to it, and CLI and
 CI access uses scoped credentials rather than browser cookies.
 

@@ -176,16 +176,17 @@ test('public inventory binds generated records, checksums, discovery and install
     await renderInstallers(fixture, '1.2.3', base, templates);
     const bytes = new Map<string, Buffer>();
     for (const name of expectedAssets('v1.2.3')) bytes.set(`${base}/${name}`, await readFile(join(fixture, name)));
-    for (const route of ['v1.2.3', 'latest']) for (const suffix of ['', '.sig']) bytes.set(`https://tapid.dev/releases/v1/${route}.tsv${suffix}`, bytes.get(`${base}/tapid-release-v1.tsv${suffix}`)!);
-    for (const name of ['install.sh', 'install.ps1']) bytes.set(`https://tapid.dev/${name}`, bytes.get(`${base}/${name}`)!);
-    bytes.set('https://tapid.dev/', Buffer.from('<a href="/docs/releases/latest/">Releases</a>'));
-    bytes.set('https://tapid.dev/docs/releases/latest/', Buffer.from('<h1>Release documentation</h1>'));
+    for (const route of ['v1.2.3', 'latest']) for (const suffix of ['', '.sig']) for (const site of ['https://limetip.com/tapid', 'https://tapid.dev']) bytes.set(`${site}/releases/v1/${route}.tsv${suffix}`, bytes.get(`${base}/tapid-release-v1.tsv${suffix}`)!);
+    for (const name of ['install.sh', 'install.ps1']) for (const site of ['https://limetip.com/tapid', 'https://tapid.dev']) bytes.set(`${site}/${name}`, bytes.get(`${base}/${name}`)!);
+    bytes.set('https://limetip.com/tapid/', Buffer.from('<a href="https://help.limetip.com/tapid/releases/latest/">Releases</a>'));
+    bytes.set('https://help.limetip.com/tapid/releases/latest/', Buffer.from('<h1>Release documentation</h1>'));
     const metadata = release();
     metadata.assets = metadata.assets.map(asset => ({ ...asset, size: bytes.get(`${base}/${asset.name}`)!.length }));
     const identity = await capturePublicIdentity({ runnerSha: sha, run: '123/1', platforms: ['Linux'] }, transport(metadata).fetch);
     const scenarios: (string | undefined)[] = [undefined, `${base}/SHA256SUMS`, `${base}/tapid-release-v1.tsv`, `${base}/tapid-1.2.3-aarch64-apple-darwin.tar.gz`,
+      'https://limetip.com/tapid/releases/v1/latest.tsv', 'https://limetip.com/tapid/releases/v1/latest.tsv.sig',
       'https://tapid.dev/releases/v1/latest.tsv', 'https://tapid.dev/releases/v1/latest.tsv.sig',
-      `${base}/install.ps1`, 'https://tapid.dev/install.sh', 'https://tapid.dev/', 'https://tapid.dev/docs/releases/latest/'];
+      `${base}/install.ps1`, 'https://limetip.com/tapid/install.sh', 'https://tapid.dev/install.sh', 'https://limetip.com/tapid/', 'https://help.limetip.com/tapid/releases/latest/'];
     for (const corrupt of scenarios) {
       const output = await mkdtemp(join(tmpdir(), 'tapid-public-inventory-'));
       try {

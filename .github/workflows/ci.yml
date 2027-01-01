@@ -916,12 +916,12 @@ jobs:
           if ((Get-FileHash -Algorithm SHA256 $installed).Hash -ne $before) { throw 'rejected fixture changed the installed binary' }
           $requests = @(Get-Content -LiteralPath (Join-Path $fixture 'requests.txt'))
           $expectedRequests = @(
-            'https://tapid.dev/releases/v1/v1.2.3.tsv'
-            'https://tapid.dev/releases/v1/v1.2.3.tsv.sig'
+            'https://limetip.com/tapid/releases/v1/v1.2.3.tsv'
+            'https://limetip.com/tapid/releases/v1/v1.2.3.tsv.sig'
             "https://fixture.example/bootstrap/v1.0.0/tapid-1.0.0-$target.tar.gz"
             "https://gitlab.example/tapid/releases/v1.2.3/downloads/$archiveName"
-            'https://tapid.dev/releases/v1/v1.2.3.tsv'
-            'https://tapid.dev/releases/v1/v1.2.3.tsv.sig'
+            'https://limetip.com/tapid/releases/v1/v1.2.3.tsv'
+            'https://limetip.com/tapid/releases/v1/v1.2.3.tsv.sig'
             "https://fixture.example/bootstrap/v1.0.0/tapid-1.0.0-$target.tar.gz"
             "https://gitlab.example/tapid/releases/v1.2.3/downloads/$archiveName"
           )

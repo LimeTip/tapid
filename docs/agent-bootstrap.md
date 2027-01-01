@@ -29,7 +29,7 @@ PROJECT_DIR="agent-project-$TASK_ID"
 TAPID_HOME="$HOME/.local/share/tapid/$TAPID_VERSION/$TASK_ID"
 TAPID_BIN="$TAPID_HOME/bin"
 mkdir -p "$TAPID_BIN"
-curl -fsSL https://tapid.dev/install.sh -o "$TAPID_HOME/install.sh"
+curl -fsSL https://limetip.com/tapid/install.sh -o "$TAPID_HOME/install.sh"
 sh "$TAPID_HOME/install.sh" --version "$TAPID_VERSION" --install-dir "$TAPID_BIN"
 export PATH="$TAPID_BIN:$PATH"
 ACTUAL_VERSION="$(tapid --version)"
@@ -62,7 +62,7 @@ $taskId = [guid]::NewGuid().ToString('N')
 $installDir = Join-Path $HOME ".local\share\tapid\$version\$taskId"
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 $installer = Join-Path $installDir 'install.ps1'
-Invoke-WebRequest -Uri 'https://tapid.dev/install.ps1' -OutFile $installer
+Invoke-WebRequest -Uri 'https://limetip.com/tapid/install.ps1' -OutFile $installer
 & $installer -Version $version -InstallDir $installDir
 $env:Path = "$installDir;$env:Path"
 $actualVersion = (& (Join-Path $installDir 'tapid.exe') --version).Trim()

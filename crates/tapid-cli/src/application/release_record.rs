@@ -5,7 +5,7 @@ use tapid_release_client::Error;
 use tapid_signatures::{KeyRing, TrustEnvelope, digest};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-pub(super) const DEFAULT_URL: &str = "https://tapid.dev/releases/v1/latest.tsv";
+pub(super) const DEFAULT_URL: &str = "https://limetip.com/tapid/releases/v1/latest.tsv";
 /// The same signed record published as a GitHub release asset. Used only when
 /// `DEFAULT_URL` is unreachable; the signature check is identical.
 pub(super) const FALLBACK_URL: &str =

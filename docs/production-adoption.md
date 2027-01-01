@@ -1,14 +1,14 @@
 # Production adoption gate
 
-**Status: production support is not currently available.** Tapid is a package manager: it manages package selection, artifacts, `node_modules`, and lockfiles. It is not a runtime. Node executes Node.js applications; workerd executes Cloudflare Workers; Wrangler owns Workers development and deployment workflows. Tapid does not replace any of them. A green fixture, unit suite, one-machine install, or successful `tapid run` is not by itself production-support evidence.
+**Status: Tapid can be used in production from version 0.1.0, within the limits in [compatibility.md](compatibility.md).** This page is a stricter checklist for teams that want recorded evidence for one exact release and platform. No release has a complete evidence record yet, and the open items below are still open. Tapid is a package manager: it manages package selection, artifacts, `node_modules`, and lockfiles. It is not a runtime. Node executes Node.js applications; workerd executes Cloudflare Workers; Wrangler owns Workers development and deployment workflows. Tapid does not replace any of them. A green fixture, unit suite, one-machine install, or successful `tapid run` is not by itself production-support evidence.
 
 ## Support states
 
 - **Experimental:** exploratory behavior; interfaces and guarantees can change; not for production dependency management.
-- **Development:** a versioned build with documented behavior and regression checks, but one or more production gates below are absent. Use only in controlled non-production evaluation.
+- **Development:** a versioned build with documented behavior and regression checks, but one or more items below have no recorded evidence. Test it with your project before you rely on it.
 - **Production-supported:** an exact stable release and commit has a published, complete evidence record satisfying every applicable gate below. Support applies only to the listed feature/platform combinations, not to all npm projects or all uses of Tapid.
 
-The current project status is **development; production support pending**. No version/platform combination is promoted by this document. A release claim must name the exact version, full source commit, binary digest, supported feature set and platform tuple, evidence links, known limitations, and approval in the release record. Missing, stale, partial, or failed evidence means pending, not supported.
+No version/platform combination has a complete evidence record yet, so none is **Production-supported** in the sense of this page. A release claim must name the exact version, full source commit, binary digest, supported feature set and platform tuple, evidence links, known limitations, and approval in the release record. Missing, stale, partial, or failed evidence means pending, not supported.
 
 ## Release and support policy
 
@@ -20,7 +20,7 @@ Rollback means redeploying the previously approved application artifact with its
 
 ## Exact support matrix
 
-“Pending” means no production claim is permitted. An implementation, issue, CI job, or single local result is not sufficient. Support is feature-specific and must be re-attested for the exact release candidate.
+“Pending” means that the evidence is not recorded. An implementation, issue, CI job, or single local result is not sufficient. Support is feature-specific and must be re-attested for the exact release candidate.
 
 | Dimension | Production-supported scope today | Evidence required to change pending status |
 |---|---|---|
@@ -42,11 +42,11 @@ For the implementation scope and precise limitations, see [compatibility.md](com
 
 ## Gate status
 
-Status of each gate as of the evidence below. “Open” means no production claim is permitted. This table records what automation can establish; it promotes nothing.
+Status of each gate as of the evidence below. “Open” means that the evidence is not recorded. This table records what automation can establish; it promotes nothing.
 
 | Gate | Status | Evidence or blocker | Who can close it |
 |---|---|---|---|
-| Stable immutable release (#3, #115, #123, #124) | Open | v0.0.x development releases only. Release automation exists ([release-automation.md](release-automation.md)); no stable tag has an evidence record | Maintainer: cut and approve a stable release |
+| Stable immutable release (#3, #115, #123, #124) | Open | Stable releases are published. Release automation exists ([release-automation.md](release-automation.md)); no stable tag has an evidence record | Maintainer: cut and approve a stable release |
 | Synthetic fixture and npm baseline | Automated | News-site fixture runs in CI on Ubuntu 24.04 / Node 22 | CI |
 | Real-project parity, Linux x64 | Automated | Nightly real-project lane, below. All four projects pass | CI |
 | Real-project evaluation of independently maintained applications (#307) | Open | The harness uses pinned, purpose-built fixtures with ordinary dependencies. It is not the five external pilot projects #307 asks for, and it records no maintainer, user or manual-step data | Maintainer: choose pilot projects and consent; participants |

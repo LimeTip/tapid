@@ -16,8 +16,8 @@ use tapid_policy::OrganizationRules;
 use tapid_registry_client::{HttpTransport, HttpsTransport};
 
 const TOKEN_VARIABLE: &str = "TAPID_ORG_TOKEN";
-const ORIGIN: &str = "https://app.tapid.dev";
-const RULES_URL: &str = "https://app.tapid.dev/api/cli/rules";
+const ORIGIN: &str = "https://app.limetip.com";
+const RULES_URL: &str = "https://app.limetip.com/api/cli/rules";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CACHE_SECONDS: i64 = 7 * 86_400;
 

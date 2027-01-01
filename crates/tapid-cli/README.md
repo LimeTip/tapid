@@ -14,16 +14,16 @@ The `tapid` command-line client for the Tapid JavaScript and TypeScript package 
 **macOS and Linux**
 
 ```bash
-curl -fsSL https://tapid.dev/install.sh | bash
+curl -fsSL https://limetip.com/tapid/install.sh | bash
 ```
 
 **Windows PowerShell**
 
 ```powershell
-iwr -useb https://tapid.dev/install.ps1 | iex
+iwr -useb https://limetip.com/tapid/install.ps1 | iex
 ```
 
-If `tapid.dev` is unreachable, the installers fall back to the signed record on the GitHub release assets and say so; the same installers are published at `https://github.com/LimeTip/tapid/releases/latest/download/install.sh`. The generated release installers select archives through `https://tapid.dev/releases/v1/latest.tsv`, check their recorded size and SHA-256, and install Tapid without administrator privileges. GitHub remains the initial archive host. Explicit versions through 0.0.10 use their historical GitHub archives and `SHA256SUMS` unless `TAPID_RELEASE_RECORD_URL` is supplied. The 0.0.11 rollout introduced these routes; this source README does not establish their current deployed state. See the [administrator lifecycle contract](../../docs/release-distribution.md#administrator-lifecycle-contract) for explicit-path detection and unattended limitations. See the repository [installation details](https://github.com/LimeTip/tapid#installation-details) for version selection, contributor source builds, and uninstall instructions.
+If `limetip.com` is unreachable, the installers fall back to the signed record on the GitHub release assets and say so; the same installers are published at `https://github.com/LimeTip/tapid/releases/latest/download/install.sh`. The generated release installers select archives through `https://limetip.com/tapid/releases/v1/latest.tsv`, check their recorded size and SHA-256, and install Tapid without administrator privileges. GitHub remains the initial archive host. Explicit versions through 0.0.10 use their historical GitHub archives and `SHA256SUMS` unless `TAPID_RELEASE_RECORD_URL` is supplied. The 0.0.11 rollout introduced these routes; this source README does not establish their current deployed state. See the [administrator lifecycle contract](../../docs/release-distribution.md#administrator-lifecycle-contract) for explicit-path detection and unattended limitations. See the repository [installation details](https://github.com/LimeTip/tapid#installation-details) for version selection, contributor source builds, and uninstall instructions.
 
 Automation clients can use the compact [agent guide v1](../../docs/agent-guide.md) for command selection, JSON results, and recovery decisions.
 
@@ -224,7 +224,7 @@ Starting with 0.0.10, `tapid upgrade` discovers and installs the latest stable r
 
 When the installed executable matches the verified release bytes, the command reports that Tapid is already up to date and leaves the executable unchanged. It still downloads and verifies the release before comparing. If network discovery fails and the command uses its recovery cache, it reports that the latest release could not be checked. Cached recovery is reported as a restore or an unchanged executable.
 
-The upgrade command reads the same `tapid.dev` release record as the installers and verifies its `.sig` TrustEnvelope sidecar against the embedded production keyring before selecting an artifact. Use `--release-url` or `TAPID_RELEASE_RECORD_URL` to select another record address. It validates metadata, archive size, checksum, and archive contents before staging executable replacement. Invalid received metadata or mismatched downloads fail. When `tapid.dev` is unreachable, the default discovery uses the same signed record published as a GitHub release asset, with identical verification, and reports that it did; an invalid record is never retried elsewhere, and `--release-url` is never widened. It does not use the GitHub API. An explicit injected keyring is reserved for controlled test seams; explicit `--endpoint` retains the historical signed-discovery protocol and is separate from `--release-url`.
+The upgrade command reads the same `limetip.com` release record as the installers and verifies its `.sig` TrustEnvelope sidecar against the embedded production keyring before selecting an artifact. Use `--release-url` or `TAPID_RELEASE_RECORD_URL` to select another record address. It validates metadata, archive size, checksum, and archive contents before staging executable replacement. Invalid received metadata or mismatched downloads fail. When `limetip.com` is unreachable, the default discovery uses the same signed record published as a GitHub release asset, with identical verification, and reports that it did; an invalid record is never retried elsewhere, and `--release-url` is never widened. It does not use the GitHub API. An explicit injected keyring is reserved for controlled test seams; explicit `--endpoint` retains the historical signed-discovery protocol and is separate from `--release-url`.
 
 ## Install packages
 
@@ -403,7 +403,7 @@ the rules, for example because its secret is missing, commit:
 organization = "required"
 ```
 
-Tapid reads the rules from `https://app.tapid.dev` when it resolves new versions. The
+Tapid reads the rules from `https://app.limetip.com` when it resolves new versions. The
 address is fixed, and the request carries the token and nothing about the project.
 Installing from a complete `tapid.lock`, `--offline` and `--frozen` make no request. If
 the portal cannot be reached, a copy at most 7 days old is used with the warning
@@ -615,7 +615,7 @@ Install derives executable shims from verified package `bin` metadata. Unix uses
 - Root scripts run only after the explicit `tapid run` command.
 - Root-script execution is wired to fail-closed preflight. macOS 26 has an experimental Restricted backend using deprecated/private native Seatbelt APIs; Linux Restricted uses Landlock/seccomp and has targeted Ubuntu 24.04.5 x86_64 local-VM and hosted CI validation. Linux ManagedTree requires explicit cgroup delegation and private namespaces. macOS ManagedTree, Windows native containment, and the broader platform probe matrix remain unsupported or pending.
 - Full npm CLI/package-specifier compatibility is not implemented. Copied project-root file tarballs and HTTPS Git pins are supported, and folders inside the project are linked; SSH Git, preparation hooks, several peer contexts for one package version, and complete optional-dependency semantics remain unsupported. Tapid supports the documented bounded npm-style workspace subset; see the [compatibility matrix](https://github.com/LimeTip/tapid/blob/main/docs/compatibility.md#compatibility-matrix). Range satisfaction is differential-tested against pinned node-semver 7.8.5 for the documented grammar in `crates/tapid-resolver/README.md`.
-- `add`, `remove`, `update`, `outdated`, and `prune` are implemented (see [Commands](#commands)); dependency script approval is available through exact checked-in lifecycle policies, while package publishing is outside this slice. Private-registry authentication is available as a development feature, not a production-support claim.
+- `add`, `remove`, `update`, `outdated`, and `prune` are implemented (see [Commands](#commands)); dependency script approval is available through exact checked-in lifecycle policies, while package publishing is outside this slice. Private-registry authentication is available.
 - Public scoped JSR installation uses official compatibility metadata, mandatory SHA-512, and generated archive identity/revision validation. The bounded experimental flow has pinned live installation, Node export, and local-only replay evidence; see [JSR behavior and limits](../../docs/jsr.md).
 - CI runs workspace and nested integration tests on Ubuntu, macOS, and Windows. Dedicated consumer validation runs on Ubuntu and Windows. The published v0.0.8 installers were also exercised through public installation and binary-execution smoke tests on all three operating systems. A local run on one platform does not prove behavior on another.
 
