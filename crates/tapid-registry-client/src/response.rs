@@ -1,6 +1,7 @@
 use crate::{HttpResponse, MetadataError, RegistryClientError};
 
-/// Borrows the body for statuses 200–203 with a case-insensitive JSON media type.
+/// Borrows the body for statuses 200–203 with a case-insensitive JSON media type, or
+/// `application/octet-stream`, which GitLab serves for its npm metadata.
 /// Media-type parameters are ignored. Other statuses return `HttpStatus`; missing
 /// or unsupported content types return `UnsupportedContentType`. JSON is not parsed.
 pub(crate) fn json_response(response: &HttpResponse) -> Result<&[u8], RegistryClientError> {
@@ -16,7 +17,11 @@ pub(crate) fn json_response(response: &HttpResponse) -> Result<&[u8], RegistryCl
     };
     let media_type = content_type.split(';').next().unwrap_or_default().trim();
     let normalized_media_type = media_type.to_ascii_lowercase();
-    if normalized_media_type != "application/json" && !normalized_media_type.ends_with("+json") {
+    if !matches!(
+        normalized_media_type.as_str(),
+        "application/json" | "application/octet-stream"
+    ) && !normalized_media_type.ends_with("+json")
+    {
         return Err(RegistryClientError::Metadata(
             MetadataError::UnsupportedContentType(content_type.into()),
         ));
@@ -88,6 +93,7 @@ mod tests {
             "application/json",
             "application/json; charset=utf-8",
             "application/vnd.example+json",
+            "application/octet-stream",
         ] {
             let response = HttpResponse {
                 status: 200,

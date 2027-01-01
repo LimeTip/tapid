@@ -1,11 +1,12 @@
-use crate::{MAX_MANIFEST_BYTES, PackageManifest};
+use crate::{MAX_MANIFEST_BYTES, PackageManifest, catalog::WorkspaceFiles};
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::Read,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
+use tapid_core::PackageVersion;
 
 /// A validated member whose parsed manifest is retained without its source text.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,12 +31,39 @@ impl WorkspaceMember {
     }
 }
 
+/// A declared folder that is only linked: the project itself, or a folder outside it.
+///
+/// Nothing in it becomes part of the workspace, so its own dependencies are not read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LinkedFolder {
+    name: String,
+    directory: PathBuf,
+    version: Option<PackageVersion>,
+}
+
+impl LinkedFolder {
+    /// Return the dependency name that the folder is linked under.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// Return the absolute folder path, canonical as far as it exists. The folder
+    /// itself may be missing, for example before a build creates it.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+    /// Return the version in the folder's `package.json`, if it has one.
+    pub fn version(&self) -> Option<&PackageVersion> {
+        self.version.as_ref()
+    }
+}
+
 /// Root and member manifests discovered without excluding concurrent filesystem writers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Workspace {
     root: PackageManifest,
     root_path: PathBuf,
     members: Vec<WorkspaceMember>,
+    linked_folders: Vec<LinkedFolder>,
 }
 
 impl Workspace {
@@ -120,13 +148,32 @@ impl Workspace {
                 error: Box::new(error),
             }
         })?;
-        let patterns = workspace_patterns(root.extra.get("workspaces"))?;
+        let files = WorkspaceFiles::read(&project_dir, &root)?;
+        let root = root.with_catalogs(&files.catalogs).map_err(|error| {
+            crate::WorkspaceError::Manifest {
+                path: root_path.clone(),
+                diagnostic: Box::new(error.diagnostic(&root_text)),
+                error: Box::new(error),
+            }
+        })?;
+        let patterns = match root.extra.get("workspaces") {
+            None => files.pnpm_packages.unwrap_or_default(),
+            declared => workspace_patterns(declared)?,
+        };
+        let (excluded, included) = patterns
+            .iter()
+            .map(String::as_str)
+            .partition::<Vec<_>, _>(|pattern| pattern.starts_with('!'));
+        let excluded = excluded
+            .into_iter()
+            .map(|pattern| pattern_components(&pattern[1..]))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut paths = Vec::new();
         let mut remaining = max_expansion_steps;
-        for pattern in patterns {
+        for pattern in included {
             paths.extend(expand_pattern_bounded(
                 &project_dir,
-                &pattern,
+                pattern,
                 max_candidates - paths.len(),
                 &mut remaining,
             )?);
@@ -156,19 +203,47 @@ impl Workspace {
             .collect::<Result<Vec<_>, _>>()?;
         paths.sort();
         paths.dedup();
+        // pnpm lists the root as `.`; it is the workspace, not a member of it.
+        paths.retain(|path| *path != root_path && !is_excluded(&project_dir, path, &excluded));
         let mut members = Vec::new();
         let mut names = BTreeSet::new();
         if root.name_declared {
             names.insert(root.name().to_string());
         }
         let mut declared_folders = Vec::new();
+        let mut linked_folders = BTreeMap::new();
         let mut seen = paths.iter().cloned().collect::<BTreeSet<_>>();
         let mut folders = folder_dependencies(&project_dir, &root)?;
         let mut pending = VecDeque::from(paths);
         loop {
             for (name, path) in folders.drain(..) {
                 expansion_step(&mut remaining)?;
-                let path = linked_manifest(&project_dir, &name, &path)?;
+                let path = match resolve_folder(&project_dir, &name, &path)? {
+                    Folder::Member(manifest) => manifest,
+                    Folder::Linked(directory) => {
+                        let version = if directory == project_dir {
+                            Some(root.version().clone())
+                        } else {
+                            linked_version(&directory)?
+                        };
+                        let folder = LinkedFolder {
+                            name: name.clone(),
+                            directory,
+                            version,
+                        };
+                        if let Some(other) = linked_folders.insert(name.clone(), folder.clone())
+                            && other.directory != folder.directory
+                        {
+                            return Err(format!(
+                                "folder dependency '{name}' points to two folders: {} and {}",
+                                other.directory.display(),
+                                folder.directory.display()
+                            )
+                            .into());
+                        }
+                        continue;
+                    }
+                };
                 if seen.insert(path.clone()) {
                     if seen.len() > max_candidates {
                         return Err(crate::WorkspaceError::DiscoveryLimitExceeded);
@@ -215,8 +290,9 @@ impl Workspace {
                 .into());
             }
             let text = read_file(&canonical)?;
-            let manifest =
-                PackageManifest::parse(&text).map_err(|error| crate::WorkspaceError::Manifest {
+            let manifest = PackageManifest::parse(&text)
+                .and_then(|manifest| manifest.with_catalogs(&files.catalogs))
+                .map_err(|error| crate::WorkspaceError::Manifest {
                     path: canonical.clone(),
                     diagnostic: Box::new(error.diagnostic(&text)),
                     error: Box::new(error),
@@ -256,11 +332,21 @@ impl Workspace {
                 .into());
             }
         }
+        if let Some(name) = linked_folders
+            .keys()
+            .find(|name| members.iter().any(|member| member.name == **name))
+        {
+            return Err(format!(
+                "folder dependency '{name}' has the same name as a workspace package"
+            )
+            .into());
+        }
         members.sort_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
         Ok(Self {
             root,
             root_path,
             members,
+            linked_folders: linked_folders.into_values().collect(),
         })
     }
 
@@ -275,6 +361,11 @@ impl Workspace {
     /// Return members sorted by package name and then path, excluding the root.
     pub fn members(&self) -> &[WorkspaceMember] {
         &self.members
+    }
+
+    /// Return the declared folders that are linked without joining the workspace, by name.
+    pub fn linked_folders(&self) -> &[LinkedFolder] {
+        &self.linked_folders
     }
 
     /// Select the root with `None`, or a member by its exact package name.
@@ -341,7 +432,10 @@ fn folder_dependencies(
             let Some(folder) = dependency_folder(declaration) else {
                 continue;
             };
-            if folder.is_empty() || folder.starts_with(['/', '~']) || folder.contains('\\') {
+            let absolute = Path::new(folder)
+                .components()
+                .any(|part| matches!(part, Component::Prefix(_) | Component::RootDir));
+            if folder.is_empty() || absolute || folder.starts_with('~') || folder.contains('\\') {
                 return Err(format!(
                     "folder dependency '{name}@{declaration}' must be a relative path with forward slashes"
                 )
@@ -353,30 +447,45 @@ fn folder_dependencies(
     Ok(folders)
 }
 
-/// Resolve a folder dependency to its canonical manifest inside the project.
-fn linked_manifest(
+enum Folder {
+    /// The manifest of a package inside the project, which joins the workspace.
+    Member(PathBuf),
+    /// The project itself or a folder outside it. npm links these without
+    /// installing anything for them, even when the folder does not exist yet.
+    Linked(PathBuf),
+}
+
+fn resolve_folder(
     project_dir: &Path,
     name: &str,
     folder: &Path,
-) -> Result<PathBuf, crate::WorkspaceError> {
-    let directory = fs::canonicalize(folder).map_err(|error| {
+) -> Result<Folder, crate::WorkspaceError> {
+    let cannot_open = |error| {
         format!(
             "cannot open the folder of dependency '{name}' at {}: {error}",
             folder.display()
         )
-    })?;
-    if directory == project_dir {
+    };
+    let directory = match fs::canonicalize(folder) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let missing = missing_folder(folder).map_err(cannot_open)?;
+            if missing.starts_with(project_dir) {
+                return Err(cannot_open(error).into());
+            }
+            return Ok(Folder::Linked(missing));
+        }
+        Err(error) => return Err(cannot_open(error).into()),
+    };
+    if !directory.is_dir() {
         return Err(format!(
-            "folder dependency '{name}' points to the project itself, which is not supported"
+            "folder dependency '{name}' is not a folder: {}",
+            directory.display()
         )
         .into());
     }
-    if !directory.starts_with(project_dir) {
-        return Err(format!(
-            "folder dependency '{name}' is outside the project: {}",
-            folder.display()
-        )
-        .into());
+    if directory == project_dir || !directory.starts_with(project_dir) {
+        return Ok(Folder::Linked(directory));
     }
     let path = directory.join("package.json");
     let regular = fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file());
@@ -387,7 +496,50 @@ fn linked_manifest(
         )
         .into());
     }
-    Ok(path)
+    Ok(Folder::Member(path))
+}
+
+/// Resolve the existing part of a missing folder's path and keep the rest as written.
+fn missing_folder(folder: &Path) -> std::io::Result<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for component in folder.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            component => {
+                resolved.push(component);
+                match fs::canonicalize(&resolved) {
+                    Ok(canonical) => resolved = canonical,
+                    // A dangling link could later lead anywhere, so it is not a missing folder.
+                    Err(error)
+                        if error.kind() != std::io::ErrorKind::NotFound
+                            || fs::symlink_metadata(&resolved).is_ok() =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn linked_version(directory: &Path) -> Result<Option<PackageVersion>, crate::WorkspaceError> {
+    let path = directory.join("package.json");
+    if !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        return Ok(None);
+    }
+    let text = read_file(&path)?;
+    let manifest =
+        PackageManifest::parse(&text).map_err(|error| crate::WorkspaceError::Manifest {
+            path: path.clone(),
+            diagnostic: Box::new(error.diagnostic(&text)),
+            error: Box::new(error),
+        })?;
+    Ok(Some(manifest.version().clone()))
 }
 
 fn contained_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
@@ -409,7 +561,7 @@ fn contained_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
 /// Read at most 32 MiB of UTF-8 from an opened regular file, retaining its error path.
 /// Both metadata and actual byte count enforce the limit. Unix no-follow and
 /// nonblocking opens reject replacement symlinks and avoid waiting on FIFOs.
-fn read_file(path: &Path) -> Result<String, crate::WorkspaceError> {
+pub(crate) fn read_file(path: &Path) -> Result<String, crate::WorkspaceError> {
     let at_path = |message| crate::WorkspaceError::ManifestRead {
         path: path.to_path_buf(),
         message,
@@ -622,7 +774,125 @@ fn expansion_step(remaining: &mut usize) -> Result<(), crate::WorkspaceError> {
     Ok(())
 }
 
-/// Expand literal components and single-directory `*` components inside the root.
+/// Split a pattern into directory names, where a name may contain `*` and `**` stands for
+/// any number of directories. An empty result is the root itself.
+fn pattern_components(pattern: &str) -> Result<Vec<String>, String> {
+    let relative = Path::new(pattern);
+    let mut names = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(name) => names.push(name.to_string_lossy().into_owned()),
+            _ => return Err(format!("workspace pattern is outside project: {pattern}")),
+        }
+    }
+    let partial_globstar = |name: &String| name.contains("**") && name != "**";
+    if pattern.trim().is_empty()
+        || pattern.contains(['?', '[', ']', '{', '}', '!', '(', ')', '\\'])
+        || (cfg!(windows) && pattern.contains(':'))
+        || names.iter().any(partial_globstar)
+    {
+        return Err(format!(
+            "unsupported workspace pattern '{pattern}'; use a relative directory path in which '*' stands for part of a name and '**' for any number of directories"
+        ));
+    }
+    Ok(names)
+}
+
+/// Whether a `!` pattern names the directory of this canonical manifest.
+fn is_excluded(root: &Path, manifest: &Path, excluded: &[Vec<String>]) -> bool {
+    let Some(directory) = manifest
+        .parent()
+        .and_then(|path| path.strip_prefix(root).ok())
+    else {
+        return false;
+    };
+    let names = directory
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>();
+    excluded
+        .iter()
+        .any(|pattern| matches_components(pattern, &names))
+}
+
+fn matches_components(pattern: &[String], names: &[std::borrow::Cow<'_, str>]) -> bool {
+    // `reached[i]` says whether the pattern so far can end after the first `i` names.
+    let mut reached = vec![false; names.len() + 1];
+    reached[0] = true;
+    for part in pattern {
+        if part == "**" {
+            for index in 1..reached.len() {
+                reached[index] |= reached[index - 1];
+            }
+        } else {
+            for index in (1..reached.len()).rev() {
+                reached[index] = reached[index - 1] && matches_name(part, &names[index - 1]);
+            }
+            reached[0] = false;
+        }
+    }
+    reached[names.len()]
+}
+
+/// Match one name against text in which every `*` stands for any characters.
+fn matches_name(pattern: &str, name: &str) -> bool {
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(mut name) = name.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut parts = rest.split('*').collect::<Vec<_>>();
+    let suffix = parts.pop().unwrap_or_default();
+    for part in parts {
+        let Some(index) = name.find(part) else {
+            return false;
+        };
+        name = &name[index + part.len()..];
+    }
+    name.ends_with(suffix)
+}
+
+/// Add every directory below `paths`, without following links. Like the package managers
+/// that support `**`, skip hidden directories and installed packages.
+fn nested_directories(
+    paths: Vec<PathBuf>,
+    remaining: &mut usize,
+) -> Result<Vec<PathBuf>, crate::WorkspaceError> {
+    let mut found = Vec::new();
+    let mut pending = paths;
+    while let Some(path) = pending.pop() {
+        expansion_step(remaining)?;
+        let failed = |error| {
+            format!(
+                "cannot read workspace directory {}: {error}",
+                path.display()
+            )
+        };
+        let entries = match fs::read_dir(&path) {
+            Ok(entries) => entries,
+            // A literal part before `**` may name a directory that is not there.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(failed(error).into()),
+        };
+        for entry in entries {
+            expansion_step(remaining)?;
+            let entry = entry.map_err(failed)?;
+            let name = entry.file_name();
+            if entry.file_type().map_err(failed)?.is_dir()
+                && name != "node_modules"
+                && !name.to_string_lossy().starts_with('.')
+            {
+                pending.push(entry.path());
+            }
+        }
+        found.push(path);
+    }
+    Ok(found)
+}
+
+/// Expand literal names, names with `*` and `**` inside the root.
 /// Charge filesystem probes and directory entries even when they yield no manifest;
 /// return candidate paths for subsequent file-type validation and deduplication.
 fn expand_pattern_bounded(
@@ -632,35 +902,24 @@ fn expand_pattern_bounded(
     remaining: &mut usize,
 ) -> Result<Vec<PathBuf>, crate::WorkspaceError> {
     expansion_step(remaining)?;
-    let relative = Path::new(pattern);
-    if relative.is_absolute()
-        || relative
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return Err(format!("workspace pattern is outside project: {pattern}").into());
-    }
-    if !relative
-        .components()
-        .any(|component| matches!(component, std::path::Component::Normal(_)))
-        || pattern.contains(['?', '[', ']', '{', '}', '!', '(', ')', '\\'])
-        || (cfg!(windows) && pattern.contains(':'))
-        || relative.components().any(|component| {
-            let name = component.as_os_str().to_string_lossy();
-            name.contains('*') && name != "*"
-        })
-    {
-        return Err(format!(
-            "unsupported workspace pattern '{pattern}'; use a relative directory path or a whole path component '*' for one directory level"
-        ).into());
-    }
+    let names = pattern_components(pattern)?;
     let mut paths = vec![root.to_path_buf()];
-    for component in relative.components() {
+    for name in &names {
         expansion_step(remaining)?;
-        let name = component.as_os_str();
-        if name == "*" {
+        if name == "**" {
+            for path in &paths {
+                if path.exists() {
+                    contained_path(root, path)?;
+                }
+            }
+            paths = nested_directories(paths, remaining)?;
+        } else if name.contains('*') {
             let mut next = Vec::new();
             for path in paths {
+                // Below `**`, most directories do not have the next name.
+                if names.iter().any(|name| name == "**") && !path.exists() {
+                    continue;
+                }
                 let path = contained_path(root, &path)?;
                 let entries = fs::read_dir(&path).map_err(|error| {
                     format!(
@@ -672,6 +931,9 @@ fn expand_pattern_bounded(
                     expansion_step(remaining)?;
                     let entry = entry
                         .map_err(|error| format!("cannot inspect workspace directory: {error}"))?;
+                    if !matches_name(name, &entry.file_name().to_string_lossy()) {
+                        continue;
+                    }
                     let file_type = entry
                         .file_type()
                         .map_err(|error| format!("cannot inspect workspace directory: {error}"))?;
@@ -803,18 +1065,16 @@ mod tests {
     #[test]
     fn unsupported_workspace_patterns_fail_instead_of_silently_dropping_members() {
         for pattern in [
-            "packages/**",
-            "packages/u*",
+            "packages/**x",
             "packages/?i",
             "packages/[ab]",
             "{apps,packages}/*",
-            "!packages/private",
+            "!packages/[ab]",
+            "!!packages/private",
             "packages/@(ui)",
             "packages/+(ui)",
             "packages/\\*",
             "",
-            ".",
-            "./",
         ] {
             let project = TempProject::new("unsupported-workspace-pattern").unwrap();
             project
@@ -831,7 +1091,55 @@ mod tests {
                 error.contains("unsupported workspace pattern"),
                 "{pattern}: {error}"
             );
-            assert!(error.contains("whole path component '*'"), "{error}");
+            assert!(error.contains("'**' for any number"), "{error}");
+        }
+    }
+
+    #[test]
+    fn partial_names_nested_directories_and_exclusions_select_members() {
+        let project = TempProject::new("workspace-globs").unwrap();
+        for path in [
+            "libs/core",
+            "libs/core/plugins/one",
+            "libs/core/test/fixture",
+            "apps/web-shop",
+            "apps/web-shop/inner",
+            "apps/mobile",
+        ] {
+            let name = path.replace('/', "-");
+            project
+                .write(
+                    format!("{path}/package.json"),
+                    format!(r#"{{"name":"{name}","version":"1.0.0"}}"#).as_bytes(),
+                )
+                .unwrap();
+        }
+        for (patterns, expected) in [
+            (r#"["apps/web-*"]"#, vec!["apps-web-shop"]),
+            (r#"["apps/*b*op"]"#, vec!["apps-web-shop"]),
+            (r#"["apps/*", "!apps/mobile"]"#, vec!["apps-web-shop"]),
+            (r#"["missing/**", "apps/mobile"]"#, vec!["apps-mobile"]),
+            (
+                r#"["libs/**", "!**/test/**"]"#,
+                vec!["libs-core", "libs-core-plugins-one"],
+            ),
+            (r#"["libs/**/plugins/*"]"#, vec!["libs-core-plugins-one"]),
+            (r#"["libs/**", "!libs/**"]"#, vec![]),
+        ] {
+            project
+                .write(
+                    "package.json",
+                    format!(r#"{{"name":"root","version":"1.0.0","workspaces":{patterns}}}"#)
+                        .as_bytes(),
+                )
+                .unwrap();
+            let workspace = Workspace::discover(project.path()).unwrap();
+            let names = workspace
+                .members()
+                .iter()
+                .map(|member| member.name())
+                .collect::<Vec<_>>();
+            assert_eq!(names, expected, "{patterns}");
         }
     }
 
@@ -947,9 +1255,73 @@ mod tests {
             (r#"{"loader":"./test/loader"}"#, "named '@test/loader'"),
             (r#"{"a":"file:missing"}"#, "cannot open the folder"),
             (r#"{"a":"file:test"}"#, "no regular package.json"),
-            (r#"{"root":"file:."}"#, "the project itself"),
-            (r#"{"a":"file:.."}"#, "outside the project"),
             (r#"{"a":"link:/etc"}"#, "relative path"),
+        ] {
+            let error = discover(dependencies).unwrap_err();
+            assert!(error.contains(reason), "{dependencies}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_project_itself_and_outside_folders_are_linked_without_joining_the_workspace() {
+        let parent = TempProject::new("workspace-linked-folders").unwrap();
+        let write = |path: &str, text: &str| parent.write(path, text.as_bytes()).unwrap();
+        // Its dependencies are not ours to install, so even an unsupported one is no problem.
+        write(
+            "outside/package.json",
+            r#"{"name":"renamed","version":"2.1.0","dependencies":{"x":"file:nowhere"}}"#,
+        );
+        write("bare/readme", "");
+        write("file", "");
+        write(
+            "app/packages/ui/package.json",
+            r#"{"name":"ui","version":"1.0.0","dependencies":{"app":"file:../.."}}"#,
+        );
+        let discover = |dependencies: &str| {
+            write(
+                "app/package.json",
+                &format!(
+                    r#"{{"name":"app","version":"3.0.0","workspaces":["packages/*"],"dependencies":{dependencies}}}"#
+                ),
+            );
+            Workspace::discover(&parent.path().join("app"))
+        };
+        let base = fs::canonicalize(parent.path()).unwrap();
+
+        let workspace = discover(
+            r#"{"self":"file:.","out":"file:../outside","bare":"link:../bare","later":"file:../built/../built/pkg"}"#,
+        )
+        .unwrap();
+        let linked = workspace
+            .linked_folders()
+            .iter()
+            .map(|folder| {
+                (
+                    folder.name(),
+                    folder.directory().to_path_buf(),
+                    folder.version().map(ToString::to_string),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            linked,
+            [
+                ("app", base.join("app"), Some("3.0.0".to_owned())),
+                ("bare", base.join("bare"), None),
+                ("later", base.join("built/pkg"), None),
+                ("out", base.join("outside"), Some("2.1.0".to_owned())),
+                ("self", base.join("app"), Some("3.0.0".to_owned())),
+            ]
+        );
+        assert_eq!(workspace.members().len(), 1);
+
+        for (dependencies, reason) in [
+            (r#"{"app":"file:../outside"}"#, "points to two folders"),
+            (
+                r#"{"ui":"file:../outside"}"#,
+                "same name as a workspace package",
+            ),
+            (r#"{"a":"file:../file"}"#, "not a folder"),
         ] {
             let error = discover(dependencies).unwrap_err();
             assert!(error.contains(reason), "{dependencies}: {error}");

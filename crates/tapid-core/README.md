@@ -20,8 +20,9 @@ Linux libc matching. `matches` selects applicable packages; `selected_context`
 records only the constrained dimensions in package-instance identity.
 
 `RegistryOrigin` canonicalizes HTTPS origins (host casing/IDNA, IP spelling,
-default port removal and slash-only roots), and rejects credentials, query,
-fragment and non-root paths. Non-default ports remain distinct. Persisted identity
+default port removal and slash-only roots), and rejects credentials, query, and
+fragment. A path must already be normalized and is part of the identity; `host_origin`
+returns the part that credentials are bound to. Non-default ports remain distinct. Persisted identity
 consumers must not silently apply this normalization to existing graph keys;
 `tapid-lockfile` rejects noncanonical persisted origins with explicit recovery.
 

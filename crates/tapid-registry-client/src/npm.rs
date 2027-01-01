@@ -382,6 +382,7 @@ pub(super) fn parse_npm_object(
         ))
     })?;
     let mut artifacts = Vec::new();
+    let mut undeclared_integrity = false;
     for (key, value) in versions {
         let Ok(version) = key.parse::<PackageVersion>() else {
             continue;
@@ -421,7 +422,10 @@ pub(super) fn parse_npm_object(
             None if allow_missing_integrity => None,
             // Historical npm records may predate integrity metadata. Exclude those
             // records rather than making newer verifiable releases unusable.
-            None => continue,
+            None => {
+                undeclared_integrity = true;
+                continue;
+            }
             Some(value) => {
                 let value = value.as_str().ok_or_else(|| {
                     RegistryClientError::Metadata(MetadataError::InvalidIntegrity(key.clone()))
@@ -515,6 +519,11 @@ pub(super) fn parse_npm_object(
             platform,
             registry_kind: RegistryKind::Npm,
         });
+    }
+    if artifacts.is_empty() && undeclared_integrity {
+        return Err(RegistryClientError::Metadata(
+            MetadataError::UndeclaredIntegrity(name.to_string()),
+        ));
     }
     artifacts.sort_by_key(|artifact| std::cmp::Reverse(artifact.identity.version.clone()));
     Ok(artifacts)
@@ -1272,18 +1281,6 @@ mod tests {
     }
 
     #[test]
-    fn npm_missing_integrity_produces_no_unverified_candidates() {
-        let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
-        let body = br#"{"name":"foo","versions":{"1.0.0":{"name":"foo","version":"1.0.0","dist":{"tarball":"https://cdn.example/foo.tgz"}}}}"#;
-
-        let artifacts = NpmRegistry::new(fake(body, "https://registry.npmjs.org/foo"), origin)
-            .fetch("foo")
-            .unwrap();
-
-        assert!(artifacts.is_empty());
-    }
-
-    #[test]
     fn npm_rejects_non_https_artifact_url() {
         let origin: RegistryOrigin = "https://registry.npmjs.org".parse().unwrap();
         let body = br#"{"name":"foo","versions":{"1.0.0":{"name":"foo","version":"1.0.0","dist":{"tarball":"http://cdn.example/foo.tgz","integrity":"sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}}}}"#;
@@ -1465,6 +1462,23 @@ mod tests {
         let artifacts = NpmRegistry::new(response, origin).fetch("foo").unwrap();
 
         assert!(artifacts.is_empty());
+    }
+
+    #[test]
+    fn npm_missing_integrity_produces_no_unverified_candidates() {
+        let origin: RegistryOrigin = "https://gitlab.com/api/v4/packages/npm".parse().unwrap();
+        let url = "https://gitlab.com/api/v4/packages/npm/@org%2Ffoo";
+        let tarball =
+            "https://gitlab.com/api/v4/projects/1/packages/npm/@org/foo/-/@org/foo-1.0.0.tgz";
+        let body = format!(
+            r#"{{"name":"@org/foo","versions":{{"1.0.0":{{"name":"@org/foo","version":"1.0.0","dist":{{"shasum":"e89d9ff133666bfc5cd8d87ba63f11d42801cf98","tarball":"{tarball}"}}}}}}}}"#
+        );
+        assert!(matches!(
+            NpmRegistry::new(fake(body.as_bytes(), url), origin).fetch("@org/foo"),
+            Err(RegistryClientError::Metadata(
+                MetadataError::UndeclaredIntegrity(name)
+            )) if name == "@org/foo"
+        ));
     }
 
     #[test]

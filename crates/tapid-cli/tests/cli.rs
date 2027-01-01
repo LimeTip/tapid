@@ -18,6 +18,8 @@ mod added_requirements_tests;
 mod cache_tests;
 #[path = "cli_cases/capabilities.rs"]
 mod capabilities_tests;
+#[path = "cli_cases/catalogs.rs"]
+mod catalogs_tests;
 #[path = "cli_cases/ci.rs"]
 mod ci_tests;
 #[path = "cli_cases/command_fixture.rs"]
@@ -32,6 +34,8 @@ mod error_messages_tests;
 mod explain_tests;
 #[path = "cli_cases/lifecycle_reporting.rs"]
 mod lifecycle_reporting_tests;
+#[path = "cli_cases/linked_folders.rs"]
+mod linked_folders_tests;
 #[path = "cli_cases/malware.rs"]
 mod malware_tests;
 #[path = "cli_cases/run_permissions.rs"]

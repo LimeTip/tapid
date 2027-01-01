@@ -224,6 +224,7 @@ fn inspect(
                 config,
                 policy,
                 inputs.root_digest(),
+                &manifest,
                 &inputs.materialize(config, None)?,
             )?
     } else {

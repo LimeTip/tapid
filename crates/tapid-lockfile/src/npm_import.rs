@@ -58,14 +58,14 @@ pub struct ImportedNpmPackage {
 }
 
 /// Registry entry points for one project manifest, with npm optional overrides.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ImportedNpmEntryPoints {
     pub dependencies: BTreeMap<String, String>,
     pub optional_dependencies: BTreeSet<String>,
 }
 
 /// Validated npm placement graph; edges target paths, never newly resolved versions.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ImportedNpmGraph {
     /// Root-relative local targets and their selected npm manifest fields.
     pub workspaces: BTreeMap<String, Value>,

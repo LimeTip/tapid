@@ -149,6 +149,9 @@ pub(crate) fn inspect(project: &Path, selector: Option<&str>) -> StatusReport {
         ("package.json", MAX_FILE_BYTES),
         ("tapid.lock", MAX_FILE_BYTES),
         ("tapid.toml", 64 * 1024),
+        (".npmrc", 1024 * 1024),
+        (tapid_manifest::WORKSPACE_FILES[0], MAX_FILE_BYTES),
+        (tapid_manifest::WORKSPACE_FILES[1], MAX_FILE_BYTES),
     ] {
         let path = project.join(name);
         snapshots.insert(path.clone(), (limit, fingerprint(&path, limit)));
@@ -233,6 +236,11 @@ pub(crate) fn inspect(project: &Path, selector: Option<&str>) -> StatusReport {
     };
     #[cfg(test)]
     tests::after_workspace_discovery();
+    // Discovery also reads the ranges that come from catalogs.
+    let manifest = workspace
+        .as_ref()
+        .map(|workspace| workspace.root().clone())
+        .or(manifest);
     if let Some(workspace) = &workspace {
         match workspace.select_path(selector) {
             Ok(path) => report.workspace["manifest"] = json!(path.display().to_string()),

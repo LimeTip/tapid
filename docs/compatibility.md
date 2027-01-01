@@ -48,7 +48,7 @@ This matrix distinguishes current implemented behavior from accepted target cont
 | Contract | Current behavior | Stable limitation |
 |---|---|---|
 | Manifest | Parses selected npm-shaped fields, dependency maps, scripts, string or object `bin` metadata, and root `overrides`; lifecycle mutations preserve unknown fields and dependency kinds. Workspace discovery supports root `workspaces` string or array declarations and `workspaces.packages` string or array declarations with the implemented glob subset; duplicate member names and paths escaping the canonical root are rejected. Internal directory symlinks may be followed after canonical containment checks; external symlink escapes and unsupported symlink targets are rejected, while symlinks to regular files are ignored because they cannot be workspace directories. Root install recognizes local direct dependencies with ordinary semver or `workspace:*`, `workspace:^`, and `workspace:~`; it resolves member registry dependencies transitively and validates member peers against local members or compatible direct root providers. Unsupported `workspace:` forms and missing or incompatible local targets fail closed before mutation | Glob behavior is narrower than npm's full minimatch semantics. `--workspace <name>` selects a member manifest for install and lifecycle mutations, while the workspace root remains the lockfile, store-coordination, and activation project. The selected member is the mutation target; root `package.json` continues to define direct resolution roots and root overrides for install and replay. Selected-member lifecycle mutations resolve sibling packages locally and never fall back to a registry. |
-| npm registry | Reads npm `versions`, validates package/version identity and HTTPS tarballs, and requires a valid SHA-512 `dist.integrity` by default; `tapid install --allow-unverified-registry-artifacts` is an explicit interactive compatibility escape hatch | The escape hatch is not allowed with `--offline` or `--frozen`, emits a warning, and does not provide registry-declared artifact authentication; npm `.npmrc` settings other than [`legacy-peer-deps`](#npm-peer-setting) and complete packument behavior are unsupported; copied file/Git sources have a separate [immutable artifact contract](#copied-file-tarballs-and-pinned-git-dependencies); configure private registry routes and exact-origin credentials through Tapid's explicit registry configuration |
+| npm registry | Reads npm `versions`, validates package/version identity and HTTPS tarballs, and requires a valid SHA-512 `dist.integrity` by default; `tapid install --allow-unverified-registry-artifacts` is an explicit interactive compatibility escape hatch | The escape hatch is not allowed with `--offline` or `--frozen`, emits a warning, and does not provide registry-declared artifact authentication; npm `.npmrc` settings other than [`legacy-peer-deps`](#npm-peer-setting) and [scoped registries](#npm-scoped-registries) and complete packument behavior are unsupported; copied file/Git sources have a separate [immutable artifact contract](#copied-file-tarballs-and-pinned-git-dependencies); configure private registry routes and exact-origin credentials through Tapid's explicit registry configuration |
 | JSR registry | Public scoped semver declarations; official compatibility metadata, declared SHA-512, generated archive identity/revision binding, logical source identity, and local-only mixed-graph replay | Experimental bounded flow; pinned live install, Node exports, and replay verified. No native TypeScript/Deno semantics, private JSR, or generic npm aliases in JSR metadata. See [JSR](jsr.md) |
 | Resolution | Deterministic exact-identity graph selection; npm [root overrides](#root-overrides) replace matching transitive regular, optional, or peer dependency ranges; the version tagged `latest` is selected when it satisfies the range, otherwise the highest satisfying version; range satisfaction is differentially tested against pinned `node-semver` 7.8.5 for exact/partial versions, `x`/`*` wildcards, comparators and intersections, caret/tilde including zero-major bounds, hyphen ranges, OR ranges, prerelease eligibility, and build metadata; distinct parents may select different versions of one transitive package; npm optional dependencies are left out when the version that would be chosen excludes this platform by its bounded `os`, `cpu`, and `libc` metadata; packages that an npm archive bundles come from that archive and are not resolved or checked separately; registry peer requirements are checked against compatible direct project roots and peer provider versions are retained in peer contexts. A peer with no direct root provider binds to the requiring package's parent or to a sibling dependency of that parent; a required peer found in neither is looked up the same way from each ancestor, and [added](#added-peers) when no ancestor provides it. The provider is linked beside the package; parents that select different providers of a required peer for one package identity fail instead of splitting it. Workspace packages have distinct identities, resolve locally without registry fallback, and member registry dependencies are recursively resolved and recorded as member edges. Each member's registry requirements resolve independently of the root and of other members, so members may select different versions of one package; incompatible requirements inside one member still fail. A name every scope binds to one version stays hoisted in the root `node_modules`; when scopes disagree, the root keeps only its own binding and each member whose version differs gets its own `node_modules` entry, which Node resolves before the root's. Lock replay derives the same placement from the lock's root bindings and member edges, with no registry lookup. Direct declarations that map one local install name to conflicting registry or workspace identities are rejected before mutation; registry origin remains part of package identity | Glob and `workspace:` compatibility are bounded. Overrides of direct dependencies unless the range is identical are unsupported. Other `node-semver` edge cases beyond the pinned compatibility contract and full npm CLI/package-specifier behavior are not guaranteed; optional-peer lookup beyond the direct parent and its siblings, multiple peer contexts for the same exact package instance, and all optional-dependency failure semantics remain incomplete; stable-range selection does not select prerelease candidates. `outdated` recognizes ordinary unaliased workspace dependency specs; aliased or prefixed workspace declarations are not fully reported yet |
 | Online install | Replays matching locks without metadata requests (it still asks OSV about [known malware](../crates/tapid-cli/README.md#known-malware)); changed manifests prefer compatible locked selections, and `update` explicitly refreshes the graph. Resolves necessary npm metadata, downloads and verifies archives, writes `tapid.lock`, stages verified trees for rollback, and atomically activates `node_modules`; store publication commits only after activation succeeds; durable project/store journals recover pre-commit crashes by rolling back and post-commit crashes by finishing cleanup; schema 7 records separate workspace package identity, registry integrity provenance, and peer contexts. Root workspace installs resolve member registry dependencies recursively, persist member edges, validate peers against local or direct-root providers, and stage local links for activation | Dependency lifecycle scripts require exact checked-in approvals and Linux ManagedTree; `add`, `remove`, `update`, read-only `outdated` with direct version/range impact and explicit `--offline` unknown metadata, and atomic managed-tree `prune` are available. Pre-commit resolution, integrity, archive, peer, workspace, or materialization failures restore prior project/store state when rollback succeeds; typed outcomes distinguish failed recovery and committed changes with cleanup pending. Windows junction behavior and broad cross-platform workspace-link verification remain unverified. The compatibility escape hatch records locally computed integrity and offline/frozen replay rejects it. Static path/symlink escapes are rejected and detected failures roll back, but pathname-based lifecycle recovery can race a concurrent local path substitution; containment is not race-free under concurrent filesystem mutation |
@@ -65,8 +65,11 @@ This matrix distinguishes current implemented behavior from accepted target cont
 
 New registry inputs are canonicalized as HTTPS origins: lowercase/IDNA hosts,
 canonical IP literals, no default `:443`, and no trailing root slash. Userinfo,
-queries, fragments, and non-root paths are rejected. Non-default ports remain
-part of identity.
+queries, and fragments are rejected. Non-default ports remain part of identity.
+
+A registry can have a path, such as `https://gitlab.com/api/v4/packages/npm`. The
+path is part of its identity, so two registries on one host stay distinct. It must be
+written in its normalized form, without `.` or `..` segments or doubled slashes.
 
 Persisted registries must already have that canonical spelling in package records,
 map keys, roots, and dependency references, including schema 4 locks. Older builds
@@ -129,8 +132,9 @@ missing directory traversed to expand `*` produces an error. Root and member
 manifest reads are limited to 32 MiB each; oversized manifests fail discovery
 before parsing.
 
-Recursive `**`, partial-component wildcards such as `ui*`, `?`, character
-classes, braces, negation, extglobs, and backslash escapes are rejected with a
+`**` stands for any number of directories, `*` can be part of a name, as in
+`packages/ui-*`, and a pattern that starts with `!` leaves directories out. `?`,
+character classes, braces, extglobs, and backslash escapes are rejected with a
 diagnostic. Empty patterns and root-only patterns are also rejected. Absolute
 paths and parent-directory components are forbidden. This is a bounded subset
 of npm glob behavior, not full minimatch support.
@@ -145,6 +149,12 @@ respectively. Other `workspace:` forms and missing protocol targets are rejected
 Members can depend on each other in cycles. Registry dependencies contributed by
 members are installed too, but incompatible ranges for the same registry package
 across members remain unsupported.
+
+When `package.json` has no `workspaces`, the `packages` list of
+`pnpm-workspace.yaml` declares the members. Each member needs a `name`, and two
+members cannot share one; pnpm accepts both. Of the other settings in that file, Tapid
+reads only [catalogs](#catalogs). Overrides, patches, and package extensions there have
+no effect.
 
 `install --workspace <name>` activates the entire workspace graph. `add`,
 `remove`, and `update` change only the selected manifest, while root overrides
@@ -286,17 +296,47 @@ with the project's, and `tapid.lock` records its path and manifest digest. The d
 name must be the `name` in the folder's `package.json`. A folder can link to another
 folder, relative to its own location.
 
-The folder must exist inside the project and cannot be the project itself. Tapid does
-not run install scripts of these folders. Add the declaration to `package.json`;
-`tapid add` does not create it.
+The project itself (`file:.`) and folders outside it (`file:../tool`) are linked too,
+together with their commands. They do not become members: as with npm, install their own
+dependencies in that folder. An outside folder may be missing, for example before a
+build creates it; the link is made and the install warns. A missing folder inside the
+project is an error. `tapid.lock` does not record these folders, so a new version of an
+outside folder is not checked until dependencies are resolved again. Scripts that run in
+the sandbox can only reach an outside folder that their policy grants.
+
+Tapid does not run install scripts of linked folders. Add the declaration to
+`package.json`; `tapid add` does not create it. Importing an npm lockfile that links the
+project itself or an outside folder is not supported.
+
+## Catalogs
+
+A dependency declared as `catalog:` or `catalog:<name>` takes its range from the
+project's catalogs: `catalog` and `catalogs` in `pnpm-workspace.yaml`, in Yarn's
+`.yarnrc.yml`, or in `package.json` and its `workspaces` object, where Bun keeps them. A
+missing entry is an error. `tapid.lock` records the selected versions, and a changed
+catalog entry counts as a changed declaration. Tapid keeps `catalog:` references in
+`package.json` but does not edit the catalogs.
+
+## npm scoped registries
+
+A line such as `@acme:registry=https://packages.acme.example/npm/` in the project's
+`.npmrc` selects the registry for that scope, as in npm. Entries in `tapid.toml` come
+first: a scope or `[registries.default]` configured there wins. Tapid never reads tokens
+or the default registry from `.npmrc`; put a registry that needs a token in `tapid.toml`
+with `token-env`. An address that is not HTTPS, or contains a variable, is an error when
+a package of that scope is needed.
+
+GitLab's npm registry publishes no SHA-512 digests, so installs from it stop unless
+`--allow-unverified-registry-artifacts` accepts unchecked downloads. Such a lock cannot
+be used with `ci`, `--frozen`, or `--offline`.
 
 ## npm peer setting
 
 With `legacy-peer-deps=true` in the project's `.npmrc`, Tapid ignores the peer
 requirements of installed npm packages, as npm does. A package is then neither added nor
 refused because of a peer. The setting applies when versions are resolved, and an existing
-`tapid.lock` keeps its selections. Tapid reads no other `.npmrc` setting: registries and
-credentials have their own configuration.
+`tapid.lock` keeps its selections. Apart from [scoped registries](#npm-scoped-registries),
+Tapid reads no other `.npmrc` setting.
 
 ## Copied file tarballs and pinned Git dependencies
 

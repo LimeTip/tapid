@@ -135,15 +135,6 @@ fn materialize_workspace_links(
     workspace_root: &Path,
 ) -> Result<(), String> {
     for link in &links.links {
-        let target = stage
-            .join("node_modules")
-            .join(link.name.as_str().split('/').collect::<PathBuf>());
-        if !target.starts_with(stage) {
-            return Err(format!(
-                "workspace link target escapes stage: {}",
-                target.display()
-            ));
-        }
         let source = fs::canonicalize(&link.source).map_err(|error| {
             format!(
                 "cannot resolve workspace source {}: {error}",
@@ -159,29 +150,113 @@ fn materialize_workspace_links(
                 source.display()
             ));
         }
-        let parent = target
-            .parent()
-            .ok_or("workspace link target has no parent")?;
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        let final_parent = stage
-            .parent()
-            .ok_or("stage has no project root")?
-            .join("node_modules")
-            .join(link.name.as_str().split('/').collect::<PathBuf>())
-            .parent()
-            .ok_or("workspace link target has no parent")?
-            .to_path_buf();
-        #[cfg(unix)]
-        let relative_source = relative_path(&final_parent, &source);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&relative_source, &target)
-            .map_err(|error| format!("cannot create workspace link: {error}"))?;
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&source, &target)
-            .map_err(|error| format!("cannot create workspace link: {error}"))?;
-        #[cfg(not(any(unix, windows)))]
-        return Err("workspace package links are unsupported on this platform".to_owned());
+        create_folder_link(stage, &link.name, &source)?;
+    }
+    for link in &links.folders {
+        create_folder_link(stage, &link.name, &unchanged_folder(link)?)?;
+    }
+    Ok(())
+}
+
+/// The declared folder, if it is still the one that was planned. It may not exist.
+fn unchanged_folder(link: &tapid_linker::FolderLink) -> Result<PathBuf, String> {
+    match fs::canonicalize(&link.source) {
+        Ok(source) if source == link.source && source.is_dir() => Ok(source),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && fs::symlink_metadata(&link.source).is_err() =>
+        {
+            Ok(link.source.clone())
+        }
+        _ => Err(format!(
+            "the folder of dependency '{}' changed during the install: {}",
+            link.name,
+            link.source.display()
+        )),
+    }
+}
+
+/// Where `node_modules` will be once the stage is activated, for relative link targets.
+#[cfg(unix)]
+fn final_link_parent(stage: &Path, name: &tapid_core::PackageName) -> Result<PathBuf, String> {
+    Ok(stage
+        .parent()
+        .ok_or("stage has no project root")?
+        .join("node_modules")
+        .join(name.as_str().split('/').collect::<PathBuf>())
+        .parent()
+        .ok_or("workspace link target has no parent")?
+        .to_path_buf())
+}
+
+fn create_folder_link(
+    stage: &Path,
+    name: &tapid_core::PackageName,
+    source: &Path,
+) -> Result<(), String> {
+    let target = stage
+        .join("node_modules")
+        .join(name.as_str().split('/').collect::<PathBuf>());
+    if !target.starts_with(stage) {
+        return Err(format!(
+            "workspace link target escapes stage: {}",
+            target.display()
+        ));
+    }
+    let parent = target
+        .parent()
+        .ok_or("workspace link target has no parent")?;
+    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(
+        relative_path(&final_link_parent(stage, name)?, source),
+        &target,
+    )
+    .map_err(|error| format!("cannot create workspace link: {error}"));
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_dir(source, &target)
+        .map_err(|error| format!("cannot create workspace link: {error}"));
+    #[cfg(not(any(unix, windows)))]
+    Err("workspace package links are unsupported on this platform".to_owned())
+}
+
+/// Rejects a staged link that no longer points to `source`.
+fn validate_folder_link(
+    stage: &Path,
+    name: &tapid_core::PackageName,
+    source: &Path,
+) -> Result<(), String> {
+    let target = stage
+        .join("node_modules")
+        .join(name.as_str().split('/').collect::<PathBuf>());
+    if !target.starts_with(stage) {
+        return Err(format!(
+            "workspace link target escapes staging: {}",
+            target.display()
+        ));
+    }
+    let target_meta = fs::symlink_metadata(&target)
+        .map_err(|error| format!("cannot inspect staged workspace link: {error}"))?;
+    if !target_meta.file_type().is_symlink() {
+        return Err(format!(
+            "staged workspace link was replaced before activation: {}",
+            target.display()
+        ));
+    }
+    let raw_target = fs::read_link(&target)
+        .map_err(|error| format!("cannot read staged workspace link: {error}"))?;
+    #[cfg(unix)]
+    let resolves_to_source = raw_target == relative_path(&final_link_parent(stage, name)?, source);
+    #[cfg(windows)]
+    let resolves_to_source = raw_target == source
+        || fs::canonicalize(&raw_target).is_ok_and(|resolved_target| resolved_target == source);
+    #[cfg(not(any(unix, windows)))]
+    let resolves_to_source = false;
+    if !resolves_to_source {
+        return Err(format!(
+            "workspace link target changed before activation: {}",
+            target.display()
+        ));
     }
     Ok(())
 }
@@ -219,48 +294,13 @@ pub(crate) fn validate_workspace_links(
                 manifest.display()
             ));
         }
-        let target = stage
-            .join("node_modules")
-            .join(link.name.as_str().split('/').collect::<PathBuf>());
-        if !target.starts_with(stage) {
-            return Err(format!(
-                "workspace link target escapes staging: {}",
-                target.display()
-            ));
-        }
-        let target_meta = fs::symlink_metadata(&target)
-            .map_err(|error| format!("cannot inspect staged workspace link: {error}"))?;
-        if !target_meta.file_type().is_symlink() {
-            return Err(format!(
-                "staged workspace link was replaced before activation: {}",
-                target.display()
-            ));
-        }
-        let raw_target = fs::read_link(&target)
-            .map_err(|error| format!("cannot read staged workspace link: {error}"))?;
-        #[cfg(unix)]
-        let final_parent = stage
-            .parent()
-            .ok_or("stage has no project root")?
-            .join("node_modules")
-            .join(link.name.as_str().split('/').collect::<PathBuf>())
-            .parent()
-            .ok_or("workspace link target has no parent")?
-            .to_path_buf();
-        #[cfg(unix)]
-        let resolves_to_source = raw_target == relative_path(&final_parent, &source);
-        #[cfg(windows)]
-        let resolves_to_source =
-            fs::canonicalize(&raw_target).is_ok_and(|resolved_target| resolved_target == source);
-        #[cfg(not(any(unix, windows)))]
-        let resolves_to_source = false;
-        if !resolves_to_source {
-            return Err(format!(
-                "workspace link target changed before activation: {}",
-                target.display()
-            ));
-        }
-        workspace_roots.push(source);
+        validate_folder_link(stage, &link.name, &source)?;
+        workspace_roots.push((&link.name, source));
+    }
+    for link in &links.folders {
+        let source = unchanged_folder(link)?;
+        validate_folder_link(stage, &link.name, &source)?;
+        workspace_roots.push((&link.name, source));
     }
 
     #[cfg(unix)]
@@ -280,20 +320,15 @@ pub(crate) fn validate_workspace_links(
                     })?;
                     let staged_bin_dir = stage_root.join("node_modules/.bin");
                     let staged_target = normalize_absolute_path(&staged_bin_dir.join(raw_target))?;
-                    let workspace_target =
-                        links
-                            .links
-                            .iter()
-                            .zip(&workspace_roots)
-                            .find_map(|(link, source)| {
-                                let package_root = stage_root
-                                    .join("node_modules")
-                                    .join(link.name.as_str().split('/').collect::<PathBuf>());
-                                staged_target
-                                    .strip_prefix(&package_root)
-                                    .ok()
-                                    .map(|suffix| (source, suffix.to_path_buf()))
-                            });
+                    let workspace_target = workspace_roots.iter().find_map(|(name, source)| {
+                        let package_root = stage_root
+                            .join("node_modules")
+                            .join(name.as_str().split('/').collect::<PathBuf>());
+                        staged_target
+                            .strip_prefix(&package_root)
+                            .ok()
+                            .map(|suffix| (source, suffix.to_path_buf()))
+                    });
                     if let Some((source, suffix)) = workspace_target {
                         let source_target = source.join(suffix);
                         let source_target_meta =
@@ -481,6 +516,27 @@ fn materialize_package_shims(
         workspace_link_roots.push(link_root.clone());
         workspace_packages.push(tapid_linker::WorkspaceShimPackage {
             tree_root: source,
+            linked_folder: false,
+            package_json,
+            link_root,
+            bin_dir: stage.join("node_modules"),
+        });
+    }
+    for link in &workspace_links.folders {
+        let source = unchanged_folder(link)?;
+        let manifest = source.join("package.json");
+        if !manifest.is_file() {
+            continue;
+        }
+        let package_json = fs::read_to_string(&manifest)
+            .map_err(|error| format!("cannot read {}: {error}", manifest.display()))?;
+        let link_root = stage
+            .join("node_modules")
+            .join(link.name.as_str().split('/').collect::<PathBuf>());
+        workspace_link_roots.push(link_root.clone());
+        workspace_packages.push(tapid_linker::WorkspaceShimPackage {
+            tree_root: source,
+            linked_folder: true,
             package_json,
             link_root,
             bin_dir: stage.join("node_modules"),
@@ -904,6 +960,7 @@ mod workspace_link_security_tests {
                 source: member,
                 target: project.join("node_modules/member"),
             }],
+            ..WorkspaceLinkPlan::default()
         };
 
         let error = validate_workspace_links(&project, &stage, &links).unwrap_err();

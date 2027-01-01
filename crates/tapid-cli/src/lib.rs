@@ -3,6 +3,7 @@
 mod application;
 mod commands;
 mod filesystem;
+mod npmrc;
 mod online;
 mod output;
 mod package_spec;

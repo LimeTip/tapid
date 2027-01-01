@@ -238,12 +238,11 @@ fn persisted_registry_spellings_fail_closed_at_every_identity_boundary() {
 }
 
 #[test]
-fn legacy_registry_recovery_does_not_accept_credentials_or_paths() {
+fn legacy_registry_recovery_does_not_accept_credentials_or_queries() {
     let old = include_str!("../tests/fixtures/legacy-registry.lock");
     for origin in [
         "https://user:secret@registry.example.test",
         "https://@registry.example.test",
-        "https://registry.example.test/private",
         "https://registry.example.test?token=secret",
         "https://registry.example.test#secret",
     ] {

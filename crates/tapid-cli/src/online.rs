@@ -18,7 +18,6 @@ pub(crate) use locked_rules::{PublicNpmRules, check_public_npm};
 mod npm_import;
 pub(crate) use npm_import::{fetch_imported, imported_workspace_manifests};
 mod nested_overrides;
-mod npmrc;
 mod resolution;
 mod update;
 #[cfg(test)]
@@ -67,7 +66,8 @@ use tapid_lockfile::{
 };
 use tapid_manifest::{PackageManifest, Workspace};
 use tapid_registry_client::{
-    HttpsTransport, JsrRegistry, NpmRegistry, PackagePlatform, RegistryArtifact,
+    HttpsTransport, JsrRegistry, MetadataError, NpmRegistry, PackagePlatform, RegistryArtifact,
+    RegistryClientError,
 };
 use tapid_resolver::{
     Dependency, PackageVersionMetadata, RegistryMetadata, Requirement, Resolution,
@@ -549,9 +549,13 @@ pub(crate) struct WorkspaceMaterialization {
     pub links: WorkspaceLinkPlan,
     pub locked: Vec<LockedWorkspacePackage>,
     pub members: BTreeMap<String, (LocalWorkspaceSource, PackageVersion)>,
+    /// Folders that are linked without joining the workspace, with their version if known.
+    pub folders: BTreeMap<String, Option<PackageVersion>>,
     pub registry_dependencies: Vec<WorkspaceRegistryDependency>,
     pub peer_dependencies: Vec<WorkspacePeerDependency>,
     pub declarations: Vec<crate::application::outcome::RequirementDiagnostic>,
+    /// Some range comes from a file whose digest the lockfile does not record.
+    pub uses_catalogs: bool,
 }
 
 pub(crate) fn workspace_materialization(
@@ -671,6 +675,11 @@ pub(crate) fn workspace_materialization_from_discovered(
         });
         members.insert(member.name().to_owned(), (source, version));
     }
+    let folders = workspace
+        .linked_folders()
+        .iter()
+        .map(|folder| (folder.name().to_owned(), folder.version().cloned()))
+        .collect::<BTreeMap<_, _>>();
     for member in workspace.members() {
         let manifest = replacement
             .filter(|(path, _)| *path == member.path())
@@ -679,6 +688,9 @@ pub(crate) fn workspace_materialization_from_discovered(
             .get(member.name())
             .ok_or("workspace member has no lockfile identity")?;
         for (name, range) in manifest.peer_dependencies() {
+            if folder_provides(&folders, name, range)? {
+                continue;
+            }
             let (requirement, provider) = if let Some((source, version)) = members.get(name) {
                 let requirement = workspace_requirement(range, version)?;
                 if !requirement.matches(version) {
@@ -741,6 +753,9 @@ pub(crate) fn workspace_materialization_from_discovered(
         ] {
             for (name, range) in dependency_map {
                 let Some((source, version)) = members.get(name) else {
+                    if folder_provides(&folders, name, range)? {
+                        continue;
+                    }
                     if range.starts_with("workspace:") {
                         return Err(format!(
                             "workspace dependency '{}' in member '{}' has no local workspace target; refusing registry fallback",
@@ -801,15 +816,57 @@ pub(crate) fn workspace_materialization_from_discovered(
             }
         }
     }
-    let links = plan_workspace_links(root, packages).map_err(|error| error.to_string())?;
+    let linked = workspace
+        .linked_folders()
+        .iter()
+        .map(|folder| Ok((folder.name().parse()?, folder.directory().to_path_buf())))
+        .collect::<Result<Vec<_>, tapid_core::DomainError>>()
+        .map_err(|error| error.to_string())?;
+    let links = plan_workspace_links(root, packages)
+        .and_then(|plan| plan.with_folders(root, linked))
+        .map_err(|error| error.to_string())?;
     Ok(WorkspaceMaterialization {
         links,
         locked,
         members,
+        folders,
         registry_dependencies,
         peer_dependencies,
         declarations,
+        uses_catalogs: std::iter::once(workspace.root())
+            .chain(workspace.members().iter().map(|member| member.manifest()))
+            .any(PackageManifest::uses_catalogs),
     })
+}
+
+/// Whether a folder that is linked without joining the workspace provides this dependency.
+/// The link is the only package of that name at the project root, so a range that it
+/// does not satisfy is an error instead of a second, registry package.
+fn folder_provides(
+    folders: &BTreeMap<String, Option<PackageVersion>>,
+    name: &str,
+    range: &str,
+) -> Result<bool, String> {
+    let Some(version) = folders.get(name) else {
+        return Ok(false);
+    };
+    if tapid_manifest::dependency_folder(range).is_some() {
+        return Ok(true);
+    }
+    let Some(version) = version else {
+        return Err(format!(
+            "dependency '{name}@{range}' is linked to a folder without a package.json, so its version cannot be checked"
+        ));
+    };
+    if range
+        .parse::<Requirement>()
+        .is_ok_and(|requirement| !requirement.is_alias() && requirement.matches(version))
+    {
+        return Ok(true);
+    }
+    Err(format!(
+        "dependency '{name}@{range}' is linked to a folder with version {version}, which does not match"
+    ))
 }
 
 fn validate_workspace_peer_providers(
@@ -1335,6 +1392,22 @@ fn workspace_root_resolution(
                     format!("workspace:{}", source.path()),
                 )?;
                 workspace_root_keys.push(LockfilePackageKey::workspace(source.clone()).to_string());
+                continue;
+            }
+            if let Some(version) = workspace.folders.get(name) {
+                if tapid_manifest::dependency_folder(range).is_none() {
+                    return Err(format!(
+                        "dependency '{name}' is declared both as a folder and as '{range}'"
+                    ));
+                }
+                let local_name = name
+                    .parse::<PackageName>()
+                    .map_err(|error| error.to_string())?;
+                register_local_root_identity(
+                    &mut local_root_identities,
+                    local_name,
+                    format!("folder:{version:?}"),
+                )?;
                 continue;
             }
             if range.starts_with("workspace:") {

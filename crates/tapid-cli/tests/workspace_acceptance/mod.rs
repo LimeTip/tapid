@@ -242,7 +242,7 @@ fn unsupported_workspace_glob_preserves_manifests_lock_store_and_activation() {
     let root = fixture.project.path();
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("package.json")).unwrap()).unwrap();
-    manifest["workspaces"] = serde_json::json!(["apps/*", "packages/**"]);
+    manifest["workspaces"] = serde_json::json!(["apps/*", "packages/[u]i"]);
     fixture
         .project
         .write("package.json", &serde_json::to_vec(&manifest).unwrap())
@@ -262,7 +262,7 @@ fn unsupported_workspace_glob_preserves_manifests_lock_store_and_activation() {
         assert!(!output.status.success(), "{args:?}");
         assert!(
             String::from_utf8_lossy(&output.stderr)
-                .contains("unsupported workspace pattern 'packages/**'"),
+                .contains("unsupported workspace pattern 'packages/[u]i'"),
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );

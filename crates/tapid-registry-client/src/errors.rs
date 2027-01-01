@@ -7,6 +7,8 @@ pub enum MetadataError {
     InvalidPackageName(String),
     InvalidVersion(String),
     InvalidIntegrity(String),
+    /// No version of this package has a SHA-512 digest in the registry's metadata.
+    UndeclaredIntegrity(String),
     InvalidArtifact(String),
     InvalidDependency(String),
     UnsupportedIntegrity(String),

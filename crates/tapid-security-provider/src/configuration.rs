@@ -91,7 +91,7 @@ impl ProviderConfig {
             .origin
             .parse::<RegistryOrigin>()
             .map_err(|_| InvalidProviderConfig)?;
-        if document.version != 1 || origin.as_str() != document.origin {
+        if document.version != 1 || origin.as_str() != document.origin || origin.path().is_some() {
             return Err(InvalidProviderConfig);
         }
         for name in [

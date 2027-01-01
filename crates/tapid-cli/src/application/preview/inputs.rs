@@ -6,7 +6,7 @@ use crate::filesystem::{
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use tapid_manifest::Workspace;
+use tapid_manifest::{Catalogs, Workspace};
 
 pub(super) struct Inputs {
     pub workspace: Workspace,
@@ -60,6 +60,17 @@ impl Inputs {
                     .map_err(|e| OperationalError::from_source(ErrorKind::Manifest, e))?,
             );
             files.insert(path, Some(digest_bytes(&bytes)));
+        }
+        for name in tapid_manifest::WORKSPACE_FILES {
+            let path = root.join(name);
+            let bytes = read(&path, tapid_manifest::MAX_MANIFEST_BYTES)?;
+            files.insert(path, bytes.as_deref().map(digest_bytes));
+        }
+        let catalogs = Catalogs::read(&root, &manifests[&root.join("package.json")])?;
+        for (path, manifest) in &mut manifests {
+            *manifest = manifest.clone().with_catalogs(&catalogs).map_err(|error| {
+                OperationalError::from_source(ErrorKind::Manifest, error).at_manifest(path)
+            })?;
         }
         let workspace =
             Workspace::discover_bounded_with_member_source(&root, 100_000, 4096, |path, text| {

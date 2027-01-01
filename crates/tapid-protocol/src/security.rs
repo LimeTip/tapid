@@ -201,8 +201,9 @@ fn valid_package(package: &PackageInstanceWire) -> bool {
     package
         .registry
         .parse::<RegistryOrigin>()
-        .map(|o| o.to_string())
         .ok()
+        .filter(|registry| registry.path().is_none())
+        .map(|registry| registry.to_string())
         .as_deref()
         == Some(package.registry.as_str())
         && package.name.parse::<PackageName>().is_ok()
