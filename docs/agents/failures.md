@@ -54,7 +54,7 @@ outside the range it declares, which npm also allows; `warning_details` names bo
 | `unchanged` | Nothing in the project changed in this call. It does not prove an earlier call changed nothing | Fix and retry per `retry` |
 | `rolled_back` | The attempt was reverted | Fix and retry |
 | `committed` | The change is durable | Review the diff; do not repeat the mutation |
-| `committed_cleanup_pending` | Durable, but cleanup failed. Exit status is nonzero | Review the diff, resolve cleanup via [Troubleshooting](https://tapid.dev/docs/troubleshooting/) guidance, do not repeat |
+| `committed_cleanup_pending` | Durable, but cleanup failed. Exit status is nonzero | Review the diff, resolve cleanup via [Troubleshooting](https://help.limetip.com/tapid/troubleshooting/) guidance, do not repeat |
 | `recovery_required` | An interrupted operation needs recovery | `status`, then an install that recovers it. No other mutation first |
 
 ## Status blockers

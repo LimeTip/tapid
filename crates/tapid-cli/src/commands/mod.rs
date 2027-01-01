@@ -216,7 +216,7 @@ pub(crate) enum Command {
     Sbom(sbom::Args),
     /// Download, verify, and install the latest stable Tapid release.
     #[command(
-        long_about = "Download and verify the latest stable Tapid release for this platform, then replace the current executable or --destination.\n\nUses the signed release record from tapid.dev by default. If release discovery is unavailable, a cached release may be used for recovery; the command reports when it cannot check the latest version.",
+        long_about = "Download and verify the latest stable Tapid release for this platform, then replace the current executable or --destination.\n\nUses the signed release record from limetip.com by default. If release discovery is unavailable, a cached release may be used for recovery; the command reports when it cannot check the latest version.",
         after_help = "Examples:
   tapid upgrade --dry-run
   tapid upgrade"

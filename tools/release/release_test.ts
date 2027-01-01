@@ -353,8 +353,8 @@ test("public smoke tests use the published installer and released version", asyn
   // Keep the tagged installer evidence while checking the live website copies too.
   assert(workflow.includes('installer_url="$INSTALLER_URL"'));
   assert(workflow.includes('$installerUrl = $env:INSTALLER_URL'));
-  assert(workflow.includes("https://tapid.dev/install.sh"));
-  assert(workflow.includes("https://tapid.dev/install.ps1"));
+  assert(workflow.includes("https://limetip.com/tapid/install.sh"));
+  assert(workflow.includes("https://limetip.com/tapid/install.ps1"));
   assert(workflow.includes('"$installer_url" -o "$RUNNER_TEMP/install.sh"'));
   assert(workflow.includes('$installerUrl --output $installer'));
   assert(workflow.includes('sh "$RUNNER_TEMP/install.sh" --version "$RELEASE_TAG"'));
@@ -723,7 +723,7 @@ test("native Windows archive fixture refreshes release records before each insta
   assertEquals(fixture.match(/^          Write-FixtureReleaseRecord$/gm)?.length, 2);
   assert(fixture.includes('tapid-release-v1`t1.2.3'));
   assert(fixture.includes('$size = (Get-Item -LiteralPath $archive).Length'));
-  assert(fixture.includes("'https://tapid.dev/releases/v1/v1.2.3.tsv'"));
+  assert(fixture.includes("'https://limetip.com/tapid/releases/v1/v1.2.3.tsv'"));
   assert(fixture.includes('https://gitlab.example/tapid/releases/v1.2.3/downloads/$archiveName'));
   assert(fixture.includes('fixture did not use release record discovery and artifact URLs'));
   assert(!fixture.includes('SHA256SUMS'));

@@ -64,7 +64,7 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\\n' "$url" >> "$INSTALLER_FIXTURE/requests"
 case "$url" in
-  https://tapid.dev/*) if [ -n "\${FIXTURE_PRIMARY_DOWN:-}" ]; then exit "\${FIXTURE_PRIMARY_DOWN}"; fi ;;
+  https://limetip.com/*) if [ -n "\${FIXTURE_PRIMARY_DOWN:-}" ]; then exit "\${FIXTURE_PRIMARY_DOWN}"; fi ;;
 esac
 case "$url" in
   *.tsv.sig) cp "$INSTALLER_FIXTURE/release.tsv.sig" "$out" ;;
@@ -114,7 +114,7 @@ test("Unix installer follows owned discovery and provider-neutral artifact URLs"
     await f.installShell();
     ok(!(await readFile(join(f.directory, "policy-args"), "utf8")).includes("--local-build"));
     equal((await run(join(f.install, "tapid"), ["--version"])).stdout.trim(), "tapid 1.2.3");
-    equal(await f.requests(), `https://tapid.dev/releases/v1/latest.tsv\nhttps://gitlab.example/releases/${archive}\n`);
+    equal(await f.requests(), `https://limetip.com/tapid/releases/v1/latest.tsv\nhttps://gitlab.example/releases/${archive}\n`);
     await writeFile(join(f.directory, "record.tsv"), f.record(`https://downloads.example.org/files/${archive}`));
     await f.installShell();
     ok((await f.requests()).endsWith(`https://downloads.example.org/files/${archive}\n`));
@@ -470,7 +470,7 @@ test("Unix installer binds explicit versions and supports a record endpoint over
   const f = await fixture();
   try {
     await f.installShell(["--version", "v1.2.3"]);
-    ok((await f.requests()).startsWith("https://tapid.dev/releases/v1/v1.2.3.tsv\n"));
+    ok((await f.requests()).startsWith("https://limetip.com/tapid/releases/v1/v1.2.3.tsv\n"));
     await f.installShell(["--version", "1.2.3"], { TAPID_RELEASE_RECORD_URL: "https://releases.example/custom.tsv" });
     ok((await f.requests()).includes("https://releases.example/custom.tsv\n"));
     await rejects(() => f.installShell(["--version", "1.2.4"]), /invalid release record/);
@@ -481,19 +481,19 @@ test("Unix installer binds explicit versions and supports a record endpoint over
   } finally { await f.cleanup(); }
 });
 
-test("Unix installer falls back to the signed GitHub release record only when tapid.dev is unreachable", { skip: platform === "win32" }, async () => {
+test("Unix installer falls back to the signed GitHub release record only when limetip.com is unreachable", { skip: platform === "win32" }, async () => {
   const f = await fixture();
   try {
     const down = { FIXTURE_PRIMARY_DOWN: "22" };
     const result = await f.installShell([], down);
-    ok(/tapid\.dev was unreachable/.test(result.stderr));
-    ok((await f.requests()).startsWith("https://tapid.dev/releases/v1/latest.tsv\nhttps://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv\n"));
+    ok(/limetip\.com was unreachable/.test(result.stderr));
+    ok((await f.requests()).startsWith("https://limetip.com/tapid/releases/v1/latest.tsv\nhttps://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv\n"));
     await f.installShell(["--version", "1.2.3"], down);
     ok((await f.requests()).includes("https://github.com/LimeTip/tapid/releases/download/v1.2.3/tapid-release-v1.tsv\n"));
     // The fallback record faces the same native signature check.
     await rejects(() => f.installShell([], { ...down, FIXTURE_SIGNATURE_STATUS: "1" }), /signature verification failed/);
     // An explicit record URL is never widened to GitHub.
-    await rejects(() => f.installShell([], { ...down, TAPID_RELEASE_RECORD_URL: "https://tapid.dev/releases/v1/latest.tsv" }), /could not download release record/);
+    await rejects(() => f.installShell([], { ...down, TAPID_RELEASE_RECORD_URL: "https://limetip.com/tapid/releases/v1/latest.tsv" }), /could not download release record/);
     // Oversized (63) or partial (18) responses were received and never fall back.
     await rm(join(f.directory, "requests"));
     for (const status of ["63", "18"]) {
@@ -534,7 +534,7 @@ test("Unix installer rejects malformed records without fallback or replacing an 
     }
     equal(
       await f.requests(),
-      "https://tapid.dev/releases/v1/latest.tsv\n".repeat(malformed.length),
+      "https://limetip.com/tapid/releases/v1/latest.tsv\n".repeat(malformed.length),
     );
   } finally { await f.cleanup(); }
 });

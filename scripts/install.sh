@@ -42,7 +42,7 @@ bootstrap_sha256() {
 missing_platform_fail() {
   case "$BOOTSTRAP_VERSION:$target" in
     @*) ;;
-    *:*-apple-darwin) fail "this release has no prebuilt binary for $target; run the installer from https://tapid.dev/install.sh without a custom release record" ;;
+    *:*-apple-darwin) fail "this release has no prebuilt binary for $target; run the installer from https://limetip.com/tapid/install.sh without a custom release record" ;;
   esac
   fail "installer bootstrap pins are missing; use a published release installer"
 }
@@ -155,7 +155,7 @@ Environment:
 
 An install into the default directory adds it to PATH in the startup files of
 your shell, so new terminals find tapid.
-Default installs use the release record at tapid.dev.
+Default installs use the release record at limetip.com.
 On an Apple Silicon Mac, a release without a prebuilt binary is built from
 crates.io. A temporary Rust toolchain is downloaded if needed and then removed.
 Explicit versions through 0.0.10 use historical GitHub assets and SHA256SUMS.
@@ -767,14 +767,14 @@ elif needs_source_build; then
   build_from_source
 else
   record_fallback_url=""
-  record_url="${TAPID_RELEASE_RECORD_URL:-https://tapid.dev/releases/v1/latest.tsv}"
+  record_url="${TAPID_RELEASE_RECORD_URL:-https://limetip.com/tapid/releases/v1/latest.tsv}"
   if [ -z "${TAPID_RELEASE_RECORD_URL-}" ]; then
     # The same signed record is a GitHub release asset. It is used only when
-    # tapid.dev cannot be reached; the signature check is identical.
+    # limetip.com cannot be reached; the signature check is identical.
     if [ "$VERSION" = latest ]; then
       record_fallback_url="https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv"
     else
-      record_url="https://tapid.dev/releases/v1/v$VERSION.tsv"
+      record_url="https://limetip.com/tapid/releases/v1/v$VERSION.tsv"
       record_fallback_url="https://github.com/LimeTip/tapid/releases/download/v$VERSION/tapid-release-v1.tsv"
     fi
   fi
@@ -797,8 +797,8 @@ else
     # below and never replaced by another source after a verification failure.
     [ -n "$record_fallback_url" ] || fail "could not download release record or signature"
     rm -f "$tmp_dir/release.tsv" "$tmp_dir/release.tsv.sig"
-    fetch_record "$record_fallback_url" || fail "could not download release record or signature from tapid.dev or the GitHub release assets"
-    printf 'tapid.dev was unreachable; using the signed release record from the GitHub release assets (github.com/LimeTip/tapid).\n' >&2
+    fetch_record "$record_fallback_url" || fail "could not download release record or signature from limetip.com or the GitHub release assets"
+    printf 'limetip.com was unreachable; using the signed release record from the GitHub release assets (github.com/LimeTip/tapid).\n' >&2
   fi
   [ "$(wc -c < "$tmp_dir/release.tsv" | tr -d '[:space:]')" -le "$MAX_RECORD_BYTES" ] || fail "release record exceeds the size limit"
   [ -s "$tmp_dir/release.tsv.sig" ] || fail "release record signature is empty"

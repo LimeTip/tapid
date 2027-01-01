@@ -330,7 +330,7 @@ jobs:
           LATEST_INSTALLER_URL: ${{ needs.resolve.outputs.latest_installer_sh }}
         run: |
           set -euo pipefail
-          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --max-filesize 262144 -fsSL https://tapid.dev/install.sh -o "$RUNNER_TEMP/public-install.sh"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --max-filesize 262144 -fsSL https://limetip.com/tapid/install.sh -o "$RUNNER_TEMP/public-install.sh"
           shasum -a 256 "$RUNNER_TEMP/public-install.sh" > "$RUNNER_TEMP/public-installer-sha256.txt"
           # The public script must match latest, even when explicitly testing an older release.
           latest_installer_url="$LATEST_INSTALLER_URL"
@@ -617,7 +617,7 @@ jobs:
           LATEST_INSTALLER_URL: ${{ needs.resolve.outputs.latest_installer_ps1 }}
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'public-install.ps1'
-          curl.exe --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --max-filesize 262144 -fsSL https://tapid.dev/install.ps1 --output $installer
+          curl.exe --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 60 --max-filesize 262144 -fsSL https://limetip.com/tapid/install.ps1 --output $installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installerDigest = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash.ToLowerInvariant()
           "$installerDigest  public-install.ps1" | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP 'public-installer-sha256.txt')

@@ -114,11 +114,11 @@ impl Fixture {
 for url do :; done
 printf '%s\n' "$url" >> "$FIXTURE/requests"
 case "$url" in
-  https://tapid.dev/*) if [ -e "$FIXTURE/primary-down" ]; then exit 22; fi ;;
+  https://limetip.com/*) if [ -e "$FIXTURE/primary-down" ]; then exit 22; fi ;;
 esac
 case "$url" in
-  https://tapid.dev/releases/v1/latest.tsv|https://custom.test/latest.tsv) /bin/cat "$FIXTURE/release.tsv" ;;
-  https://tapid.dev/releases/v1/latest.tsv.sig|https://custom.test/latest.tsv.sig) /bin/cat "$FIXTURE/release.tsv.sig" ;;
+  https://limetip.com/tapid/releases/v1/latest.tsv|https://custom.test/latest.tsv) /bin/cat "$FIXTURE/release.tsv" ;;
+  https://limetip.com/tapid/releases/v1/latest.tsv.sig|https://custom.test/latest.tsv.sig) /bin/cat "$FIXTURE/release.tsv.sig" ;;
   https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv) /bin/cat "$FIXTURE/${GITHUB_RECORD:-release.tsv}" ;;
   https://github.com/LimeTip/tapid/releases/latest/download/tapid-release-v1.tsv.sig) /bin/cat "$FIXTURE/release.tsv.sig" ;;
   */artifact/*) /bin/cat "$FIXTURE/artifact.tar.gz" ;;
@@ -415,7 +415,7 @@ fn unreachable_primary_uses_signed_github_release_record() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("tapid.dev was unreachable"), "{stdout}");
+    assert!(stdout.contains("limetip.com was unreachable"), "{stdout}");
     assert!(stdout.contains("Upgraded Tapid to 0.0.11"), "{stdout}");
     let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
     assert!(requests.contains(
@@ -468,7 +468,10 @@ fn invalid_primary_record_does_not_fall_back_to_github() {
 fn explicit_record_url_never_falls_back_to_github() {
     let fixture = Fixture::new();
     fs::write(fixture.root.join("primary-down"), b"").unwrap();
-    let output = fixture.upgrade(&["--release-url", "https://tapid.dev/releases/v1/latest.tsv"]);
+    let output = fixture.upgrade(&[
+        "--release-url",
+        "https://limetip.com/tapid/releases/v1/latest.tsv",
+    ]);
     assert!(!output.status.success());
     let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
     assert!(
@@ -485,7 +488,7 @@ fn explicit_release_record_url_overrides_default_discovery() {
     assert!(output.status.success());
     let requests = fs::read_to_string(fixture.root.join("requests")).unwrap();
     assert!(requests.starts_with("https://custom.test/latest.tsv\n"));
-    assert!(!requests.contains("tapid.dev"));
+    assert!(!requests.contains("limetip.com"));
 }
 
 #[test]

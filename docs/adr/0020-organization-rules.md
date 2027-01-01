@@ -14,7 +14,7 @@ rules off. Accounts and organizations belong to the hosted portal
 ## Decision
 
 With `TAPID_ORG_TOKEN` set, resolution first reads the organization's rules from
-`https://app.tapid.dev/api/cli/rules`. Without the variable nothing changes and nothing is
+`https://app.limetip.com/api/cli/rules`. Without the variable nothing changes and nothing is
 requested. `crates/tapid-policy` owns the format and how each rule combines with the
 project's. The CLI owns the request and the cached copy.
 
@@ -49,4 +49,4 @@ manager or edit the lockfile. Protect `tapid.toml` and `tapid.lock` with code re
 use `organization = "required"` in repositories that must not run without the rules.
 
 Resolving with a token makes one extra request. Organizations that pin outgoing traffic
-must allow `app.tapid.dev`.
+must allow `app.limetip.com`.

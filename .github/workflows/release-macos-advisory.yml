@@ -157,7 +157,7 @@ jobs:
             # Releases before 0.0.20 change startup files only on request.
             options=(--version "$RELEASE_TAG" --configure-path)
           else
-            url=https://tapid.dev/install.sh
+            url=https://limetip.com/tapid/install.sh
             options=()
           fi
           installer "$url" | clean bash -s -- ${options[@]+"${options[@]}"}

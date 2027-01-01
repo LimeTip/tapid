@@ -751,7 +751,7 @@ test("public smoke uses published binary rather than source build", () => {
     ),
   );
   for (const extension of ["sh", "ps1"]) {
-    assert.ok(workflow.includes("https://tapid.dev/install." + extension));
+    assert.ok(workflow.includes("https://limetip.com/tapid/install." + extension));
     assert.ok(workflow.includes("selected_installer_" + extension));
     assert.ok(workflow.includes("latest_installer_" + extension));
   }
