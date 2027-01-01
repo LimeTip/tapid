@@ -41,4 +41,6 @@ Reports may concern:
 
 ## Security principles
 
-Tapid treats package metadata, archives, scripts, native binaries, and executable code as untrusted. It verifies artifacts by digest, disables dependency lifecycle scripts by default, fails closed for unsafe unattended decisions, keeps private registry routing explicit, and separates factual evidence from policy decisions.
+Tapid treats package metadata, archives, scripts, native binaries, and executable code as untrusted. By default it verifies artifacts by digest, disables dependency lifecycle scripts, fails closed for unsafe unattended decisions, keeps private registry routing explicit, and separates factual evidence from policy decisions.
+
+One option weakens digest verification. With `--allow-unverified-registry-artifacts`, an online install accepts an npm artifact whose metadata declares no integrity digest, and warns that it could not be authenticated.
