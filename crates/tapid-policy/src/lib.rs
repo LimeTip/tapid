@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::fmt;
 
 mod audit;
+pub mod check;
 pub mod malware;
 mod mode;
 mod organization;
