@@ -1,12 +1,12 @@
 # Security Policy
 
-Tapid is currently in the design and planning stage. There is no production Tapid registry or released Tapid binary in this repository yet.
+This policy covers the Tapid command-line tool and its installers. Security fixes go into a new release, so update to the [latest release](https://github.com/LimeTip/tapid/releases/latest) and check that the problem is still there before you report it. Tapid does not run a package registry.
 
 ## Reporting a vulnerability
 
 Please do not disclose security vulnerabilities in public issues, discussions, pull requests, or social media.
 
-Use the private security advisory mechanism for the [`limetip/tapid`](https://github.com/limetip/tapid) repository when available. If it is unavailable, use the official private contact method listed on [limetip.com](https://limetip.com/tapid/).
+[Send a private report on GitHub](https://github.com/LimeTip/tapid/security/advisories/new). If you can't use GitHub, write to support@limetip.com.
 
 A useful report includes:
 
@@ -41,4 +41,4 @@ Reports may concern:
 
 ## Security principles
 
-Tapid will treat package metadata, archives, scripts, native binaries, and executable code as untrusted. It will verify artifacts by digest, disable dependency lifecycle scripts by default, fail closed for unsafe unattended decisions, keep private registry routing explicit, and separate factual evidence from policy decisions.
+Tapid treats package metadata, archives, scripts, native binaries, and executable code as untrusted. It verifies artifacts by digest, disables dependency lifecycle scripts by default, fails closed for unsafe unattended decisions, keeps private registry routing explicit, and separates factual evidence from policy decisions.
