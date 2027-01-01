@@ -21,7 +21,7 @@ version and release URL: normal generated bootstrap archives are already among t
 eleven draft assets. A future implementation must validate this for each actual
 handoff, including historical installer differences.
 
-The installers download metadata/signatures from `limetip.com`, then bootstrap and
+The installers download metadata/signatures from `tapid.dev`, then bootstrap and
 target archives from embedded or signed GitHub URLs. `TAPID_RELEASE_RECORD_URL`
 alone cannot redirect the journey. Rewriting installers or signed records would
 weaken exact-draft evidence and was not used.

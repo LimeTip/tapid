@@ -43,7 +43,7 @@ This bounded model does not implement multiple placements of the same package un
 
 # Compatibility matrix
 
-This matrix distinguishes current implemented behavior from accepted target contracts that are explicitly marked pending. Supported means covered by relevant local contract or runtime tests; an ADR or configured CI job alone is not support evidence. It does not mean full npm compatibility or production readiness.
+This matrix distinguishes current implemented behavior from accepted target contracts that are explicitly marked pending. Supported means covered by relevant local contract or runtime tests; an ADR or configured CI job alone is not support evidence. It does not mean full npm compatibility, and it is not the evidence record that the [adoption checklist](production-adoption.md) describes.
 
 | Contract | Current behavior | Stable limitation |
 |---|---|---|
