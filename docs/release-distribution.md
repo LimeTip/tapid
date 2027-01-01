@@ -410,8 +410,8 @@ Selected and latest consumer evidence remains separate even when their tags matc
 A concurrent promotion that changes public latest after capture fails the run.
 
 The website source is maintained outside this repository. Inventory discovers
-release-documentation links under `/docs/releases/` from the public homepage and
-performs bounded reads of those same-origin routes. Missing navigation or an
+release-documentation links under `https://help.limetip.com/tapid/releases/` from
+`https://limetip.com/tapid/` and performs bounded reads of those routes. Missing navigation or an
 unreachable route fails; HTTP success does not substitute for native installation.
 
 Rerun **Public installer smoke** using `release_tag` for an explicit stable tag,
