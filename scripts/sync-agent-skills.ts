@@ -1,22 +1,23 @@
 // Keep Claude's committed skill tree in sync with the cross-tool source.
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { readRegularFile } from "../tools/release/regular_file.ts";
 
-function files(directory: string): Map<string, Buffer> {
+async function files(directory: string): Promise<Map<string, Buffer>> {
   const result = new Map<string, Buffer>();
-  const walk = (relative: string): void => {
+  const walk = async (relative: string): Promise<void> => {
     const path = join(directory, relative);
     const stat = lstatSync(path);
     if (stat.isSymbolicLink()) throw new Error(`Skill trees must use regular files: ${path}`);
     if (stat.isDirectory()) {
-      for (const entry of readdirSync(path).sort()) walk(join(relative, entry));
-    } else if (stat.isFile()) {
-      result.set(relative, readFileSync(path));
+      for (const entry of readdirSync(path).sort()) await walk(join(relative, entry));
     } else {
-      throw new Error(`Unsupported skill entry: ${path}`);
+      const contents = await readRegularFile(path);
+      if (!contents) throw new Error(`Unsupported skill entry: ${path}`);
+      result.set(relative, contents);
     }
   };
-  walk("");
+  await walk("");
   return result;
 }
 
@@ -30,12 +31,12 @@ try {
       throw new Error(`Skill trees must use regular directories: ${parent}`);
     }
   }
-  const source = files(".agents/skills");
+  const source = await files(".agents/skills");
   if (![...source.keys()].some((path) => path.endsWith("SKILL.md"))) {
     throw new Error("No canonical skills found in .agents/skills");
   }
   const targetDirectory = ".claude/skills";
-  const target = existsSync(targetDirectory) ? files(targetDirectory) : new Map<string, Buffer>();
+  const target = existsSync(targetDirectory) ? await files(targetDirectory) : new Map<string, Buffer>();
   if (mode[0] === "--write") {
     for (const [relative, contents] of source) {
       const path = join(targetDirectory, relative);

@@ -23,14 +23,14 @@ pub fn read_acl(path: &std::path::Path) -> (u16, Vec<u8>) {
         )
     };
     assert_eq!(status, 0, "query exact DACL");
-    assert!(!dacl.is_null(), "fixture must have a real DACL");
+    let dacl = std::ptr::NonNull::new(dacl).expect("fixture must have a real DACL");
     let mut control = 0;
     let mut revision = 0;
     // SAFETY: GetNamedSecurityInfoW owns a valid descriptor and ACL until LocalFree.
     let (control_status, bytes) = unsafe {
         let control_status = GetSecurityDescriptorControl(descriptor, &mut control, &mut revision);
-        let bytes =
-            std::slice::from_raw_parts(dacl.cast::<u8>(), (*dacl).AclSize as usize).to_vec();
+        let length = usize::from(dacl.as_ref().AclSize);
+        let bytes = std::slice::from_raw_parts(dacl.as_ptr().cast::<u8>(), length).to_vec();
         LocalFree(descriptor);
         (control_status, bytes)
     };

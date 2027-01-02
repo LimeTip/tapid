@@ -5,7 +5,7 @@ use super::{
 };
 use std::{
     path::Path,
-    ptr::{null, null_mut},
+    ptr::{NonNull, null, null_mut},
 };
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -79,7 +79,7 @@ impl Object {
         let read = unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) };
         let null_dacl = dacl.is_null();
         let mut blocked_integrity = false;
-        if !labels.is_null() {
+        if let Some(labels) = NonNull::new(labels) {
             use windows_sys::Win32::Security::{
                 ACE_HEADER, GetAce, GetSidSubAuthority, GetSidSubAuthorityCount, IsValidSid,
                 SYSTEM_MANDATORY_LABEL_ACE,
@@ -88,15 +88,19 @@ impl Object {
                 SECURITY_MANDATORY_LOW_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
                 SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
             };
-            for index in 0..u32::from(unsafe { (*labels).AceCount }) {
+            for index in 0..u32::from(unsafe { labels.as_ref() }.AceCount) {
                 let mut ace = null_mut();
-                if unsafe { GetAce(labels, index, &mut ace) } == 0 {
+                if unsafe { GetAce(labels.as_ptr(), index, &mut ace) } == 0 {
                     blocked_integrity = true;
                     break;
                 }
+                let Some(ace) = NonNull::new(ace) else {
+                    blocked_integrity = true;
+                    break;
+                };
                 // SAFETY: GetSecurityInfo owns this native ACL until LocalFree. Check the
                 // ACE header and size before interpreting the mandatory-label payload.
-                let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+                let header = unsafe { ace.cast::<ACE_HEADER>().as_ref() };
                 if header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE as u8 {
                     if usize::from(header.AceSize)
                         < std::mem::size_of::<SYSTEM_MANDATORY_LABEL_ACE>()
@@ -104,8 +108,11 @@ impl Object {
                         blocked_integrity = true;
                         break;
                     }
-                    let label = unsafe { &*ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>() };
-                    let sid = std::ptr::addr_of!(label.SidStart).cast_mut().cast();
+                    let ace = ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+                    let label = unsafe { ace.as_ref() };
+                    // The SID continues past SidStart, so derive its pointer from the
+                    // whole entry rather than from a reference to the first field.
+                    let sid = unsafe { std::ptr::addr_of_mut!((*ace.as_ptr()).SidStart) }.cast();
                     if unsafe { IsValidSid(sid) } == 0 {
                         blocked_integrity = true;
                         break;
@@ -487,14 +494,10 @@ mod tests {
                 0
             );
             let status = GetSecurityDescriptorControl(descriptor, &mut control, &mut revision);
-            let bytes = if dacl.is_null() {
-                None
-            } else {
-                Some(
-                    std::slice::from_raw_parts(dacl.cast::<u8>(), (*dacl).AclSize as usize)
-                        .to_vec(),
-                )
-            };
+            let bytes = NonNull::new(dacl).map(|dacl| {
+                let length = usize::from(dacl.as_ref().AclSize);
+                std::slice::from_raw_parts(dacl.as_ptr().cast::<u8>(), length).to_vec()
+            });
             windows_sys::Win32::Foundation::LocalFree(descriptor);
             assert_ne!(status, 0);
             (control, bytes)
