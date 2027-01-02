@@ -2,7 +2,7 @@
 name = "tapid-linker"
 readme = "README.md"
 description = "Deterministic node_modules layout planning for Tapid"
-version = "0.0.13"
+version = "0.0.14"
 edition.workspace = true
 license.workspace = true
 license-file.workspace = true
@@ -14,8 +14,8 @@ authors.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
-tapid-core = { version = "0.0.8", path = "../tapid-core" }
-tapid-manifest = { version = "0.0.14", path = "../tapid-manifest" }
+tapid-core = { version = "0.0.9", path = "../tapid-core" }
+tapid-manifest = { version = "0.0.15", path = "../tapid-manifest" }
 sha2 = "0.10"
 
 [dev-dependencies]

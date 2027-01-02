@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-core"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "base64 0.22.1",
  "semver",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-linker"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "sha2 0.10.9",
  "tapid-core",
@@ -1347,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-lockfile"
-version = "0.0.19"
+version = "0.0.20"
 dependencies = [
  "serde",
  "serde_json",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-manifest"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "libc",
  "saphyr",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-policy"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-protocol"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "serde",
  "tapid-core",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-publish"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "sha2 0.10.9",
  "tapid-core",
@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-registry-client"
-version = "0.0.14"
+version = "0.0.15"
 dependencies = [
  "httpdate",
  "reqwest",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-resolver"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "semver",
  "tapid-core",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-runner"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "libc",
  "serde",
@@ -1444,7 +1444,7 @@ dependencies = [
 
 [[package]]
 name = "tapid-store"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "fs4",
  "hex",
