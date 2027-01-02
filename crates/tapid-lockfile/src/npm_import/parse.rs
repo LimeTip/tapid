@@ -1,3 +1,4 @@
+use super::overrides::{Overrides, Selection};
 use super::*;
 use std::fmt;
 use tapid_core::RegistryOrigin;
@@ -202,8 +203,12 @@ pub(super) fn lookup<T>(
         };
     }
 }
+/// Finds the placement of a dependency. `Overrides::validate` checks its version, because
+/// the requirement that applies can depend on the packages above `parent`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn edge(
     packages: &BTreeMap<String, ImportedNpmPackage>,
+    selections: &mut Vec<Selection>,
     parent: &str,
     name: &str,
     requirement: &Requirement,
@@ -223,22 +228,20 @@ pub(super) fn edge(
             ))
         };
     };
-    let selected = &packages[&target];
-    if !requirement.matches(&selected.version)
-        || requirement.package_name(&name.parse::<PackageName>().expect("validated name"))
-            != &selected.name
-    {
-        return Err(error(
-            at,
-            parent,
-            name,
-            "selected package identity/version does not satisfy its declared requirement",
-        ));
-    }
+    selections.push(Selection {
+        parent: parent.to_owned(),
+        name: name.parse().expect("validated name"),
+        requirement: requirement.clone(),
+        target: target.clone(),
+        at: at.to_owned(),
+    });
     Ok(Some(target))
 }
 
-pub(super) fn graph(input: &Value) -> Result<ImportedNpmGraph, NpmImportError> {
+pub(super) fn graph(
+    input: &Value,
+    overrides: &Map<String, Value>,
+) -> Result<ImportedNpmGraph, NpmImportError> {
     let top = object(input, "/", "root")?;
     if top.get("lockfileVersion").and_then(Value::as_u64) != Some(3) {
         return Err(error(
@@ -315,6 +318,7 @@ pub(super) fn graph(input: &Value) -> Result<ImportedNpmGraph, NpmImportError> {
         workspace_links.insert(path.clone(), target.to_owned());
     }
     let mut packages = BTreeMap::new();
+    let mut selections = Vec::new();
     for (path, value) in entries.iter().filter(|(path, _)| !path.is_empty()) {
         let at = pointer("/packages", path);
         let entry = object(value, &at, path)?;
@@ -497,6 +501,7 @@ pub(super) fn graph(input: &Value) -> Result<ImportedNpmGraph, NpmImportError> {
             };
             if let Some(target) = edge(
                 &packages,
+                &mut selections,
                 &path,
                 &name,
                 &requirement,
@@ -513,6 +518,7 @@ pub(super) fn graph(input: &Value) -> Result<ImportedNpmGraph, NpmImportError> {
         for (name, requirement) in peers {
             if let Some(target) = edge(
                 &packages,
+                &mut selections,
                 &path,
                 &name,
                 &requirement,
@@ -537,7 +543,14 @@ pub(super) fn graph(input: &Value) -> Result<ImportedNpmGraph, NpmImportError> {
         package.peers = peer_edges;
         package.optional_peers = meta;
     }
-    let root_points = entry_roots(root, "", &packages, &workspaces, &workspace_links)?;
+    let root_points = entry_roots(
+        root,
+        "",
+        &packages,
+        &mut selections,
+        &workspaces,
+        &workspace_links,
+    )?;
     let mut roots = root_points.dependencies;
     let mut optional_roots = root_points.optional_dependencies;
     let mut member_roots = BTreeMap::new();
@@ -546,6 +559,7 @@ pub(super) fn graph(input: &Value) -> Result<ImportedNpmGraph, NpmImportError> {
             member.as_object().expect("member"),
             path,
             &packages,
+            &mut selections,
             &workspaces,
             &workspace_links,
         )?;
@@ -562,6 +576,8 @@ pub(super) fn graph(input: &Value) -> Result<ImportedNpmGraph, NpmImportError> {
         }
         member_roots.insert(path.clone(), selected);
     }
+    Overrides::parse(overrides, &input["packages"][""], "/overrides")?
+        .validate(&packages, &selections)?;
     let graph = ImportedNpmGraph {
         packages,
         roots,
@@ -578,6 +594,7 @@ fn entry_roots(
     entry: &Map<String, Value>,
     parent: &str,
     packages: &BTreeMap<String, ImportedNpmPackage>,
+    selections: &mut Vec<Selection>,
     workspaces: &BTreeMap<String, Value>,
     workspace_links: &BTreeMap<String, String>,
 ) -> Result<ImportedNpmEntryPoints, NpmImportError> {
@@ -677,6 +694,7 @@ fn entry_roots(
     for (name, req) in requirements {
         if let Some(target) = edge(
             packages,
+            selections,
             parent,
             &name,
             &req,
@@ -693,6 +711,7 @@ fn entry_roots(
     for (name, req) in peers {
         if let Some(target) = edge(
             packages,
+            selections,
             parent,
             &name,
             &req,

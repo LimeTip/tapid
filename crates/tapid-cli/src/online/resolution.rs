@@ -7,7 +7,7 @@ use crate::application::outcome::{
 };
 
 mod exclusions;
-use super::nested_overrides::{NestedOverride, Selector};
+use super::nested_overrides::NestedOverride;
 use exclusions::{candidate_exclusions, with_exclusions};
 
 fn resolution_error(
@@ -1288,7 +1288,7 @@ pub(super) fn manifest_nested_overrides(
         } else {
             key
         };
-        let target = Selector::parse(name)?;
+        let target = name.parse::<OverrideSelector>()?;
         if target.versions.is_some() {
             return Err(format!(
                 "unsupported override selector '{name}': version-qualified selectors are supported only for the package that contains the override"
@@ -1297,7 +1297,7 @@ pub(super) fn manifest_nested_overrides(
         rules.push(NestedOverride {
             path: path
                 .iter()
-                .map(|selector| Selector::parse(selector))
+                .map(|selector| selector.parse::<OverrideSelector>())
                 .collect::<Result<_, _>>()?,
             name: target.name,
             requirement: override_requirement(

@@ -11,56 +11,9 @@ use super::*;
 /// One override with the packages, outermost first, below which it applies.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct NestedOverride {
-    pub(super) path: Vec<Selector>,
+    pub(super) path: Vec<OverrideSelector>,
     pub(super) name: PackageName,
     pub(super) requirement: Requirement,
-}
-
-/// A package name, optionally with a version range.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Selector {
-    pub(super) name: PackageName,
-    pub(super) versions: Option<Requirement>,
-}
-
-impl Selector {
-    pub(super) fn parse(selector: &str) -> Result<Self, String> {
-        let unprefixed = selector.strip_prefix("npm:").unwrap_or(selector);
-        let (name, versions) = match unprefixed.rfind('@').filter(|index| *index > 0) {
-            Some(index) => (&unprefixed[..index], Some(&unprefixed[index + 1..])),
-            None => (unprefixed, None),
-        };
-        let invalid = |error: &dyn std::fmt::Display| {
-            format!("invalid override selector '{selector}': {error}")
-        };
-        let versions = versions
-            .map(|versions| versions.parse::<Requirement>())
-            .transpose()
-            .map_err(|error| invalid(&error))?;
-        if versions
-            .as_ref()
-            .is_some_and(|versions| versions.is_alias() || versions.dist_tag().is_some())
-        {
-            return Err(invalid(&"only a version range can follow the name"));
-        }
-        Ok(Self {
-            name: name.parse().map_err(|error| invalid(&error))?,
-            versions,
-        })
-    }
-
-    fn matches(
-        &self,
-        local_name: &PackageName,
-        id: &tapid_registry_client::RegistryPackageId,
-    ) -> bool {
-        id.registry.as_str() == NPM
-            && &self.name == local_name
-            && self
-                .versions
-                .as_ref()
-                .is_none_or(|versions| versions.matches(&id.version))
-    }
 }
 
 /// The overrides that apply to the dependencies of each selected package.
@@ -161,11 +114,9 @@ fn active_overrides(rules: &[NestedOverride], resolution: &Resolution) -> Active
             .collect::<Vec<_>>();
         while let Some((name, id, matched)) = pending.pop() {
             let matched = matched
-                + usize::from(
-                    rule.path
-                        .get(matched)
-                        .is_some_and(|selector| selector.matches(name, id)),
-                );
+                + usize::from(rule.path.get(matched).is_some_and(|selector| {
+                    id.registry.as_str() == NPM && selector.selects(name, &id.version)
+                }));
             if !visited.insert((id, matched)) {
                 continue;
             }
