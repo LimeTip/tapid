@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://limetip.com/tapid/">Website</a> ·
+  <a href="https://limetip.com/">Website</a> ·
   <a href="crates/tapid-cli/README.md">CLI guide</a> ·
   <a href="docs/compatibility.md">Compatibility</a> ·
   <a href="#contributing">Contribute</a>
