@@ -1922,3 +1922,53 @@ fn npm_import_keeps_the_path_of_the_registry_it_was_made_for() {
     let message = String::from_utf8_lossy(&other.stderr);
     assert!(message.contains("registry identity mismatch"), "{message}");
 }
+
+#[test]
+fn npm_import_accepts_a_version_that_only_an_override_explains() {
+    let project = TempProject::new("npm-import-overrides").unwrap();
+    let mut manifest = serde_json::json!({
+        "name":"example","version":"1.0.0","dependencies":{"parent":"1.0.0"}
+    });
+    let package = |name: &str, version: &str| {
+        serde_json::json!({
+            "version": version,
+            "resolved": format!("https://registry.npmjs.org/{name}/-/{name}-{version}.tgz"),
+            "integrity": format!("sha512-{}==", "A".repeat(86)),
+        })
+    };
+    let mut parent = package("parent", "1.0.0");
+    parent["dependencies"] = serde_json::json!({"child":"1.0.0"});
+    let npm = serde_json::json!({"lockfileVersion":3,"packages":{
+        "": manifest,
+        "node_modules/parent": parent,
+        "node_modules/child": package("child", "2.0.0"),
+    }});
+    project
+        .write("package-lock.json", npm.to_string().as_bytes())
+        .unwrap();
+    let mut import = |overrides: serde_json::Value| {
+        manifest["overrides"] = overrides;
+        project
+            .write("package.json", manifest.to_string().as_bytes())
+            .unwrap();
+        invoke(&project, &["import-package-lock", "package-lock.json"])
+    };
+    let refused = import(serde_json::json!({"child":"3.0.0"}));
+    assert!(!refused.status.success());
+    let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        message.contains("its override in package.json"),
+        "{message}"
+    );
+    assert!(!project.path().join("tapid.lock").exists());
+
+    let imported = import(serde_json::json!({"child":"2.0.0"}));
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let lock = fs::read_to_string(project.path().join("tapid.lock")).unwrap();
+    let lock: serde_json::Value = serde_json::from_str(&lock).unwrap();
+    assert_eq!(lock["overrides"], serde_json::json!({"child":"2.0.0"}));
+}

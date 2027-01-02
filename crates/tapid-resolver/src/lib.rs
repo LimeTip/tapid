@@ -9,6 +9,9 @@ use std::{
 use tapid_core::{PackageName, PackageSource, PackageVersion, PeerContext};
 use tapid_registry_client::{RegistryPackageId, RegistrySnapshot};
 
+mod override_selector;
+pub use override_selector::OverrideSelector;
+
 #[cfg(test)]
 thread_local! {
     static REQUIREMENT_BASE_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

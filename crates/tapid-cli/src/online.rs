@@ -70,8 +70,8 @@ use tapid_registry_client::{
     RegistryClientError,
 };
 use tapid_resolver::{
-    Dependency, PackageVersionMetadata, RegistryMetadata, Requirement, Resolution,
-    ResolutionOptions, ResolveError,
+    Dependency, OverrideSelector, PackageVersionMetadata, RegistryMetadata, Requirement,
+    Resolution, ResolutionOptions, ResolveError,
 };
 use tapid_store::{Store, StoreTransaction};
 

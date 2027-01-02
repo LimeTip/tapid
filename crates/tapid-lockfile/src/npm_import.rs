@@ -6,6 +6,7 @@ use tapid_core::{ArtifactDigest, PackageIntegrity, PackageName, PackageVersion};
 
 mod inventory;
 mod json;
+mod overrides;
 mod parse;
 mod workspace;
 pub use inventory::{NpmInventoryError, NpmLockInventory, NpmLockedPackage};
@@ -19,6 +20,9 @@ pub struct ImportedNpmLockfile {
     lockfile_version: u32,
     root_manifest_digest: String,
     npm_lock: Value,
+    /// The root manifest's `overrides`. npm does not write them to its lock.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    overrides: Map<String, Value>,
     #[serde(skip)]
     graph: std::sync::OnceLock<std::sync::Arc<ImportedNpmGraph>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -85,7 +89,8 @@ pub struct ImportedNpmGraph {
 impl ImportedNpmLockfile {
     pub fn import(input: &str, manifest: &str, digest: &str) -> Result<Self, NpmImportError> {
         let npm_lock = parse::json(input)?;
-        let graph = parse::graph(&npm_lock)?;
+        let overrides = manifest_overrides(manifest)?;
+        let graph = parse::graph(&npm_lock, &overrides)?;
         validate_manifest_fields(&npm_lock, manifest)?;
         let digest = digest
             .parse::<ArtifactDigest>()
@@ -94,6 +99,7 @@ impl ImportedNpmLockfile {
             lockfile_version: 8,
             root_manifest_digest: digest.to_string(),
             npm_lock,
+            overrides,
             graph: std::sync::OnceLock::from(std::sync::Arc::new(graph)),
             workspace_manifest_digests: BTreeMap::new(),
             registries: BTreeMap::new(),
@@ -188,6 +194,15 @@ impl ImportedNpmLockfile {
                 "imported lock does not match package.json; import its matching npm lock again",
             ));
         }
+        // Imports by earlier versions did not record overrides.
+        if !self.overrides.is_empty() && self.overrides != manifest_overrides(manifest)? {
+            return Err(parse::error(
+                "/overrides",
+                "root",
+                "overrides",
+                "imported lock does not match package.json; import its matching npm lock again",
+            ));
+        }
         validate_manifest_fields(&self.npm_lock, manifest)
     }
 
@@ -221,7 +236,7 @@ impl ImportedNpmLockfile {
         if let Some(graph) = self.graph.get() {
             return Ok(graph.clone());
         }
-        let mut graph = parse::graph(&self.npm_lock)?;
+        let mut graph = parse::graph(&self.npm_lock, &self.overrides)?;
         apply_registries(&mut graph, &self.registries)?;
         let _ = self.graph.set(std::sync::Arc::new(graph));
         Ok(self
@@ -240,7 +255,7 @@ impl ImportedNpmLockfile {
             .into_iter()
             .map(|(path, registry)| (path, registry.to_string()))
             .collect();
-        let mut graph = parse::graph(&self.npm_lock)?;
+        let mut graph = parse::graph(&self.npm_lock, &self.overrides)?;
         apply_registries(&mut graph, &registries)?;
         self.registries = registries;
         self.graph = std::sync::OnceLock::from(std::sync::Arc::new(graph));
@@ -576,6 +591,19 @@ impl crate::graph::PathGraph for ImportedPathGraph<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "npm_import/overrides_tests.rs"]
+mod overrides_tests;
+
+fn manifest_overrides(manifest: &str) -> Result<Map<String, Value>, NpmImportError> {
+    let manifest = parse::json(manifest)?;
+    parse::object(&manifest, "/package.json", "root")?
+        .get("overrides")
+        .map(|overrides| parse::object(overrides, "/package.json/overrides", "root").cloned())
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
 
 fn validate_manifest_fields(npm_lock: &Value, manifest: &str) -> Result<(), NpmImportError> {
     let manifest = parse::json(manifest)?;
