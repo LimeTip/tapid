@@ -1,6 +1,10 @@
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 
+// Some Node 22 to 24 builds on Windows report a 64-bit volume number for a path
+// and a 32-bit one for an open file, so only the shared half can be compared.
+const volume = (dev: bigint) => process.platform === "win32" ? BigInt.asUintN(32, dev) : dev;
+
 /**
  * Reads a regular file, or returns null for a link, directory or special file.
  *
@@ -21,7 +25,7 @@ export async function readRegularFile(path: string): Promise<Buffer | null> {
   try {
     const opened = await file.stat({ bigint: true });
     const named = await lstat(path, { bigint: true });
-    if (!opened.isFile() || !named.isFile() || opened.dev !== named.dev || opened.ino !== named.ino) return null;
+    if (!opened.isFile() || !named.isFile() || volume(opened.dev) !== volume(named.dev) || opened.ino !== named.ino) return null;
     return await file.readFile();
   } finally {
     await file.close();
