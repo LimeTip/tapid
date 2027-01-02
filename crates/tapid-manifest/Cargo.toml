@@ -2,7 +2,7 @@
 name = "tapid-manifest"
 readme = "README.md"
 description = "Manifest parsing and package metadata models for Tapid"
-version = "0.0.14"
+version = "0.0.15"
 edition.workspace = true
 license.workspace = true
 license-file.workspace = true
@@ -14,7 +14,7 @@ authors.workspace = true
 saphyr = { version = "0.5", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tapid-core = { version = "0.0.8", path = "../tapid-core" }
+tapid-core = { version = "0.0.9", path = "../tapid-core" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
