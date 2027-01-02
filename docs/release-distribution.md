@@ -411,7 +411,7 @@ A concurrent promotion that changes public latest after capture fails the run.
 
 The website source is maintained outside this repository. Inventory discovers
 release-documentation links under `https://help.limetip.com/tapid/releases/` from
-`https://limetip.com/tapid/` and performs bounded reads of those routes. Missing navigation or an
+`https://limetip.com/` and performs bounded reads of those routes. Missing navigation or an
 unreachable route fails; HTTP success does not substitute for native installation.
 
 Rerun **Public installer smoke** using `release_tag` for an explicit stable tag,

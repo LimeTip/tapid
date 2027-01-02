@@ -240,8 +240,8 @@ export async function verifyPublicInventory(identity: SmokeIdentity, directory: 
   // Website source is maintained outside this checkout. Discover release docs
   // from public navigation rather than guessing a deployment path.
   const homepage = join(directory, 'website.html');
-  await download('https://limetip.com/tapid/', homepage, 2 * 1024 * 1024, adapters.fetch);
-  await adapters.onPublicUrl?.('https://limetip.com/tapid/');
+  await download('https://limetip.com/', homepage, 2 * 1024 * 1024, adapters.fetch);
+  await adapters.onPublicUrl?.('https://limetip.com/');
   const html = await readFile(homepage, 'utf8');
   const routes = [...new Set([...html.matchAll(/href="(https:\/\/help\.limetip\.com\/tapid\/releases\/[A-Za-z0-9/_-]+\/)["#]/g)].map(match => match[1]))];
   if (!routes.length || routes.length > 10) throw Error('missing or excessive public release documentation routes');

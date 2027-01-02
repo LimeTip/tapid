@@ -13,7 +13,7 @@ export function renderFormula(tag: string, commit: string): string {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('formula needs the full 40-character release commit');
   return `class Tapid < Formula
   desc "Deterministic JavaScript and TypeScript package manager"
-  homepage "https://limetip.com/tapid/"
+  homepage "https://limetip.com/"
   url "https://github.com/LimeTip/tapid.git",
       tag:      "v${version}",
       revision: "${commit}"
