@@ -1,6 +1,7 @@
+import { readRegularFile } from "./regular_file.ts";
 import { compareStableVersions, stableVersionParts } from "./versions.ts";
 import { execFile } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -67,7 +68,7 @@ export function preparationFiles(version: string, baseline: string, preparedFrom
 }
 
 async function validateExistingNotes(notesPath: string): Promise<void> {
-  if (!(await lstat(notesPath)).isFile() || !(await readFile(notesPath, "utf8")).trim()) {
+  if (!(await readRegularFile(notesPath))?.toString("utf8").trim()) {
     throw new Error(`existing release notes must be a nonempty regular file: ${notesPath}`);
   }
 }

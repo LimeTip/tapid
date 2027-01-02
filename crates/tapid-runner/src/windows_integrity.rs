@@ -39,6 +39,12 @@ impl Drop for Descriptor {
     }
 }
 
+/// The SID continues past SidStart, so its pointer is derived from the whole entry.
+fn label_sid(ace: NonNull<SYSTEM_MANDATORY_LABEL_ACE>) -> *mut c_void {
+    // SAFETY: callers pass a live label entry; only the field address is computed.
+    unsafe { std::ptr::addr_of_mut!((*ace.as_ptr()).SidStart) }.cast()
+}
+
 struct LowLabel {
     _descriptor: Descriptor,
     sacl: *mut ACL,
@@ -91,8 +97,7 @@ impl LowLabel {
             return Err(failure(std::io::Error::last_os_error()));
         }
         let ace = NonNull::new(ace).ok_or_else(|| failure("missing generated label ACE"))?;
-        let ace = unsafe { ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>().as_ref() };
-        Ok((&ace.SidStart as *const u32).cast_mut().cast())
+        Ok(label_sid(ace.cast()))
     }
 }
 
@@ -197,17 +202,13 @@ fn verify_label(file: &File, inherits: bool) -> Result<(), ExecutionError> {
     {
         return Err(failure("invalid mandatory-label ACE"));
     }
-    let ace = unsafe { pointer.cast::<SYSTEM_MANDATORY_LABEL_ACE>().as_ref() };
+    let entry = pointer.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+    let ace = unsafe { entry.as_ref() };
     let expected = LowLabel::new(inherits)?;
     let inheritance = (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) as u8;
     if ace.Mask != SYSTEM_MANDATORY_LABEL_NO_WRITE_UP
         || (inherits && ace.Header.AceFlags & inheritance != inheritance)
-        || unsafe {
-            EqualSid(
-                (&ace.SidStart as *const u32).cast_mut().cast(),
-                expected.sid()?,
-            )
-        } == 0
+        || unsafe { EqualSid(label_sid(entry), expected.sid()?) } == 0
     {
         return Err(failure(
             "write target label must be low with no-write-up and subtree inheritance",

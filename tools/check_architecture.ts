@@ -1,10 +1,11 @@
 #!/usr/bin/env -S node --experimental-strip-types
 
 import { execFile } from "node:child_process";
-import { lstat, readFile } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
+import { readRegularFile } from "./release/regular_file.ts";
 
 const execFileAsync = promisify(execFile);
 const REVIEW_RECOMMENDATION = 800;
@@ -76,14 +77,14 @@ function isProductionRust(path: string): boolean {
     !parts.some((part) => EXCLUDED_TEST_PARTS.has(part));
 }
 
-async function readRegularFile(path: string): Promise<Buffer> {
-  const stats = await lstat(path);
-  if (!stats.isFile()) throw new Error(`architecture input must be a regular file: ${path}`);
-  return await readFile(path);
+async function readInput(path: string): Promise<Buffer> {
+  const bytes = await readRegularFile(path);
+  if (!bytes) throw new Error(`architecture input must be a regular file: ${path}`);
+  return bytes;
 }
 
 async function physicalLineCount(path: string): Promise<number> {
-  const bytes = await readRegularFile(path);
+  const bytes = await readInput(path);
   if (bytes.length === 0) return 0;
   let lines = bytes[bytes.length - 1] === 10 ? 0 : 1;
   for (const byte of bytes) if (byte === 10) lines++;
@@ -95,7 +96,7 @@ async function readExceptions(root: string, tracked: Set<string>) {
   const errors: string[] = [];
   if (!tracked.has(EXCEPTIONS_PATH)) return { exceptions, errors };
 
-  const text = (await readRegularFile(join(root, EXCEPTIONS_PATH))).toString("utf8");
+  const text = (await readInput(join(root, EXCEPTIONS_PATH))).toString("utf8");
   for (const [index, rawLine] of text.split(/\r?\n/).entries()) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;

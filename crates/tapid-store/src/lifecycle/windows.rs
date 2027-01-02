@@ -268,12 +268,15 @@ fn validate_key(file: &File, sid: PSID) -> io::Result<()> {
     if header.AceType != 0 || usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>() {
         return Err(failure());
     }
-    let ace = unsafe { ace.cast::<ACCESS_ALLOWED_ACE>().as_ref() };
+    let entry = ace.cast::<ACCESS_ALLOWED_ACE>();
+    let ace = unsafe { entry.as_ref() };
+    // The SID continues past SidStart, so derive its pointer from the whole entry.
+    let ace_sid = unsafe { std::ptr::addr_of_mut!((*entry.as_ptr()).SidStart) }.cast();
     // Only a single explicit FILE_ALL_ACCESS ACE for this user is accepted. Never repair a weak DACL.
     if ace.Header.AceType != 0
         || ace.Header.AceFlags != 0
         || ace.Mask != FILE_ALL_ACCESS
-        || unsafe { EqualSid((&ace.SidStart as *const u32).cast_mut().cast(), sid) } == 0
+        || unsafe { EqualSid(ace_sid, sid) } == 0
     {
         return Err(failure());
     }
