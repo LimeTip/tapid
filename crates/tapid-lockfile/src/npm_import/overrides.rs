@@ -21,7 +21,6 @@ struct Rule {
     /// `None` leaves the declared requirement in force.
     replacement: Option<Requirement>,
     parent: Option<usize>,
-    has_children: bool,
 }
 
 /// Entries of `overrides`, each after the entry that contains it.
@@ -63,7 +62,6 @@ impl Overrides {
                     selector,
                     replacement: own.and_then(|own| replacement(own, root)),
                     parent,
-                    has_children: children.is_some(),
                 });
                 if let Some(children) = children {
                     pending.push((Some(rules.len() - 1), children, at));
@@ -73,24 +71,37 @@ impl Overrides {
         Ok(Self(rules))
     }
 
-    /// The entry for a dependency of a package that was reached through `scope`.
+    /// The entry for a dependency of a package that was reached through `scope`. npm uses
+    /// the first of several entries in the order of `package.json`, which the parsed
+    /// manifest does not keep, so an error stands for more than one.
     fn rule(
         &self,
-        scope: Option<usize>,
+        mut scope: Option<usize>,
         name: &PackageName,
         version: &PackageVersion,
-    ) -> Option<usize> {
-        let selects = |index: &usize| self.0[*index].selector.selects(name, version);
-        let mut scope = scope;
+    ) -> Result<Option<usize>, &'static str> {
+        let matching: Vec<_> = (0..self.0.len())
+            .filter(|index| self.0[*index].selector.selects(name, version))
+            .collect();
         loop {
-            let inner = (0..self.0.len())
-                .filter(|index| self.0[*index].parent == scope)
-                .find(selects);
-            // A package can depend on another copy of itself.
-            if let Some(rule) = inner.or_else(|| scope.filter(selects)) {
-                return Some(rule);
+            let mut inner = matching
+                .iter()
+                .copied()
+                .filter(|index| self.0[*index].parent == scope);
+            if let Some(rule) = inner.next() {
+                return match inner.next() {
+                    Some(_) => Err("more than one entry in overrides matches the selected version"),
+                    None => Ok(Some(rule)),
+                };
             }
-            scope = self.0[scope?].parent;
+            let Some(outer) = scope else {
+                return Ok(None);
+            };
+            // A package can depend on another copy of itself.
+            if matching.contains(&outer) {
+                return Ok(scope);
+            }
+            scope = self.0[outer].parent;
         }
     }
 
@@ -122,7 +133,16 @@ impl Overrides {
             for &index in outgoing.get(parent).into_iter().flatten() {
                 let selection = &selections[index];
                 let selected = &packages[&selection.target];
-                let rule = self.rule(scope, &selection.name, &selected.version);
+                let rule = self
+                    .rule(scope, &selection.name, &selected.version)
+                    .map_err(|reason| {
+                        error(
+                            &selection.at,
+                            &selection.parent,
+                            selection.name.as_str(),
+                            reason,
+                        )
+                    })?;
                 // npm refuses an override that differs from the project's own dependency.
                 let replacement = rule
                     .filter(|_| !parent.is_empty())
@@ -135,8 +155,7 @@ impl Overrides {
                 } else {
                     failed.insert(index, replacement.is_some());
                 }
-                let inner = rule.filter(|rule| self.0[*rule].has_children).or(scope);
-                pending.push((&selection.target, inner));
+                pending.push((&selection.target, rule.or(scope)));
             }
         }
         for (index, overridden) in failed {
@@ -159,8 +178,11 @@ impl Overrides {
 }
 
 /// Expands `$name` to the project's own range for that dependency, in npm's order.
-/// npm keeps the declared requirement for `*`.
+/// npm keeps the declared requirement for a literal `*`, but not for a reference to one.
 fn replacement(value: &str, root: &Value) -> Option<Requirement> {
+    if matches!(value, "" | "*") {
+        return None;
+    }
     let value = match value.strip_prefix('$') {
         Some(reference) => [
             "devDependencies",
@@ -172,8 +194,5 @@ fn replacement(value: &str, root: &Value) -> Option<Requirement> {
         .find_map(|field| root.get(field)?.get(reference)?.as_str())?,
         None => value,
     };
-    if matches!(value, "" | "*") {
-        return None;
-    }
     value.parse().ok()
 }

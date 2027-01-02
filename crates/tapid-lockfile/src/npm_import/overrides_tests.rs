@@ -240,3 +240,51 @@ fn a_lock_without_overrides_keeps_its_format() {
     let lock = import(json!({}), &exact_child("1.0.0")).unwrap();
     assert!(!lock.to_json().unwrap().contains("overrides"));
 }
+
+#[test]
+fn a_matched_override_ends_the_scope_of_an_unrelated_one() {
+    let entries = [
+        (
+            "node_modules/parent",
+            "parent",
+            "1.0.0",
+            json!({"middle":"1.0.0"}),
+        ),
+        (
+            "node_modules/middle",
+            "middle",
+            "2.0.0",
+            json!({"child":"1.0.0"}),
+        ),
+        ("node_modules/child", "child", "1.0.0", json!({})),
+    ];
+    // As in npm, `middle` is reached through its own entry, so `parent.child` is not used.
+    for middle in [json!("2.0.0"), json!({".":"2.0.0"})] {
+        import(
+            json!({"parent":{"child":"2.0.0"},"middle":middle}),
+            &entries,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_reference_to_any_version_replaces_the_declared_range() {
+    let (mut input, mut manifest) = project(&json!({"child":"$parent"}), &exact_child("2.0.0"));
+    input["packages"][""]["dependencies"]["parent"] = json!("*");
+    manifest["dependencies"]["parent"] = json!("*");
+    ImportedNpmLockfile::import(&input.to_string(), &manifest.to_string(), DIGEST).unwrap();
+}
+
+/// npm uses the first entry in the written order, which a parsed manifest does not keep.
+#[test]
+fn two_entries_for_the_same_version_are_refused() {
+    let second = |range: &str| {
+        let mut overrides = json!({"parent@^1":{"child":"2.0.0"}});
+        overrides[format!("parent{range}")] = json!({"child":"3.0.0"});
+        import(overrides, &exact_child("2.0.0"))
+    };
+    second("@^2").unwrap();
+    let error = second("").unwrap_err().to_string();
+    assert!(error.contains("more than one entry"), "{error}");
+}
