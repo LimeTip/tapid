@@ -220,6 +220,30 @@ fn create_folder_link(
     Err("workspace package links are unsupported on this platform".to_owned())
 }
 
+/// Compares paths as written. Reading a link gives `C:\folder` for `\\?\C:\folder`, and
+/// a folder that does not exist yet cannot be resolved to compare it.
+#[cfg(windows)]
+fn same_windows_path(left: &Path, right: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let split = |path: &Path| {
+        let mut components = path.components();
+        let Some(Component::Prefix(prefix)) = components.next() else {
+            return None;
+        };
+        let volume = match prefix.kind() {
+            Prefix::Disk(disk) | Prefix::VerbatimDisk(disk) => {
+                (vec![disk.to_ascii_uppercase()], Default::default())
+            }
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                (server.as_encoded_bytes().to_vec(), share.to_owned())
+            }
+            _ => return None,
+        };
+        Some((volume, components.as_path().to_owned()))
+    };
+    left == right || split(left).is_some_and(|left| Some(left) == split(right))
+}
+
 /// Rejects a staged link that no longer points to `source`.
 fn validate_folder_link(
     stage: &Path,
@@ -248,7 +272,7 @@ fn validate_folder_link(
     #[cfg(unix)]
     let resolves_to_source = raw_target == relative_path(&final_link_parent(stage, name)?, source);
     #[cfg(windows)]
-    let resolves_to_source = raw_target == source
+    let resolves_to_source = same_windows_path(&raw_target, source)
         || fs::canonicalize(&raw_target).is_ok_and(|resolved_target| resolved_target == source);
     #[cfg(not(any(unix, windows)))]
     let resolves_to_source = false;
@@ -1577,5 +1601,17 @@ mod copy_tests {
             "copy-on-write project mutation must not alter verified store bytes"
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_match_with_and_without_the_verbatim_prefix() {
+        use super::same_windows_path;
+        let same = |left: &str, right: &str| same_windows_path(left.as_ref(), right.as_ref());
+        assert!(same(r"C:\a\b", r"\\?\C:\a\b"));
+        assert!(same(r"\\server\share\a", r"\\?\UNC\server\share\a"));
+        assert!(!same(r"D:\a\b", r"\\?\C:\a\b"));
+        assert!(!same(r"C:\a", r"\\?\C:\a\b"));
+        assert!(!same(r"a\b", r"\\?\C:\a\b"));
     }
 }

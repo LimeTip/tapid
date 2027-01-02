@@ -510,8 +510,10 @@ fn missing_folder(folder: &Path) -> std::io::Result<PathBuf> {
             Component::ParentDir => {
                 resolved.pop();
             }
-            component => {
-                resolved.push(component);
+            // Windows cannot open a drive such as `\\?\C:` without the root that follows it.
+            Component::Prefix(_) | Component::RootDir => resolved.push(component),
+            Component::Normal(name) => {
+                resolved.push(name);
                 match fs::canonicalize(&resolved) {
                     Ok(canonical) => resolved = canonical,
                     // A dangling link could later lead anywhere, so it is not a missing folder.
