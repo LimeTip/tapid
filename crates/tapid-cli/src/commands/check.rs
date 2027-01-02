@@ -1,11 +1,11 @@
 use crate::application::check::{
-    CheckReport, LockfileFindings, Lookups, NotChecked, REASON_INSTALL_SCRIPT, RuleStatus,
+    CheckReport, Excuse, LockfileFindings, Lookups, NotChecked, RuleStatus,
 };
 use crate::output::json::text;
 use clap::Args as ClapArgs;
 use std::{path::PathBuf, process::ExitCode};
 use tapid_lockfile::NpmLockedPackage;
-use tapid_policy::{provenance, release_age};
+use tapid_policy::{check::REASON_INSTALL_SCRIPT, provenance, release_age};
 use tapid_protocol::ReportClassification;
 
 #[derive(Debug, ClapArgs)]
@@ -20,7 +20,8 @@ pub(crate) struct Args {
     #[arg(long)]
     online: bool,
     /// Exit 1 when any package would be blocked, has a known vulnerability, or could not
-    /// be checked although it comes from the public npm registry, to stop a CI job.
+    /// be checked although it comes from the public npm registry, to stop a CI job. Exceptions
+    /// under [[check.exceptions]] in PATH/tapid.toml excuse reviewed findings until a date.
     #[arg(long)]
     fail_on_findings: bool,
 }
@@ -102,13 +103,13 @@ fn print_findings(path: &str, findings: &LockfileFindings, report: &CheckReport)
         let reasons = blocked
             .reasons
             .iter()
-            .map(|reason| describe_reason(reason))
+            .map(|(reason, excuse)| format!("{}{}", describe_reason(reason), note(excuse)))
             .collect::<Vec<_>>()
             .join("; ");
         println!("  - {}: {reasons}", identity(&blocked.package));
     }
     for vulnerable in &findings.vulnerable {
-        for advisory in &vulnerable.advisories {
+        for (advisory, excuse) in &vulnerable.advisories {
             let kind = match advisory.classification {
                 ReportClassification::ReportedMalware => "reported malware",
                 ReportClassification::Advisory => "known vulnerability",
@@ -120,7 +121,7 @@ fn print_findings(path: &str, findings: &LockfileFindings, report: &CheckReport)
                 .collect::<Vec<_>>()
                 .join(", ");
             println!(
-                "  - {}: {kind} {}, severity {}, fixed in {}",
+                "  - {}: {kind} {}, severity {}, fixed in {}{}",
                 identity(&vulnerable.package),
                 text(&advisory.id).0,
                 text(advisory.severity.as_deref().unwrap_or("unknown")).0,
@@ -128,7 +129,8 @@ fn print_findings(path: &str, findings: &LockfileFindings, report: &CheckReport)
                     "no listed version".to_owned()
                 } else {
                     text(fixes).0
-                }
+                },
+                note(excuse)
             );
         }
     }
@@ -143,6 +145,14 @@ fn print_findings(path: &str, findings: &LockfileFindings, report: &CheckReport)
             NotChecked::AdvisoryUnsupported => "an advisory could not be evaluated",
         };
         println!("  - {}: not fully checked, {reason}", identity(package));
+    }
+}
+
+fn note(excuse: &Excuse) -> String {
+    match excuse {
+        Excuse::None => String::new(),
+        Excuse::Excepted(reason) => format!(" (excepted: {})", text(reason).0),
+        Excuse::Expired => " (its exception has expired)".to_owned(),
     }
 }
 

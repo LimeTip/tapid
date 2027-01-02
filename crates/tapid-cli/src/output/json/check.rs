@@ -51,17 +51,22 @@ fn data(report: &CheckReport) -> Value {
                     "blocked": findings.blocked.iter().map(|blocked| json!({
                         "package": blocked.package.name.to_string(),
                         "version": blocked.package.version,
-                        "reasons": blocked.reasons,
+                        "reasons": blocked.reasons.iter().map(|(reason, _)| reason).collect::<Vec<_>>(),
+                        "excepted": blocked.reasons.iter()
+                            .filter(|(_, excuse)| excuse.excepted())
+                            .map(|(reason, _)| reason)
+                            .collect::<Vec<_>>(),
                     })).collect::<Vec<_>>(),
                     "vulnerable": advisories.then(|| findings.vulnerable.iter().map(|vulnerable| json!({
                         "package": vulnerable.package.name.to_string(),
                         "version": vulnerable.package.version,
-                        "advisories": vulnerable.advisories.iter().map(|advisory| json!({
+                        "advisories": vulnerable.advisories.iter().map(|(advisory, excuse)| json!({
                             "id": advisory.id,
                             "classification": advisory.classification,
                             "severity": advisory.severity,
                             "summary": advisory.summary,
                             "fixed_versions": advisory.fixes.iter().map(|fix| &fix.version).collect::<Vec<_>>(),
+                            "excepted": excuse.excepted(),
                         })).collect::<Vec<_>>(),
                     })).collect::<Vec<_>>()),
                     "not_checked": online.then(|| findings.not_checked.iter().map(|(package, reason)| json!({
@@ -78,6 +83,7 @@ fn data(report: &CheckReport) -> Value {
         "lockfiles": lockfiles,
         "blocked": report.blocked(),
         "vulnerable": advisories.then(|| report.vulnerable()),
+        "excepted": report.excepted(),
         "rules": {
             "install_scripts": "evaluated",
             "release_age": status(report.registry_rules()),

@@ -3,7 +3,7 @@ use crate::application::outcome::{
 };
 use clap::{Args as ClapArgs, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
-use tapid_manifest::PackageManifest;
+use tapid_manifest::{Catalogs, PackageManifest};
 
 const MAX_MANIFEST_BYTES: usize = 1_048_576;
 
@@ -60,6 +60,23 @@ pub(crate) fn run(args: Args, json: bool) -> ExitCode {
             }
         }
     }
+}
+
+/// Read a manifest of the project at `project_dir` with the ranges its catalogs give it.
+pub(crate) fn read_project_manifest(
+    project_dir: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<PackageManifest, OperationalError> {
+    let manifest = read_manifest_typed(path)?;
+    let root_path = project_dir.join("package.json");
+    let catalogs = if path == root_path {
+        Catalogs::read(project_dir, &manifest)
+    } else {
+        Catalogs::read(project_dir, &read_manifest_typed(&root_path)?)
+    }?;
+    manifest.with_catalogs(&catalogs).map_err(|error| {
+        OperationalError::from_source(ErrorKind::Manifest, error).at_manifest(path)
+    })
 }
 
 pub(crate) fn read_manifest_typed(

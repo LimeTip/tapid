@@ -197,7 +197,17 @@ pub(crate) fn plan_update(
                 continue;
             };
             declared = true;
+            let from_catalog = manifest.catalog_declaration(kind, &name).is_some();
+            if from_catalog && latest && !names.is_empty() {
+                return Err(OperationalError::new(
+                    ErrorKind::InvalidRequest,
+                    format!(
+                        "cannot update '{name}' to the latest version: package.json takes its range from a catalog; change the range in the catalog instead"
+                    ),
+                ));
+            }
             let requirement = if latest
+                && !from_catalog
                 && !crate::online::is_local_declaration(requirement)
                 && crate::online::copied_declaration(requirement)?.is_none()
             {
@@ -214,7 +224,7 @@ pub(crate) fn plan_update(
             } else {
                 requirement.clone()
             };
-            if latest {
+            if latest && !from_catalog {
                 next = next
                     .update_dependency_kind(kind, &name, &requirement)
                     .map_err(|error| {

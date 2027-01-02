@@ -222,6 +222,20 @@ fn overriding_an_alias_range_preserves_its_actual_identity() {
     );
 }
 #[test]
+fn registries_on_one_host_keep_their_own_transports_and_tokens() {
+    let allowed = ["https://gitlab.example".to_owned()];
+    let mut cache = BTreeMap::new();
+    for (path, token) in [("a", "one"), ("b", "two")] {
+        let route = crate::registry::RegistryRoute {
+            origin: format!("https://gitlab.example/{path}").parse().unwrap(),
+            token: Some(token.to_owned()),
+            policy: "bearer".to_owned(),
+        };
+        routing::transport_for_route(&mut cache, route, &allowed, false).unwrap();
+    }
+    assert_eq!(cache.len(), 2);
+}
+#[test]
 fn custom_private_origins_use_the_npm_metadata_protocol() {
     let registry: PackageSource = "https://127.0.0.1:9".parse().unwrap();
     let transport =

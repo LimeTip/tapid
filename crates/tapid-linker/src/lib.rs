@@ -24,6 +24,8 @@ pub use shims::{
     ShimEntry, ShimInterpreter, ShimPackage, ShimPlan, ShimStrategy, WorkspaceShimPackage,
     plan_shims, plan_shims_with_workspace_packages,
 };
-pub use workspace::{WorkspaceLink, WorkspaceLinkPlan, WorkspacePackage, plan_workspace_links};
+pub use workspace::{
+    FolderLink, WorkspaceLink, WorkspaceLinkPlan, WorkspacePackage, plan_workspace_links,
+};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

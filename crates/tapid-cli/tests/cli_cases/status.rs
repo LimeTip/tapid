@@ -758,7 +758,7 @@ fn status_reports_root_mismatch_despite_invalid_registry_or_workspace() {
         let project =
             tapid_test_support::TempProject::new("status-independent-root-mismatch").unwrap();
         let manifest = if invalid == "workspace" {
-            br#"{"name":"app","version":"1.0.1","workspaces":["packages/**"]}"#.as_slice()
+            br#"{"name":"app","version":"1.0.1","workspaces":["packages/[ab]"]}"#.as_slice()
         } else {
             br#"{"name":"app","version":"1.0.1"}"#.as_slice()
         };
@@ -809,7 +809,7 @@ fn status_reports_replay_blocker_despite_invalid_registry_or_workspace() {
     for invalid in ["registry", "workspace"] {
         let project = tapid_test_support::TempProject::new("status-independent-replay").unwrap();
         let manifest = if invalid == "workspace" {
-            br#"{"name":"app","version":"1.0.0","workspaces":["packages/**"]}"#.as_slice()
+            br#"{"name":"app","version":"1.0.0","workspaces":["packages/[ab]"]}"#.as_slice()
         } else {
             br#"{"name":"app","version":"1.0.0"}"#.as_slice()
         };
@@ -852,7 +852,7 @@ fn status_reports_replay_blocker_despite_invalid_registry_or_workspace() {
 #[test]
 fn status_reports_root_bindings_without_requiring_workspace_discovery() {
     let project = tapid_test_support::TempProject::new("status-independent-root-bindings").unwrap();
-    let manifest = br#"{"name":"app","version":"1.0.0","workspaces":["packages/**"],"dependencies":{"missing":"1"}}"#;
+    let manifest = br#"{"name":"app","version":"1.0.0","workspaces":["packages/[ab]"],"dependencies":{"missing":"1"}}"#;
     project.write("package.json", manifest).unwrap();
     let lock = Lockfile::new(&format!("sha256-{:x}", Sha256::digest(manifest))).unwrap();
     project

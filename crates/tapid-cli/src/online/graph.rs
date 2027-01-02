@@ -62,9 +62,11 @@ pub(super) fn resolve_package_graph(
         links: workspace_links,
         locked: workspace_locked,
         members: workspace_members,
+        folders: linked_folders,
         registry_dependencies: _,
         peer_dependencies: workspace_peer_dependencies,
         declarations,
+        uses_catalogs: _,
     } = workspace;
     let declarations = crate::application::outcome::DiagnosticContext::manifest_requirements(
         manifest,
@@ -302,6 +304,9 @@ pub(super) fn resolve_package_graph(
             lookahead.want(&root.registry, &root.name, &root.requirement);
         }
     }
+    // Packages whose registry declares no SHA-512 digest have no candidates. That only
+    // matters when nothing else satisfies the graph, so a failure names them.
+    let undeclared_integrity = std::cell::RefCell::new(BTreeSet::new());
     let mut fetch_records = |registry: &PackageSource, name: &PackageName| {
         let key = (registry.clone(), name.clone());
         if let Some(records) = metadata.get(&key) {
@@ -363,6 +368,15 @@ pub(super) fn resolve_package_graph(
                     artifacts
                 }
             };
+            let artifacts = match artifacts {
+                Err(RegistryClientError::Metadata(MetadataError::UndeclaredIntegrity(_))) => {
+                    undeclared_integrity
+                        .borrow_mut()
+                        .insert((registry.clone(), name.to_string()));
+                    Ok(Vec::new())
+                }
+                artifacts => artifacts,
+            };
             remote_records(registry_config, registry, name, &locked_versions, artifacts)?
         };
         if !resolving.get() || save_peer_metadata || !nested.is_empty() {
@@ -417,7 +431,7 @@ pub(super) fn resolve_package_graph(
         .collect::<BTreeSet<PackageRecordKey>>();
     let (shared_overrides, overrides_everywhere) =
         nested_overrides::split_shared(&nested, &overrides);
-    let ignore_peers = super::npmrc::legacy_peer_deps(project);
+    let ignore_peers = crate::npmrc::legacy_peer_deps(project);
     let local_peers = std::cell::RefCell::new(BTreeSet::new());
     let folder_overrides = resolution::folder_overrides(manifest)?;
     let prepare = |record: &mut PackageRecord, active: &nested_overrides::Active| {
@@ -435,7 +449,9 @@ pub(super) fn resolve_package_graph(
             record.peer_dependencies.clear();
         }
         record.peer_dependencies.retain(|name, range| {
-            let local = workspace_members.get(name).is_some_and(|(_, version)| {
+            let member = workspace_members.get(name).map(|(_, version)| version);
+            let folder = || linked_folders.get(name).and_then(Option::as_ref);
+            let local = member.or_else(folder).is_some_and(|version| {
                 range.parse::<Requirement>().is_ok_and(|requirement| {
                     !requirement.is_alias() && requirement.matches(version)
                 })
@@ -519,6 +535,19 @@ pub(super) fn resolve_package_graph(
                     &overrides,
                 );
             }
+            for (registry, name) in undeclared_integrity.borrow().iter() {
+                if error.to_string() == format!("package {name} was not found on {registry}") {
+                    return OperationalError::new(
+                        error.kind,
+                        format!(
+                            "{registry} declares no SHA-512 digest for any version of {name}, so Tapid cannot check its downloads"
+                        ),
+                    )
+                    .with_next_step(
+                        "Ask the registry for SHA-512 digests, or accept unchecked downloads with --allow-unverified-registry-artifacts.",
+                    );
+                }
+            }
             error
         })?;
     resolving.set(false);
@@ -529,11 +558,10 @@ pub(super) fn resolve_package_graph(
         &records,
     )?;
     // Never let a registry package stand in for a local one that nobody asked to replace.
-    if let Some(peer) = resolution
-        .automatic_peers
-        .iter()
-        .find(|peer| workspace_members.contains_key(peer.name.as_str()))
-    {
+    if let Some(peer) = resolution.automatic_peers.iter().find(|peer| {
+        workspace_members.contains_key(peer.name.as_str())
+            || linked_folders.contains_key(peer.name.as_str())
+    }) {
         return Err(OperationalError::new(
             ErrorKind::PeerDependency,
             format!(

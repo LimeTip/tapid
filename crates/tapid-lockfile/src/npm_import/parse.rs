@@ -409,8 +409,12 @@ pub(super) fn graph(input: &Value) -> Result<ImportedNpmGraph, NpmImportError> {
                 )
             })?;
         let basename = name.as_str().rsplit('/').next().expect("package name");
-        let expected = format!("/{}/-/{basename}-{version}.tgz", name.as_str());
-        if !url.path().ends_with(&expected) {
+        // GitLab repeats the scope in the file name.
+        let names_file = [basename, name.as_str()].iter().any(|file| {
+            url.path()
+                .ends_with(&format!("/{}/-/{file}-{version}.tgz", name.as_str()))
+        });
+        if !names_file {
             return Err(error(
                 &pointer(&at, "resolved"),
                 &identity,

@@ -464,8 +464,9 @@ A nonzero exit after commit does not mean the dependency change failed. Tapid re
 ## npm workspaces
 
 Declare members with root `workspaces`, for example `["apps/*", "packages/*"]`.
-Literal paths and `*` as a whole directory component are supported; unsupported
-glob syntax fails before mutation. Ordinary semver dependencies on member names
+Literal paths, `*`, `**`, and patterns that start with `!` are supported; other
+glob syntax fails before mutation. Without `workspaces`, the `packages` list of
+`pnpm-workspace.yaml` is used. Ordinary semver dependencies on member names
 link locally without registry fallback. `workspace:*`, `workspace:^`, and
 `workspace:~` are also accepted as compatibility syntax.
 
@@ -503,9 +504,9 @@ url = "https://packages.acme.example"
 token-env = "TAPID_ACME_NPM_TOKEN"
 ```
 
-`url` must be a canonical HTTPS origin without a path, query, fragment, or embedded user information. `token-env` is the name of an environment variable, never the credential value. Tapid reads that variable only when resolving packages routed to that entry. Scope configuration takes precedence over the default entry, including its credential source; a scope without `token-env` does not inherit the default entry's token. If a selected private route requires a missing or empty token, installation fails closed without falling back to another registry. Without `token-env`, the selected origin is used without bearer authentication. Credentials are attached only to requests for the exact configured origin, and redirects to another origin are rejected.
+`url` must be a canonical HTTPS address, with or without a path, and without a query, fragment, or embedded user information. A path selects one registry on a host, such as `https://gitlab.com/api/v4/packages/npm`. `token-env` is the name of an environment variable, never the credential value. Tapid reads that variable only when resolving packages routed to that entry. Scope configuration takes precedence over the default entry, including its credential source; a scope without `token-env` does not inherit the default entry's token. If a selected private route requires a missing or empty token, installation fails closed without falling back to another registry. Without `token-env`, the selected origin is used without bearer authentication. Credentials are attached only to requests for the exact configured origin (scheme, host, and port, because registries such as GitLab serve archives outside the registry's path), and redirects to another origin are rejected.
 
-The only supported credential provider is an environment variable selected by `token-env`. For local use, populate it through an operating-system secret manager or a protected shell environment; in CI, map the corresponding CI secret into the install job's environment. Do not put literal tokens in configuration, command arguments, scripts, or logs. Tapid does not read registries or credentials from `.npmrc`, npm configuration variables, or home-directory credentials. Registry selection order is: exact package scope, then `[registries.default]`, then the public npm registry. Credential selection follows only the chosen entry and has no implicit cross-entry fallback. This initial feature does not implement credential helper or file providers.
+The only supported credential provider is an environment variable selected by `token-env`. For local use, populate it through an operating-system secret manager or a protected shell environment; in CI, map the corresponding CI secret into the install job's environment. Do not put literal tokens in configuration, command arguments, scripts, or logs. Tapid does not read credentials or a default registry from `.npmrc`, npm configuration variables, or home-directory credentials. Registry selection order is: exact package scope, then `[registries.default]`, then a `@scope:registry` line in the project's `.npmrc`, then the public npm registry. Credential selection follows only the chosen entry and has no implicit cross-entry fallback. This initial feature does not implement credential helper or file providers.
 
 Do not put tokens in `package.json`, `tapid.toml`, command-line arguments, or `tapid.lock`. Offline and warm replay use the registry identities already pinned in the lockfile without credentials or registry requests. Frozen hydration uses credentials only for the configured origin of a missing pinned artifact. Changed registry routing fails explicitly. Registry credentials are excluded from root-script environments even if a run policy tries to allowlist the corresponding variable. Private-registry support is under development and is not a production-support claim.
 
@@ -657,11 +658,30 @@ Windows contained runs with network access disabled require one administrator se
 | Lost provenance | Versions from the last 30 days without the provenance earlier versions had, as blocked | The same request |
 | Known vulnerabilities | Active advisories and malware reports from [OSV](https://osv.dev), listed separately because `tapid install` does not block on them | Package names and versions, to `api.osv.dev` |
 
-These are Tapid's default rules. `tapid.toml` is not read, so a project's own settings and exceptions do not apply. Registry times, provenance claims and OSV records are not signed evidence. No credentials, paths or project names are sent.
+These are Tapid's default rules. From `tapid.toml` in the checked folder, only `[[check.exceptions]]` is used; a project's own rule settings and install exceptions do not apply. Registry times, provenance claims and OSV records are not signed evidence. No credentials, paths or project names are sent.
 
 A package counts as public npm only when the lockfile records the exact tarball URL for its name and version on `registry.npmjs.org`. Private registry, Git, file and bundled packages are not sent; they are listed as not fully checked. If a lookup fails, the command exits 1 and says which checks did not run.
 
-Findings alone exit 0. Add `--fail-on-findings` to exit 1 in CI for a blocked package, a known vulnerability, or a public npm package that could not be fully checked. Packages from other sources do not stop the job. The command also exits 1 when it finds no lockfile, cannot list a folder, or cannot check one of the lockfiles. A folder that cannot be listed stops the check before any lockfile is read. When one lockfile cannot be checked, findings from the others are still reported. See [npm lockfile check results](../../docs/json-results.md#npm-lockfile-check) for `--json`.
+Findings alone exit 0. Add `--fail-on-findings` to exit 1 in CI for a blocked package, a known vulnerability, or a public npm package that could not be fully checked. Packages from other sources do not stop the job. The command also exits 1 when it finds no lockfile, cannot list a folder, or cannot check one of the lockfiles. A folder that cannot be listed stops the check before any lockfile is read. When one lockfile cannot be checked, findings from the others are still reported.
+
+To let a reviewed finding pass the gate, add an exception to `tapid.toml` in PATH:
+
+```toml
+[[check.exceptions]]
+package = "esbuild"
+version = "0.27.2"
+finding = "INSTALL_SCRIPT"
+reason = "Reviewed: the script only selects the platform binary"
+expires = "2027-06-30T00:00:00Z"
+```
+
+- `finding` is a code from `reasons` in the JSON result, or the id of an advisory. Each exception covers one finding about one exact version until `expires`.
+- Excepted findings are still listed and counted. They only stop causing exit 1.
+- Reported malware and packages that could not be checked cannot be excepted.
+- An exception applies to a package that the lockfile records from the public npm registry. Add `any-source = true` when it comes from a mirror or private registry, or when the lockfile records no address.
+- Exceptions here never change what `tapid install` does. If `tapid.toml` is invalid, the check fails.
+
+See [npm lockfile check results](../../docs/json-results.md#npm-lockfile-check) for `--json`.
 
 ## Inspect a machine before operating
 

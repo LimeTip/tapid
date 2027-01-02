@@ -20,8 +20,11 @@ pub struct ShimPackage {
 /// A workspace package whose validated bin target is exposed through its staged local link.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkspaceShimPackage {
-    /// Canonical package root beneath the project workspace root.
+    /// Canonical package root: a directory beneath the workspace root, or with
+    /// `linked_folder` exactly the folder that the project declares.
     pub tree_root: PathBuf,
+    /// The project itself or a folder outside it, so only `tree_root` bounds its targets.
+    pub linked_folder: bool,
     /// Manifest bytes parsed during planning.
     pub package_json: String,
     /// Staged `node_modules/<package>` path used as the shim's stable relative source.
@@ -274,13 +277,18 @@ pub fn plan_shims_with_workspace_packages(
         .flat_map(|entry| shim_output_keys(&entry.target, strategy))
         .collect::<BTreeSet<_>>();
     for package in workspace_packages {
+        let boundary = if package.linked_folder {
+            package.tree_root.as_path()
+        } else {
+            workspace_root
+        };
         if !package.tree_root.is_absolute()
             || package
                 .tree_root
                 .components()
                 .any(|component| matches!(component, Component::ParentDir))
-            || package.tree_root == workspace_root
-            || !package.tree_root.starts_with(workspace_root)
+            || (package.tree_root == workspace_root && !package.linked_folder)
+            || !package.tree_root.starts_with(boundary)
         {
             return Err(PlanError::PathOutsideManagedRoot(package.tree_root));
         }
@@ -303,7 +311,7 @@ pub fn plan_shims_with_workspace_packages(
                 || validated_source
                     .components()
                     .any(|component| matches!(component, Component::ParentDir))
-                || !validated_source.starts_with(workspace_root)
+                || !validated_source.starts_with(boundary)
             {
                 return Err(PlanError::PathOutsideManagedRoot(validated_source));
             }
@@ -318,7 +326,7 @@ pub fn plan_shims_with_workspace_packages(
             let canonical_source = std::fs::canonicalize(&validated_source)
                 .map_err(|_| PlanError::BinTargetMissing(validated_source.clone()))?;
             if !canonical_source.starts_with(&package.tree_root)
-                || !canonical_source.starts_with(workspace_root)
+                || !canonical_source.starts_with(boundary)
             {
                 return Err(PlanError::PathOutsideManagedRoot(canonical_source));
             }

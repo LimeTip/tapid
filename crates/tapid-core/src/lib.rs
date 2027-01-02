@@ -143,8 +143,10 @@ impl fmt::Display for ArtifactDigest {
     }
 }
 
-/// A canonical, credential-free HTTPS origin for newly resolved identities.
-/// Parsing normalizes host spelling, the default port and slash-only root paths.
+/// A canonical, credential-free HTTPS registry address for newly resolved identities.
+/// It is an origin, followed by a path when one host serves several registries, as
+/// GitLab does. Parsing normalizes host spelling, the default port and slash-only root
+/// paths, and drops one slash after a path.
 /// Persisted graph readers must reject spelling changes instead of silently
 /// rekeying distinct legacy identities.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -154,6 +156,36 @@ impl RegistryOrigin {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The scheme, host, and port alone, which bound requests and credentials.
+    pub fn host_origin(&self) -> &str {
+        let authority = "https://".len();
+        match self.0[authority..].find('/') {
+            Some(path) => &self.0[..authority + path],
+            None => &self.0,
+        }
+    }
+
+    /// The path below the host, without a slash at either end.
+    pub fn path(&self) -> Option<&str> {
+        self.0[self.host_origin().len()..].strip_prefix('/')
+    }
+}
+
+/// A path is part of the identity, so every registry has only one accepted spelling.
+fn registry_path<'a>(value: &'a str, parsed: &url::Url) -> Option<&'a str> {
+    let written = value.splitn(4, '/').nth(3).unwrap_or_default();
+    // `https:host/a` has a path that is not where `written` looks for it.
+    if written.bytes().all(|byte| byte == b'/') && parsed.path().bytes().all(|byte| byte == b'/') {
+        return Some("");
+    }
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~%/".contains(&byte);
+    let path = written.strip_suffix('/').unwrap_or(written);
+    (parsed.path().strip_prefix('/') == Some(written)
+        && path.bytes().all(plain)
+        && !path.split('/').any(str::is_empty)
+        && !artifact_url::path_has_noncanonical_percent_encoding(path))
+    .then_some(path)
 }
 
 impl FromStr for RegistryOrigin {
@@ -169,10 +201,11 @@ impl FromStr for RegistryOrigin {
             || parsed.query().is_some()
             || parsed.fragment().is_some()
             || parsed.host_str().is_none()
-            || !parsed.path().chars().all(|character| character == '/')
         {
             return Err(DomainError::InvalidRegistryOrigin(value.to_owned()));
         }
+        let path = registry_path(value, &parsed)
+            .ok_or_else(|| DomainError::InvalidRegistryOrigin(value.to_owned()))?;
         let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
         let host = if host.contains(":") && !host.starts_with('[') {
             format!("[{host}]")
@@ -183,7 +216,10 @@ impl FromStr for RegistryOrigin {
             Some(port) => format!("{host}:{port}"),
             None => host,
         };
-        Ok(Self(format!("https://{authority}")))
+        if path.is_empty() {
+            return Ok(Self(format!("https://{authority}")));
+        }
+        Ok(Self(format!("https://{authority}/{path}")))
     }
 }
 
@@ -524,6 +560,53 @@ mod tests {
                 .parse::<RegistryOrigin>()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_registry_path_is_part_of_the_identity_and_has_one_spelling() {
+        let registry: RegistryOrigin = "https://GitLab.example:443/api/v4/group%2Fapp/npm/"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            registry.as_str(),
+            "https://gitlab.example/api/v4/group%2Fapp/npm"
+        );
+        assert_eq!(registry.host_origin(), "https://gitlab.example");
+        assert_eq!(registry.path(), Some("api/v4/group%2Fapp/npm"));
+        assert_eq!(registry.as_str().parse(), Ok(registry.clone()));
+        let other: RegistryOrigin = "https://gitlab.example:8443/api".parse().unwrap();
+        assert_eq!(other.host_origin(), "https://gitlab.example:8443");
+        let plain: RegistryOrigin = "https://gitlab.example/".parse().unwrap();
+        assert_eq!((plain.host_origin(), plain.path()), (plain.as_str(), None));
+        assert_ne!(plain, registry);
+
+        for path in [
+            "a//b",
+            "/a",
+            "a//",
+            "a/../b",
+            "a/./b",
+            "..",
+            "a/%2e%2e/b",
+            "a%2fb",
+            "a%61",
+            "a%",
+            "a b",
+            "a\\b",
+            "a|b",
+            "a:b",
+            "a@b",
+            "é",
+            "a;b",
+            "a?b",
+            "a#b",
+        ] {
+            let value = format!("https://gitlab.example/{path}");
+            assert!(value.parse::<RegistryOrigin>().is_err(), "{value}");
+        }
+        for value in ["https:gitlab.example/a", "https:/gitlab.example/a"] {
+            assert!(value.parse::<RegistryOrigin>().is_err(), "{value}");
+        }
     }
 
     #[test]

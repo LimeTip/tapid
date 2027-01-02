@@ -68,12 +68,11 @@ fn shared_transport_for_route<'a>(
     allowed_origins: &[String],
     artifact: bool,
 ) -> Result<&'a Arc<HttpsTransport>, OperationalError> {
-    let origin = route.origin.to_string();
-    let key = (origin.clone(), route.policy);
+    let key = (route.origin.to_string(), route.policy);
     if !cache.contains_key(&key) {
         let credentials = route
             .token
-            .map(|token| vec![(origin.clone(), token)])
+            .map(|token| vec![(route.origin.host_origin().to_owned(), token)])
             .unwrap_or_default();
         let transport = if artifact {
             HttpsTransport::authenticated_artifact(allowed_origins.to_vec(), credentials)

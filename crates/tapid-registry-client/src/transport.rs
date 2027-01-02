@@ -800,6 +800,48 @@ mod tests {
     }
 
     #[test]
+    fn a_registry_with_a_path_is_asked_below_its_path_with_the_token_of_its_origin() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let registry = format!("{origin}/api/v4/packages/npm");
+        let tarball =
+            format!("{origin}/api/v4/projects/1/packages/npm/@org/tool/-/@org/tool-1.0.0.tgz");
+        let packument = serde_json::json!({
+            "name": "@org/tool",
+            "versions": {"1.0.0": {
+                "name": "@org/tool",
+                "version": "1.0.0",
+                "dist": {
+                    "tarball": tarball,
+                    "integrity": "sha512-tH3+Kn/2Ov5s20Oa2RA4rncViMGbN3RSoFjn0u4mmF9j/iGEDUlR4zsFuvu8dWM73cKf2LLQpkI5jICwZtdydA=="
+                }
+            }}
+        });
+        let server = serve_one_tls_response(
+            listener,
+            local_tls_server_config(),
+            "200 OK",
+            "Content-Type: application/octet-stream\r\n".into(),
+            packument.to_string().into_bytes(),
+        );
+        let transport = local_authenticated_transport(
+            std::slice::from_ref(&origin),
+            vec![(origin.clone(), "fixture-private-token".into())],
+        );
+
+        let artifacts = NpmRegistry::new(&transport, registry.parse().unwrap())
+            .fetch("@org/tool")
+            .unwrap();
+
+        assert_eq!(artifacts[0].identity.registry.to_string(), registry);
+        assert_eq!(artifacts[0].artifact_url, tarball);
+        assert_eq!(
+            server.join().unwrap().authorization.as_deref(),
+            Some("Bearer fixture-private-token")
+        );
+    }
+
+    #[test]
     fn authenticated_redirect_to_another_local_origin_is_rejected_before_contacting_it() {
         let source_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let source_address = source_listener.local_addr().unwrap();

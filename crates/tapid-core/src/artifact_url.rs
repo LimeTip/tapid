@@ -57,7 +57,7 @@ fn canonical_url(raw: &str, url: &Url) -> bool {
         && url.fragment().is_none()
 }
 
-fn path_has_noncanonical_percent_encoding(path: &str) -> bool {
+pub(crate) fn path_has_noncanonical_percent_encoding(path: &str) -> bool {
     let bytes = path.as_bytes();
     let mut index = 0;
     while index < bytes.len() {

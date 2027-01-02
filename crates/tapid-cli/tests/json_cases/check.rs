@@ -59,13 +59,14 @@ fn check_finds_lockfiles_in_every_folder_and_lists_blocked_packages() {
         serde_json::json!({
             "lockfiles":[
                 {"path":"apps/web/package-lock.json","status":"checked","packages":2,
-                 "blocked":[{"package":"esbuild","version":"0.27.2","reasons":["INSTALL_SCRIPT"]}],
+                 "blocked":[{"package":"esbuild","version":"0.27.2","reasons":["INSTALL_SCRIPT"],"excepted":[]}],
                  "vulnerable":null,"not_checked":null},
                 {"path":"package-lock.json","status":"checked","packages":1,"blocked":[],
                  "vulnerable":null,"not_checked":null}
             ],
             "blocked":1,
             "vulnerable":null,
+            "excepted":0,
             "rules":{
                 "install_scripts":"evaluated",
                 "release_age":"not_evaluated",
@@ -271,4 +272,126 @@ fn check_online_fails_when_a_lookup_fails() {
         serde_json::Value::Null
     );
     assert_eq!(result["data"]["rules"]["provenance"], "not_evaluated");
+}
+
+fn exceptions(entries: &[(&str, &str, &str, &str)]) -> Vec<u8> {
+    entries
+        .iter()
+        .map(|(package, version, finding, expires)| {
+            format!(
+                "[[check.exceptions]]\npackage = {package:?}\nversion = {version:?}\nfinding = {finding:?}\nany-source = true\nreason = \"Reviewed\"\nexpires = {expires:?}\n"
+            )
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+const FUTURE: &str = "2999-01-01T00:00:00Z";
+
+#[test]
+fn an_exact_unexpired_exception_lets_the_gate_pass_and_stays_visible() {
+    let project = TempProject::new("check-exception").unwrap();
+    project
+        .write("apps/web/package-lock.json", &scripted_lock())
+        .unwrap();
+    project
+        .write(
+            "tapid.toml",
+            &exceptions(&[("esbuild", "0.27.2", "INSTALL_SCRIPT", FUTURE)]),
+        )
+        .unwrap();
+
+    let (output, result) = invoke(&project, &["check", "--fail-on-findings", "--json"]);
+
+    assert_eq!(output.status.code(), Some(0), "{result}");
+    assert_eq!(result["data"]["blocked"], 1);
+    assert_eq!(result["data"]["excepted"], 1);
+    assert_eq!(
+        result["data"]["lockfiles"][0]["blocked"],
+        serde_json::json!([{"package":"esbuild","version":"0.27.2",
+            "reasons":["INSTALL_SCRIPT"],"excepted":["INSTALL_SCRIPT"]}])
+    );
+    let home = TempHome::new("check-exception").unwrap();
+    let output = command(&project, &home, &["check"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("- esbuild@0.27.2: install script (excepted: Reviewed)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_exception_for_something_else_or_past_its_date_does_not_count() {
+    for (name, entry) in [
+        ("version", ("esbuild", "0.27.1", "INSTALL_SCRIPT", FUTURE)),
+        (
+            "package",
+            ("esbuild-wasm", "0.27.2", "INSTALL_SCRIPT", FUTURE),
+        ),
+        (
+            "finding",
+            ("esbuild", "0.27.2", "PROVENANCE_DOWNGRADE", FUTURE),
+        ),
+        (
+            "expired",
+            (
+                "esbuild",
+                "0.27.2",
+                "INSTALL_SCRIPT",
+                "2020-01-01T00:00:00Z",
+            ),
+        ),
+    ] {
+        let project = TempProject::new("check-exception-miss").unwrap();
+        project
+            .write("package-lock.json", &scripted_lock())
+            .unwrap();
+        project.write("tapid.toml", &exceptions(&[entry])).unwrap();
+        let (output, result) = invoke(&project, &["check", "--fail-on-findings", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{name}: {result}");
+        assert_eq!(result["data"]["excepted"], 0, "{name}");
+    }
+}
+
+#[test]
+fn an_exception_needs_any_source_for_a_package_not_recorded_from_public_npm() {
+    let project = TempProject::new("check-exception-source").unwrap();
+    project
+        .write(
+            "package-lock.json",
+            &lock(
+                3,
+                serde_json::json!({"node_modules/esbuild":{"version":"0.27.2","hasInstallScript":true,
+                    "resolved":"https://npm.example/esbuild/-/esbuild-0.27.2.tgz"}}),
+            ),
+        )
+        .unwrap();
+    let any = exceptions(&[("esbuild", "0.27.2", "INSTALL_SCRIPT", FUTURE)]);
+    let public = String::from_utf8(any.clone())
+        .unwrap()
+        .replace("any-source = true\n", "");
+    for (config, code) in [(public.into_bytes(), 1), (any, 0)] {
+        project.write("tapid.toml", &config).unwrap();
+        let (output, result) = invoke(&project, &["check", "--fail-on-findings", "--json"]);
+        assert_eq!(output.status.code(), Some(code), "{result}");
+    }
+}
+
+#[test]
+fn check_fails_when_its_exceptions_cannot_be_used() {
+    let malformed = [
+        b"[[check.exceptions]]\npackage = \"esbuild\"\n".to_vec(),
+        exceptions(&[("esbuild", "^0.27.2", "INSTALL_SCRIPT", FUTURE)]),
+        exceptions(&[("esbuild", "0.27.2", "INSTALL_SCRIPTS", FUTURE)]),
+        exceptions(&[("esbuild", "0.27.2", "MAL-2025-1", FUTURE)]),
+        exceptions(&[("esbuild", "0.27.2", "INSTALL_SCRIPT", FUTURE); 2]),
+    ];
+    for config in malformed {
+        let project = TempProject::new("check-exception-invalid").unwrap();
+        project.write("package-lock.json", &clean_lock()).unwrap();
+        project.write("tapid.toml", &config).unwrap();
+        let (output, result) = invoke(&project, &["check", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{result}");
+        assert_eq!(error_codes(&result), ["CHECK_EXCEPTIONS_INVALID"]);
+    }
 }

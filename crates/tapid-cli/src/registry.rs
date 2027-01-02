@@ -16,6 +16,8 @@ struct RegistryDocument {
     policy: Option<PolicyDocument>,
     #[serde(default)]
     registries: BTreeMap<String, RegistryEntry>,
+    #[serde(default)]
+    check: tapid_policy::check::CheckPolicy,
     #[serde(default, rename = "run")]
     _run: Option<toml::Value>,
 }
@@ -64,6 +66,9 @@ pub(crate) struct RegistryRoute {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RegistryConfig {
     routes: BTreeMap<String, RegistryEntry>,
+    /// Scopes whose registry in `.npmrc` cannot be used, with the reason. Their packages
+    /// are refused, because the public registry may hold another package of that name.
+    unusable_scopes: BTreeMap<String, String>,
     pub(crate) security: Option<tapid_policy::SecurityPolicy>,
     release_age: Option<tapid_policy::release_age::ReleaseAgePolicy>,
     release_age_sink: ReleaseAgeSink,
@@ -72,6 +77,7 @@ pub(crate) struct RegistryConfig {
     malware: Option<tapid_policy::malware::MalwarePolicy>,
     malware_check: crate::application::malware::MalwareCheck,
     organization_required: bool,
+    check: tapid_policy::check::CheckPolicy,
     fix_index: std::sync::Arc<tapid_policy::release_age::FixIndex>,
     security_fixes: crate::application::security_fixes::SecurityFixLookup,
 }
@@ -160,6 +166,11 @@ impl RegistryConfig {
                 .as_ref()
                 .is_some_and(|policy| policy.project_exceptions_ignored()),
         }
+    }
+
+    /// Exceptions for `tapid check`. Installs never use them.
+    pub(crate) fn check_policy(&self) -> &tapid_policy::check::CheckPolicy {
+        &self.check
     }
 
     pub(crate) fn organization_required(&self) -> bool {
@@ -403,7 +414,7 @@ impl RegistryConfig {
                 Err(crate::filesystem::read::ReadError::Io(error))
                     if error.kind() == std::io::ErrorKind::NotFound =>
                 {
-                    return Self::parse("");
+                    return Self::parse("").and_then(|config| config.with_npmrc(project));
                 }
                 Err(crate::filesystem::read::ReadError::CapacityExceeded) => {
                     return Err(
@@ -415,7 +426,33 @@ impl RegistryConfig {
                     return Err(format!("cannot read registry configuration: {error}"));
                 }
             };
-        Self::parse_toml_bytes(&input)
+        Self::parse_toml_bytes(&input).and_then(|config| config.with_npmrc(project))
+    }
+
+    /// Adds the scopes that only `.npmrc` routes. `tapid.toml` wins: once it routes a
+    /// scope, or every package through `default`, `.npmrc` does not change that.
+    fn with_npmrc(mut self, project: &std::path::Path) -> Result<Self, String> {
+        if self.routes.contains_key("default") {
+            return Ok(self);
+        }
+        for (scope, registry) in crate::npmrc::scope_registries(project)? {
+            if !valid_scope(&scope) || self.routes.contains_key(&scope) {
+                continue;
+            }
+            match registry {
+                Ok(registry) => {
+                    let entry = RegistryEntry {
+                        url: registry.to_string(),
+                        token_env: None,
+                    };
+                    self.routes.insert(scope, entry);
+                }
+                Err(reason) => {
+                    self.unusable_scopes.insert(scope, reason);
+                }
+            }
+        }
+        Ok(self)
     }
 
     pub(crate) fn parse_toml_bytes(input: &[u8]) -> Result<Self, String> {
@@ -436,9 +473,14 @@ impl RegistryConfig {
                 return Err(format!("invalid registry scope {scope:?}"));
             }
             let origin: RegistryOrigin = entry.url.parse().map_err(|_| {
-                format!("registry URL for {scope:?} must be a canonical HTTPS origin")
+                format!("registry URL for {scope:?} must be a canonical HTTPS address")
             })?;
-            if origin.to_string() != entry.url {
+            // Registries that document their address with a final slash may keep it.
+            let written = match origin.path() {
+                Some(_) => entry.url.strip_suffix('/').unwrap_or(&entry.url),
+                None => &entry.url,
+            };
+            if origin.as_str() != written {
                 return Err(format!("registry URL for {scope:?} must be canonical"));
             }
             if entry
@@ -450,7 +492,8 @@ impl RegistryConfig {
                     "invalid credential environment variable name for {scope:?}"
                 ));
             }
-            routes.insert(scope, entry);
+            let url = origin.to_string();
+            routes.insert(scope, RegistryEntry { url, ..entry });
         }
         let policies = document.policy.unwrap_or_default();
         let release_age = policies
@@ -465,6 +508,7 @@ impl RegistryConfig {
             .malware
             .unwrap_or_else(tapid_policy::malware::MalwarePolicy::built_in);
         malware.validate().map_err(str::to_owned)?;
+        document.check.validate().map_err(str::to_owned)?;
         let config = Self {
             routes,
             security: document.security,
@@ -472,6 +516,7 @@ impl RegistryConfig {
             provenance: Some(provenance),
             malware: Some(malware),
             organization_required: policies.organization.is_some(),
+            check: document.check,
             ..Self::default()
         };
         config.sync_sink();
@@ -499,13 +544,45 @@ impl RegistryConfig {
         self.origin_for_name(&name)
     }
 
+    fn refuse_unusable_scope(&self, name: &PackageName) -> Result<(), String> {
+        let scope = name.as_str().split_once('/').map(|(scope, _)| scope);
+        match scope.and_then(|scope| self.unusable_scopes.get(scope)) {
+            Some(reason) => Err(reason.clone()),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn origin_for_name(&self, name: &PackageName) -> Result<RegistryOrigin, String> {
+        self.refuse_unusable_scope(name)?;
         self.selected_entry(name)
             .0
             .map(|entry| entry.url.as_str())
             .unwrap_or(NPM)
             .parse()
             .map_err(|_| "invalid registry origin".to_owned())
+    }
+
+    /// An npm lockfile records tarball addresses, which show only the host of a registry
+    /// that has a path. Record the configured registry where that host is the same.
+    pub(crate) fn record_registry_paths(
+        &self,
+        lock: &mut tapid_lockfile::ImportedNpmLockfile,
+    ) -> Result<(), OperationalError> {
+        let graph = lock
+            .graph()
+            .map_err(|e| OperationalError::from_source(ErrorKind::Lockfile, e))?;
+        let mut registries = BTreeMap::new();
+        for (path, package) in &graph.packages {
+            let configured = self
+                .origin_for_name(&package.name)
+                .map_err(|e| OperationalError::new(ErrorKind::RegistryConfiguration, e))?;
+            if configured.path().is_some() && configured.host_origin() == package.registry.as_str()
+            {
+                registries.insert(path.clone(), configured);
+            }
+        }
+        lock.record_registries(registries)
+            .map_err(|e| OperationalError::from_source(ErrorKind::Lockfile, e))
     }
 
     pub(crate) fn registry_for_dependency(
@@ -553,6 +630,8 @@ impl RegistryConfig {
         let name: PackageName = package.parse().map_err(|_| {
             OperationalError::new(ErrorKind::RegistryConfiguration, "invalid package name")
         })?;
+        self.refuse_unusable_scope(&name)
+            .map_err(|reason| OperationalError::new(ErrorKind::RegistryConfiguration, reason))?;
         let (entry, policy) = self.selected_entry(&name);
         let origin = entry
             .map(|entry| entry.url.as_str())
@@ -608,11 +687,13 @@ impl RegistryConfig {
         crate::filesystem::atomic::digest_bytes(&rules)
     }
 
-    /// Return configured origins in route order, retaining repeated origins.
+    /// Return the hosts of the configured registries in route order, retaining repeated
+    /// origins. They bound requests, so a registry's path is not part of them.
     pub(crate) fn configured_origins(&self) -> Vec<String> {
         self.routes
             .values()
-            .map(|entry| entry.url.clone())
+            .filter_map(|entry| entry.url.parse::<RegistryOrigin>().ok())
+            .map(|registry| registry.host_origin().to_owned())
             .collect()
     }
 
@@ -941,11 +1022,149 @@ environment=['ACME_TOKEN']
     fn rejects_noncanonical_origins_unknown_fields_and_bad_scope() {
         for input in [
             "[registries.default]\nurl='https://MIRROR.example'\n",
-            "[registries.default]\nurl='https://mirror.example/path'\n",
+            "[registries.default]\nurl='https://mirror.example/a/../b'\n",
+            "[registries.default]\nurl='https://mirror.example/path//'\n",
+            "[registries.default]\nurl='https://mirror.example/path?group=1'\n",
+            "[registries.default]\nurl='https://mirror.example/'\n",
             "[registries.'acme']\nurl='https://mirror.example'\n",
             "[registries.default]\nurl='https://mirror.example'\ntoken='secret'\n",
         ] {
             assert!(RegistryConfig::from_toml(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn a_registry_path_selects_the_registry_but_credentials_stay_bound_to_its_host() {
+        for slash in ["", "/"] {
+            let config = RegistryConfig::from_toml(&format!(
+                "[registries.'@a']\nurl='https://gitlab.example/api/v4/projects/1/packages/npm{slash}'\ntoken-env='TOKEN'\n"
+            ))
+            .unwrap();
+            let route = config
+                .route_with_env("@a/x", |_| Some("secret".to_owned()))
+                .unwrap();
+            assert_eq!(
+                route.origin.as_str(),
+                "https://gitlab.example/api/v4/projects/1/packages/npm"
+            );
+            assert_eq!(config.configured_origins(), ["https://gitlab.example"]);
+        }
+    }
+
+    #[test]
+    fn npmrc_routes_only_scopes_that_tapid_toml_leaves_to_the_public_registry() {
+        let project = TestProject::new();
+        fs::write(
+            project.0.join(".npmrc"),
+            "registry=https://ignored.example\n@a:registry=https://gitlab.example/npm/\n@b:registry=https://b.example\n@bad:registry=http://plain.example\n@../x:registry=https://x.example\n",
+        )
+        .unwrap();
+        let origin = |config: &RegistryConfig, name: &str| {
+            config.origin_for(name).map(|origin| origin.to_string())
+        };
+        let config = RegistryConfig::load(&project.0).unwrap();
+        assert_eq!(
+            origin(&config, "@a/x").unwrap(),
+            "https://gitlab.example/npm"
+        );
+        assert_eq!(origin(&config, "x").unwrap(), NPM);
+        assert_eq!(origin(&config, "@c/x").unwrap(), NPM);
+        assert!(origin(&config, "@bad/x").unwrap_err().contains(".npmrc"));
+        assert!(config.route("@bad/x").is_err());
+
+        fs::write(
+            project.0.join("tapid.toml"),
+            "[registries.'@b']\nurl='https://chosen.example'\n[registries.'@bad']\nurl='https://good.example'\n",
+        )
+        .unwrap();
+        let config = RegistryConfig::load(&project.0).unwrap();
+        assert_eq!(
+            origin(&config, "@a/x").unwrap(),
+            "https://gitlab.example/npm"
+        );
+        assert_eq!(origin(&config, "@b/x").unwrap(), "https://chosen.example");
+        assert_eq!(origin(&config, "@bad/x").unwrap(), "https://good.example");
+
+        fs::write(
+            project.0.join("tapid.toml"),
+            "[registries.default]\nurl='https://mirror.example'\n",
+        )
+        .unwrap();
+        let config = RegistryConfig::load(&project.0).unwrap();
+        for name in ["@a/x", "@b/x", "@bad/x", "x"] {
+            assert_eq!(origin(&config, name).unwrap(), "https://mirror.example");
+        }
+    }
+
+    #[test]
+    fn an_npm_lockfile_entry_takes_the_path_of_its_configured_registry() {
+        const DIGEST: &str =
+            "sha256-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let integrity = format!("sha512-{}==", "A".repeat(86));
+        let manifest = serde_json::json!({"name":"root","version":"1.0.0",
+            "dependencies":{"@a/tool":"1.0.0","@b/tool":"1.0.0"}});
+        let lock = serde_json::json!({"lockfileVersion":3,"packages":{
+            "": manifest,
+            "node_modules/@a/tool":{"version":"1.0.0","integrity":integrity,
+                "resolved":"https://gitlab.example/api/v4/projects/1/packages/npm/@a/tool/-/@a/tool-1.0.0.tgz"},
+            "node_modules/@b/tool":{"version":"1.0.0","integrity":integrity,
+                "resolved":"https://other.example/@b/tool/-/tool-1.0.0.tgz"}
+        }});
+        let mut lock = tapid_lockfile::ImportedNpmLockfile::import(
+            &lock.to_string(),
+            &manifest.to_string(),
+            DIGEST,
+        )
+        .unwrap();
+        let config = RegistryConfig::from_toml(
+            "[registries.'@a']\nurl='https://gitlab.example/api/v4/packages/npm'\n[registries.'@b']\nurl='https://gitlab.example/npm'\n",
+        )
+        .unwrap();
+
+        config.record_registry_paths(&mut lock).unwrap();
+        // The saved lock names the registry itself, whatever is configured later.
+        let saved = lock.to_json().unwrap();
+        let graph = tapid_lockfile::ImportedNpmLockfile::from_json(&saved)
+            .unwrap()
+            .graph()
+            .unwrap();
+
+        assert_eq!(
+            graph.packages["node_modules/@a/tool"].registry.as_str(),
+            "https://gitlab.example/api/v4/packages/npm"
+        );
+        // A tarball on another host does not become part of the configured registry.
+        assert_eq!(
+            graph.packages["node_modules/@b/tool"].registry.as_str(),
+            "https://other.example"
+        );
+        let moved = saved.replace(
+            "https://gitlab.example/api/v4/packages/npm",
+            "https://attacker.example/npm",
+        );
+        assert!(tapid_lockfile::ImportedNpmLockfile::from_json(&moved).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_npmrc_stops_instead_of_using_the_public_registry() {
+        let project = tapid_test_support::TempProject::new("npmrc-unreadable").unwrap();
+        std::fs::create_dir(project.path().join(".npmrc")).unwrap();
+        let error = RegistryConfig::load(project.path()).unwrap_err();
+        assert!(error.contains(".npmrc"), "{error}");
+        // `default` routes every package, so `.npmrc` does not matter then.
+        project
+            .write(
+                "tapid.toml",
+                b"[registries.default]\nurl='https://mirror.example'\n",
+            )
+            .unwrap();
+        RegistryConfig::load(project.path()).unwrap();
+    }
+
+    #[test]
+    fn the_run_configuration_accepts_every_table_of_tapid_toml() {
+        let config = b"[run.scripts.build]\nnetwork=false\n[registries.default]\nurl='https://mirror.example'\n[policy.malware]\nmode='enforce'\n[[check.exceptions]]\npackage='esbuild'\nversion='0.27.2'\nfinding='INSTALL_SCRIPT'\nreason='Reviewed'\nexpires='2999-01-01T00:00:00Z'\n";
+        RegistryConfig::parse_toml_bytes(config).unwrap();
+        tapid_runner::RunConfig::parse_toml_bytes(config).unwrap();
     }
 }

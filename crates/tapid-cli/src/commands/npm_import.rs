@@ -63,12 +63,11 @@ fn import(args: Args) -> Result<OperationOutcome, OperationFailure> {
             &project, &workspace,
         )?)
         .map_err(|e| OperationalError::from_source(ErrorKind::Lockfile, e))?;
-        for package in lock
+        config.record_registry_paths(&mut lock)?;
+        let graph = lock
             .graph()
-            .map_err(|e| OperationalError::from_source(ErrorKind::Lockfile, e))?
-            .packages
-            .values()
-        {
+            .map_err(|e| OperationalError::from_source(ErrorKind::Lockfile, e))?;
+        for package in graph.packages.values() {
             if config
                 .origin_for_name(&package.name)
                 .map_err(|e| OperationalError::new(ErrorKind::RegistryConfiguration, e))?

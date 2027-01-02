@@ -413,6 +413,7 @@ pub(crate) fn fetch_imported(
                     })
                 })
                 .collect::<Result<_, String>>()?,
+            ..WorkspaceLinkPlan::default()
         };
         if !local_roots.is_empty()
             || !links.links.is_empty()

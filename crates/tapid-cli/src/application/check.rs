@@ -11,9 +11,11 @@ use std::{
 };
 use tapid_advisories::OsvSnapshot;
 use tapid_lockfile::{NpmInventoryError, NpmLockInventory, NpmLockedPackage};
-use tapid_protocol::{ReportState, SecurityFindingV2};
+use tapid_policy::check::{CheckPolicy, REASON_INSTALL_SCRIPT};
+use tapid_protocol::{ReportClassification, ReportState, SecurityFindingV2};
 
-pub(crate) const REASON_INSTALL_SCRIPT: &str = "INSTALL_SCRIPT";
+/// Exceptions live in the checked folder's own configuration.
+const EXCEPTIONS_FILE: &str = "tapid.toml";
 
 /// In npm's order of precedence within one folder.
 const LOCKFILE_NAMES: [&str; 2] = ["npm-shrinkwrap.json", "package-lock.json"];
@@ -109,20 +111,35 @@ pub(crate) struct LockfileFindings {
 #[derive(Debug)]
 pub(crate) struct BlockedPackage {
     pub(crate) package: NpmLockedPackage,
-    /// Codes of the default rules that block it.
-    pub(crate) reasons: Vec<&'static str>,
+    /// Codes of the default rules that block it, with the exception written for each.
+    pub(crate) reasons: Vec<(&'static str, Excuse)>,
+}
+
+/// Whether the project excuses a finding. An excused finding is still reported.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Excuse {
+    None,
+    Excepted(String),
+    Expired,
+}
+
+impl Excuse {
+    pub(crate) fn excepted(&self) -> bool {
+        matches!(self, Self::Excepted(_))
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct VulnerablePackage {
     pub(crate) package: NpmLockedPackage,
-    pub(crate) advisories: Vec<SecurityFindingV2>,
+    pub(crate) advisories: Vec<(SecurityFindingV2, Excuse)>,
 }
 
 #[derive(Debug)]
 pub(crate) enum CheckError {
     /// A folder could not be listed, so lockfiles below it may be missing.
     Folder(PathBuf, io::Error),
+    Exceptions(String),
     Missing,
     Unreadable(String),
     Unsupported(NpmInventoryError),
@@ -133,6 +150,7 @@ impl CheckError {
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Folder(..) => "PROJECT_UNAVAILABLE",
+            Self::Exceptions(_) => "CHECK_EXCEPTIONS_INVALID",
             Self::Missing => "NPM_LOCKFILE_MISSING",
             Self::Unreadable(_) => "NPM_LOCKFILE_UNREADABLE",
             Self::Unsupported(_) => "NPM_LOCKFILE_UNSUPPORTED",
@@ -145,6 +163,12 @@ impl std::fmt::Display for CheckError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Folder(path, error) => write!(f, "cannot list {}: {error}", path.display()),
+            Self::Exceptions(reason) => {
+                write!(
+                    f,
+                    "cannot use the exceptions in {EXCEPTIONS_FILE}: {reason}"
+                )
+            }
             Self::Missing => {
                 f.write_str("no package-lock.json or npm-shrinkwrap.json found; nothing checked")
             }
@@ -171,12 +195,29 @@ impl CheckReport {
             .sum()
     }
 
-    /// Whether a CI gate should stop: something was found, or a public npm package that
-    /// should have had an answer got none. Packages from other sources never have one,
-    /// so they are reported without stopping the job.
+    fn excuses(&self) -> impl Iterator<Item = &Excuse> {
+        self.findings().flat_map(|findings| {
+            let blocked = findings.blocked.iter().flat_map(|blocked| &blocked.reasons);
+            let vulnerable = findings
+                .vulnerable
+                .iter()
+                .flat_map(|vulnerable| &vulnerable.advisories);
+            blocked
+                .map(|(_, excuse)| excuse)
+                .chain(vulnerable.map(|(_, excuse)| excuse))
+        })
+    }
+
+    /// Findings that an exception in the project excuses.
+    pub(crate) fn excepted(&self) -> usize {
+        self.excuses().filter(|excuse| excuse.excepted()).count()
+    }
+
+    /// Whether a CI gate should stop: something was found that no exception excuses, or a
+    /// public npm package that should have had an answer got none. Packages from other
+    /// sources never have one, so they are reported without stopping the job.
     pub(crate) fn needs_attention(&self) -> bool {
-        self.blocked() > 0
-            || self.vulnerable() > 0
+        self.excuses().any(|excuse| !excuse.excepted())
             || self
                 .not_checked()
                 .any(|reason| reason != NotChecked::OtherSource)
@@ -245,6 +286,11 @@ pub(crate) fn inspect(
     if paths.is_empty() {
         return Err(CheckError::Missing);
     }
+    let config = crate::registry::RegistryConfig::load(root).map_err(CheckError::Exceptions)?;
+    let exceptions = Exceptions {
+        policy: config.check_policy(),
+        now: time::OffsetDateTime::now_utc().unix_timestamp(),
+    };
     let inventories = paths
         .into_iter()
         .map(|path| (read_inventory(&root.join(&path)), path))
@@ -263,7 +309,8 @@ pub(crate) fn inspect(
             .into_iter()
             .map(|(inventory, path)| CheckedLockfile {
                 path,
-                result: inventory.map(|inventory| evaluate(inventory, answers.as_ref())),
+                result: inventory
+                    .map(|inventory| evaluate(inventory, answers.as_ref(), &exceptions)),
             })
             .collect(),
         online: answers.map(|answers| OnlineStatus {
@@ -271,6 +318,37 @@ pub(crate) fn inspect(
             advisory_error: answers.advisories.err(),
         }),
     })
+}
+
+struct Exceptions<'a> {
+    policy: &'a CheckPolicy,
+    now: i64,
+}
+
+impl Exceptions<'_> {
+    fn excuse(&self, package: &NpmLockedPackage, finding: &str) -> Excuse {
+        let exception = package.version.as_deref().and_then(|version| {
+            self.policy.exception(
+                package.name.as_str(),
+                version,
+                finding,
+                package.from_public_npm,
+            )
+        });
+        match exception {
+            None => Excuse::None,
+            Some(exception) if exception.expired(self.now) => Excuse::Expired,
+            Some(exception) => Excuse::Excepted(exception.reason().to_owned()),
+        }
+    }
+
+    /// Reported malware is never excused, whatever id the report has.
+    fn excuse_advisory(&self, package: &NpmLockedPackage, advisory: &SecurityFindingV2) -> Excuse {
+        match advisory.classification {
+            ReportClassification::ReportedMalware => Excuse::None,
+            ReportClassification::Advisory => self.excuse(package, &advisory.id),
+        }
+    }
 }
 
 struct Answers {
@@ -309,7 +387,11 @@ fn public_npm_identity(package: &NpmLockedPackage) -> Option<(String, String)> {
     Some((package.name.to_string(), version))
 }
 
-fn evaluate(inventory: NpmLockInventory, answers: Option<&Answers>) -> LockfileFindings {
+fn evaluate(
+    inventory: NpmLockInventory,
+    answers: Option<&Answers>,
+    exceptions: &Exceptions<'_>,
+) -> LockfileFindings {
     let mut findings = LockfileFindings {
         packages: inventory.packages.len(),
         blocked: Vec::new(),
@@ -347,6 +429,10 @@ fn evaluate(inventory: NpmLockInventory, answers: Option<&Answers>) -> LockfileF
                         .findings
                         .into_iter()
                         .filter(|finding| finding.state == ReportState::Active)
+                        .map(|finding| {
+                            let excuse = exceptions.excuse_advisory(&package, &finding);
+                            (finding, excuse)
+                        })
                         .collect::<Vec<_>>();
                     if !advisories.is_empty() {
                         findings.vulnerable.push(VulnerablePackage {
@@ -360,6 +446,10 @@ fn evaluate(inventory: NpmLockInventory, answers: Option<&Answers>) -> LockfileF
             }
         }
         if !reasons.is_empty() {
+            let reasons = reasons
+                .into_iter()
+                .map(|reason| (reason, exceptions.excuse(&package, reason)))
+                .collect();
             findings.blocked.push(BlockedPackage { package, reasons });
         }
     }
@@ -479,6 +569,18 @@ mod tests {
         OsvSnapshot::from_dir(records.path()).map_err(|_| "snapshot")
     }
 
+    /// A malware report that carries the same id as a reviewed advisory.
+    fn malware_snapshot() -> Result<OsvSnapshot, &'static str> {
+        let records = TempProject::new("check-osv-malware").unwrap();
+        let record = r#"{"id":"GHSA-aaaa-bbbb-cccc","modified":"2026-10-17T02:55:38Z",
+"summary":"Malware in left-pad","database_specific":{"cwe_ids":["CWE-506"],"severity":"CRITICAL"},
+"affected":[{"package":{"name":"left-pad","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"}]}]}]}"#;
+        records
+            .write("GHSA-aaaa-bbbb-cccc.json", record.as_bytes())
+            .unwrap();
+        OsvSnapshot::from_dir(records.path()).map_err(|_| "snapshot")
+    }
+
     fn names<'a>(packages: impl Iterator<Item = &'a NpmLockedPackage>) -> Vec<&'a str> {
         packages.map(|package| package.name.as_str()).collect()
     }
@@ -516,7 +618,10 @@ mod tests {
         );
         assert_eq!(
             findings.blocked[0].reasons,
-            [REASON_INSTALL_SCRIPT, REASON_COOLDOWN]
+            [
+                (REASON_INSTALL_SCRIPT, Excuse::None),
+                (REASON_COOLDOWN, Excuse::None)
+            ]
         );
         // The withdrawn advisory is not reported.
         assert_eq!(
@@ -538,6 +643,47 @@ mod tests {
         assert_eq!(report.registry_rules(), RuleStatus::Incomplete);
         assert_eq!(report.advisories(), RuleStatus::Incomplete);
         assert!(report.error_codes().is_empty());
+    }
+
+    #[test]
+    fn an_exception_excuses_an_advisory_but_never_reported_malware() {
+        let project = TempProject::new("check-advisory-exception").unwrap();
+        let lock = json!({"lockfileVersion":3,"packages":{"node_modules/left-pad":{
+            "version":"1.0.0","resolved":"https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz"}}});
+        project
+            .write("package-lock.json", lock.to_string().as_bytes())
+            .unwrap();
+        project
+            .write(
+                "tapid.toml",
+                br#"[[check.exceptions]]
+package = "left-pad"
+version = "1.0.0"
+finding = "GHSA-aaaa-bbbb-cccc"
+reason = "Not reachable"
+expires = "2999-01-01T00:00:00Z"
+"#,
+            )
+            .unwrap();
+        for (malware, excepted) in [(false, 1), (true, 0)] {
+            let report = inspect(
+                project.path(),
+                Some(Lookups {
+                    registry: &mut rules,
+                    advisories: &mut |packages| {
+                        if malware {
+                            malware_snapshot()
+                        } else {
+                            snapshot(packages)
+                        }
+                    },
+                }),
+            )
+            .unwrap();
+            assert_eq!(report.vulnerable(), 1, "{malware}");
+            assert_eq!(report.excepted(), excepted, "{malware}");
+            assert_eq!(report.needs_attention(), malware);
+        }
     }
 
     #[test]

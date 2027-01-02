@@ -2,19 +2,21 @@
 
 #![deny(unsafe_code)]
 
+mod catalog;
 mod error;
 mod lifecycle;
 mod model;
 mod parse;
 mod workspace;
 
+pub use catalog::{Catalogs, WORKSPACE_FILES};
 pub use error::{ManifestDiagnostic, ManifestError, WorkspaceError};
 pub use lifecycle::{
     DependencyLifecyclePlan, dependency_lifecycle_commands, dependency_lifecycle_hooks,
     dependency_lifecycle_plan,
 };
 pub use model::{BinTarget, DependencyKind, PackageBin, PackageManifest};
-pub use workspace::{Workspace, WorkspaceMember, dependency_folder};
+pub use workspace::{LinkedFolder, Workspace, WorkspaceMember, dependency_folder};
 
 /// Maximum bytes read from each root or member manifest during workspace discovery.
 pub const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;

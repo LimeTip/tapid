@@ -733,7 +733,7 @@ fn failure_after_commit_keeps_the_committed_manifest_lock_and_packages() {
     assert_eq!(failure.retry, RetryAdvice::DoNotRepeat);
     assert!(failure.recovery_error.is_none());
     assert!(
-        read_manifest(&project.path().join("package.json"))
+        crate::commands::manifest::read_manifest_typed(&project.path().join("package.json"))
             .unwrap()
             .dependencies()
             .contains_key("plugin")
@@ -789,7 +789,7 @@ fn committed_cleanup_failure_preserves_the_decision_and_requires_no_repeat() {
         ErrorKind::Recovery
     );
     assert!(
-        read_manifest(&project.path().join("package.json"))
+        crate::commands::manifest::read_manifest_typed(&project.path().join("package.json"))
             .unwrap()
             .dependencies()
             .contains_key("plugin")
@@ -1612,7 +1612,9 @@ fn changed_roots_keep_compatible_locked_versions() {
             .iter()
             .any(|(key, _)| key.name.as_str() == "plugin" && key.version.to_string() == "1.0.0")
     );
-    let manifest = read_manifest(&project.path().join("package.json")).unwrap();
+    let manifest =
+        crate::commands::manifest::read_manifest_typed(&project.path().join("package.json"))
+            .unwrap();
     let update = plan_update(&manifest, &[], false).unwrap();
     run(
         InstallRequest {

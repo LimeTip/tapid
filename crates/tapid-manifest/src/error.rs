@@ -59,12 +59,26 @@ pub enum ManifestError {
     ExpectedString(&'static str),
     ExpectedBoolean(&'static str),
     ExpectedMap(&'static str),
-    ExpectedMapValueString { field: &'static str, key: String },
+    ExpectedMapValueString {
+        field: &'static str,
+        key: String,
+    },
     InvalidPackageName(tapid_core::DomainError),
     InvalidPackageVersion(tapid_core::DomainError),
     InvalidDependencyName(tapid_core::DomainError),
-    DependencyNotDeclared { field: &'static str, name: String },
-    InvalidBin { command: String, target: String },
+    DependencyNotDeclared {
+        field: &'static str,
+        name: String,
+    },
+    CatalogEntryMissing {
+        field: &'static str,
+        name: String,
+        catalog: String,
+    },
+    InvalidBin {
+        command: String,
+        target: String,
+    },
     ExpectedBinString(String),
 }
 
@@ -112,6 +126,9 @@ impl ManifestError {
             }
             DependencyNotDeclared { field, name } => {
                 (Some(*field), Some(name.clone()), "declared_dependency")
+            }
+            CatalogEntryMissing { field, name, .. } => {
+                (Some(*field), Some(name.clone()), "catalog_entry")
             }
             ExpectedBinString(key) => (Some("bin"), Some(key.clone()), "string"),
             InvalidBin { command, .. } => {
@@ -172,6 +189,14 @@ impl fmt::Display for ManifestError {
             Self::DependencyNotDeclared { field, name } => write!(
                 f,
                 "dependency '{name}' is not declared in package.json field '{field}'"
+            ),
+            Self::CatalogEntryMissing {
+                field,
+                name,
+                catalog,
+            } => write!(
+                f,
+                "dependency '{name}' in package.json field '{field}' uses the {catalog} catalog, which has no entry for it; add one to pnpm-workspace.yaml, .yarnrc.yml or the root package.json"
             ),
             Self::InvalidPackageName(error)
             | Self::InvalidDependencyName(error)

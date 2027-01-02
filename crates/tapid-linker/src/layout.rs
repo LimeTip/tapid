@@ -284,13 +284,13 @@ pub fn plan_workspace_layout(
     platform: Platform,
 ) -> Result<MaterializationPlan, PlanError> {
     let mut reserved = std::collections::BTreeSet::new();
-    for link in &links.links {
+    for (name, target) in links.named_targets() {
         let expected = root
             .path
             .join("node_modules")
-            .join(package_name_path(link.name.as_str()));
-        if link.target != expected || !root.contains(&link.target) {
-            return Err(PlanError::PathOutsideManagedRoot(link.target.clone()));
+            .join(package_name_path(name.as_str()));
+        if *target != expected || !root.contains(target) {
+            return Err(PlanError::PathOutsideManagedRoot(target.clone()));
         }
         if !reserved.insert(expected.clone()) {
             return Err(PlanError::ConflictingTarget(expected));
@@ -686,7 +686,10 @@ mod tests {
             source: root.path.join("packages/shared"),
             target: root.path.join("node_modules/shared"),
         };
-        let links = crate::WorkspaceLinkPlan { links: vec![link] };
+        let links = crate::WorkspaceLinkPlan {
+            links: vec![link],
+            ..Default::default()
+        };
         let mut input = NamedLayoutInput {
             instances: vec![parent.clone(), shared.clone()],
             root_dependencies: vec![NamedDependency {

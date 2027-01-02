@@ -9,7 +9,7 @@ pub(crate) enum Progress {
 use super::outcome::{
     ChangeState, ErrorKind, OperationFailure, OperationOutcome, OperationalError, Warning,
 };
-use crate::commands::manifest::read_manifest_typed as read_manifest;
+use crate::commands::manifest::read_project_manifest;
 use crate::filesystem::activation::ActivationLock;
 use crate::{online, package_spec};
 use std::{
@@ -580,7 +580,8 @@ fn perform_install(
             "target package.json must be contained beneath workspace root",
         ));
     }
-    let preflight_manifest = read_manifest(&project_dir.join("package.json"))?;
+    let preflight_manifest =
+        read_project_manifest(&project_dir, &project_dir.join("package.json"))?;
     online::validate_manifest_roots(&project_dir, &preflight_manifest)?;
     if let Some(updated) = manifest_override {
         online::validate_manifest_roots(&project_dir, updated.updated)?;
@@ -598,7 +599,7 @@ fn perform_install(
                 ),
             ));
         }
-        let candidate = read_manifest(&manifest_path)?
+        let candidate = read_project_manifest(&project_dir, &manifest_path)?
             .with_dependency(name, requirement)
             .map_err(|error| OperationalError::from_source(ErrorKind::InvalidRequest, error))?;
         online::validate_manifest_roots(&project_dir, &candidate)?;
@@ -628,7 +629,7 @@ fn perform_install(
         return Ok((0, false));
     }
     let lifecycle_policy = super::dependency_scripts::load_policy(&project_dir)?;
-    let current_manifest = read_manifest(&manifest_path)?;
+    let current_manifest = read_project_manifest(&project_dir, &manifest_path)?;
     if let Some(edit) = manifest_override
         && edit.expected != &current_manifest
     {
@@ -712,7 +713,7 @@ fn perform_install(
     let root_manifest = if manifest_path == root_manifest_path {
         manifest.clone()
     } else {
-        read_manifest(&root_manifest_path)?
+        read_project_manifest(&project_dir, &root_manifest_path)?
     };
     let store = Store::new(match store_root {
         Some(path) => path.to_owned(),
@@ -761,6 +762,7 @@ fn perform_install(
                 lock,
                 &registry_config,
                 &lifecycle_policy,
+                &root_manifest,
             )? && replayable
                 && !overrides.enabled()
         } else {
@@ -935,6 +937,10 @@ fn perform_install(
             .outcome
             .changed_files
             .push(project_dir.join("node_modules"));
+        session
+            .outcome
+            .warnings
+            .extend(missing_folders(&workspace_plan.links));
         if let Err(error) = materialize_install(
             &project_dir,
             input,
@@ -1149,6 +1155,10 @@ fn perform_install(
             .outcome
             .changed_files
             .push(project_dir.join("node_modules"));
+        session
+            .outcome
+            .warnings
+            .extend(missing_folders(&workspace_plan.links));
         materialize_install(
             &project_dir,
             input,
@@ -1226,6 +1236,10 @@ fn perform_install(
         .outcome
         .changed_files
         .push(project_dir.join("node_modules"));
+    session
+        .outcome
+        .warnings
+        .extend(missing_folders(&workspace_plan.links));
     materialize_with_lock(
         &project_dir,
         input,
@@ -1302,6 +1316,14 @@ fn read_lock(path: &Path) -> Result<Lockfile, OperationalError> {
     })?;
     Lockfile::from_json(&bytes).map_err(|error| {
         OperationalError::from(error).context(format!("invalid lockfile {}", path.display()))
+    })
+}
+
+fn missing_folders(links: &tapid_linker::WorkspaceLinkPlan) -> impl Iterator<Item = Warning> {
+    let missing = links.folders.iter().filter(|link| !link.source.exists());
+    missing.map(|link| Warning::LinkedFolderMissing {
+        package: link.name.to_string(),
+        folder: link.source.clone(),
     })
 }
 

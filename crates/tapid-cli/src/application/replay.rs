@@ -165,10 +165,19 @@ pub(super) fn can_replay_online(
     lock: &Lockfile,
     config: &crate::registry::RegistryConfig,
     policy: &tapid_runner::DependencyLifecyclePolicy,
+    manifest: &PackageManifest,
 ) -> Result<bool, OperationalError> {
     let root_digest = online::root_digest(project)?;
     let workspace = online::workspace_materialization(project, config)?;
-    can_replay_inspected(project, lock, config, policy, &root_digest, &workspace)
+    can_replay_inspected(
+        project,
+        lock,
+        config,
+        policy,
+        &root_digest,
+        manifest,
+        &workspace,
+    )
 }
 
 pub(super) fn can_replay_inspected(
@@ -177,6 +186,7 @@ pub(super) fn can_replay_inspected(
     config: &crate::registry::RegistryConfig,
     policy: &tapid_runner::DependencyLifecyclePolicy,
     root_digest: &str,
+    manifest: &PackageManifest,
     workspace: &online::WorkspaceMaterialization,
 ) -> Result<bool, OperationalError> {
     let routes_match = online::validate_locked_routes(lock, config)?;
@@ -192,7 +202,22 @@ pub(super) fn can_replay_inspected(
             .values()
             .all(|p| p.derived_hooks().is_empty())
         && digest_matches
-        && online::workspace_matches_lock(workspace, lock))
+        && online::workspace_matches_lock(workspace, lock)
+        && (!workspace.uses_catalogs || catalog_ranges_match(lock, manifest, config, workspace)?))
+}
+
+/// Manifest digests do not cover catalogs, so a changed catalog shows only as a locked
+/// version outside the range that the unchanged manifest now has.
+fn catalog_ranges_match(
+    lock: &Lockfile,
+    manifest: &PackageManifest,
+    config: &crate::registry::RegistryConfig,
+    workspace: &online::WorkspaceMaterialization,
+) -> Result<bool, OperationalError> {
+    let dependencies =
+        online::resolved_workspace_registry_dependencies(manifest, workspace, config)?;
+    Ok(validate_root_bindings(lock, manifest, config).is_ok()
+        && validate_workspace_dependency_edges(workspace, &dependencies, lock).is_ok())
 }
 
 pub(crate) type ReplayLayout = (

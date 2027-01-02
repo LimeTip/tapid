@@ -88,6 +88,11 @@ pub(super) fn saved_manifest(
         let declared = mutation.requirement.as_deref().expect("update requirement");
         if copied::declaration(declared)?.is_some()
             || is_local_declaration(declared)
+            || request
+                .plan
+                .manifest
+                .catalog_declaration(mutation.kind, &mutation.name)
+                .is_some()
             || workspace
                 .members()
                 .iter()

@@ -490,6 +490,11 @@ pub(crate) enum Warning {
     /// An indirect dependency runs with a peer version outside its declared range.
     PeerDependencyMismatch(Box<tapid_resolver::PeerConflict>),
     PreviousTransactionRecovered,
+    /// A dependency is linked to a folder outside the project that does not exist.
+    LinkedFolderMissing {
+        package: String,
+        folder: PathBuf,
+    },
     DependencyLifecycleHookSkipped {
         package: Box<LifecycleIdentity>,
         hook: String,
@@ -510,6 +515,7 @@ impl Warning {
             Self::UnverifiedRegistryArtifactsAllowed => "UNVERIFIED_REGISTRY_ARTIFACTS_ALLOWED",
             Self::PeerDependencyMismatch(_) => "PEER_DEPENDENCY_MISMATCH",
             Self::PreviousTransactionRecovered => "PREVIOUS_TRANSACTION_RECOVERED",
+            Self::LinkedFolderMissing { .. } => "LINKED_FOLDER_MISSING",
             Self::DependencyLifecycleHookSkipped { .. } => "DEPENDENCY_LIFECYCLE_HOOK_SKIPPED",
             Self::DependencyLifecycleDiscoveryFailed { .. } => {
                 "DEPENDENCY_LIFECYCLE_DISCOVERY_FAILED"
@@ -545,6 +551,18 @@ impl fmt::Display for Warning {
         if let Self::UpdateGraphChange { package, reason } = self {
             return write!(f, "update graph change for {package}: {reason}");
         }
+        if let Self::LinkedFolderMissing { package, folder } = self {
+            // package.json wrote this path.
+            let folder = folder
+                .to_string_lossy()
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect::<String>();
+            return write!(
+                f,
+                "'{package}' is linked to {folder}, which does not exist; the link works once something creates that folder"
+            );
+        }
         if let Self::DependencyLifecycleDiscoveryFailed { package } = self {
             return write!(
                 f,
@@ -564,7 +582,7 @@ impl fmt::Display for Warning {
             Self::DependencyScriptsWithoutContainment => "dependency hooks execute without containment; they can access the host and leave surviving descendants; generated outputs will not enter the verified build cache",
             Self::UnverifiedRegistryArtifactsAllowed => "npm artifacts without registry integrity are not authenticated against a registry-declared digest",
             Self::PreviousTransactionRecovered => "recovered an interrupted project transaction before this operation",
-            Self::MalwareNotChecked { .. } | Self::PeerDependencyMismatch(_) | Self::UpdateGraphChange { .. } | Self::DependencyLifecycleHookSkipped { .. } | Self::DependencyLifecycleDiscoveryFailed { .. } => unreachable!(),
+            Self::LinkedFolderMissing { .. } | Self::MalwareNotChecked { .. } | Self::PeerDependencyMismatch(_) | Self::UpdateGraphChange { .. } | Self::DependencyLifecycleHookSkipped { .. } | Self::DependencyLifecycleDiscoveryFailed { .. } => unreachable!(),
         })
     }
 }
@@ -698,6 +716,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_linked_folder_path_cannot_control_the_terminal() {
+        let warning = Warning::LinkedFolderMissing {
+            package: "tool".parse().unwrap(),
+            folder: "/tmp/\u{1b}[2J\nerror".into(),
+        };
+        assert!(warning.to_string().contains("linked to /tmp/[2Jerror,"));
+    }
 
     #[test]
     fn credential_bearing_urls_are_redacted_in_display_and_debug() {

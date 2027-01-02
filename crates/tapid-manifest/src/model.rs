@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::{collections::BTreeMap, path::PathBuf};
 use tapid_core::{PackageName, PackageVersion};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum DependencyKind {
     Dependencies,
     DevDependencies,
@@ -42,6 +42,8 @@ pub struct PackageManifest {
     pub(crate) scripts: BTreeMap<String, String>,
     pub(crate) bin: Option<PackageBin>,
     pub(crate) extra: BTreeMap<String, serde_json::Value>,
+    /// The `catalog:` text of declarations whose section holds the catalog's range.
+    pub(crate) catalog_declarations: BTreeMap<(DependencyKind, String), String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -89,6 +91,7 @@ impl PackageManifest {
             scripts: BTreeMap::new(),
             bin: None,
             extra: BTreeMap::new(),
+            catalog_declarations: BTreeMap::new(),
         })
     }
 
@@ -134,6 +137,7 @@ impl PackageManifest {
         requirement: &str,
     ) -> Result<Self, ManifestError> {
         Self::validate_dependency_name(name)?;
+        self.catalog_declarations.remove(&(kind, name.to_owned()));
         self.dependency_section_mut(kind)
             .1
             .insert(name.to_owned(), requirement.to_owned());
@@ -147,6 +151,7 @@ impl PackageManifest {
         name: &str,
     ) -> Result<Self, ManifestError> {
         Self::validate_dependency_name(name)?;
+        self.catalog_declarations.remove(&(kind, name.to_owned()));
         let (field, dependencies) = self.dependency_section_mut(kind);
         dependencies
             .remove(name)
@@ -173,6 +178,7 @@ impl PackageManifest {
         name: &str,
         requirement: &str,
     ) -> Result<Self, ManifestError> {
+        self.catalog_declarations.remove(&(kind, name.to_owned()));
         let (field, dependencies) = self.dependency_section_mut(kind);
         let declared =
             dependencies
@@ -185,7 +191,7 @@ impl PackageManifest {
         Ok(self)
     }
 
-    fn dependency_section_mut(
+    pub(crate) fn dependency_section_mut(
         &mut self,
         kind: DependencyKind,
     ) -> (&'static str, &mut BTreeMap<String, String>) {
@@ -205,6 +211,8 @@ impl PackageManifest {
         requirement: &str,
     ) -> Result<Self, ManifestError> {
         Self::validate_dependency_name(name)?;
+        self.catalog_declarations
+            .retain(|(_, declared), _| declared != name);
         for dependencies in [
             &mut self.dependencies,
             &mut self.dev_dependencies,
@@ -221,6 +229,8 @@ impl PackageManifest {
     /// Remove a dependency from every manifest section.
     pub fn without_dependency(mut self, name: &str) -> Result<Self, ManifestError> {
         Self::validate_dependency_name(name)?;
+        self.catalog_declarations
+            .retain(|(_, declared), _| declared != name);
         for dependencies in [
             &mut self.dependencies,
             &mut self.dev_dependencies,
@@ -278,6 +288,13 @@ impl PackageManifest {
     }
 
     pub fn to_json(&self) -> String {
+        if !self.catalog_declarations.is_empty() {
+            let mut declared = self.clone();
+            for ((kind, name), text) in std::mem::take(&mut declared.catalog_declarations) {
+                declared.dependency_section_mut(kind).1.insert(name, text);
+            }
+            return declared.to_json();
+        }
         let document = ManifestDocument {
             name: self.name_declared.then(|| self.name.to_string()),
             version: self.version_declared.then(|| self.version.to_string()),

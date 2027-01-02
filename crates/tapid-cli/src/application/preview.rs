@@ -224,6 +224,7 @@ fn inspect(
                 config,
                 policy,
                 inputs.root_digest(),
+                &manifest,
                 &inputs.materialize(config, None)?,
             )?
     } else {
@@ -476,12 +477,24 @@ mod tests {
             "recovery",
             "policy",
             "unreadable",
+            "linked_folder",
         ] {
             let project = TempProject::new("preview-stale-input").unwrap();
+            let outside = TempProject::new("preview-linked-folder").unwrap();
+            outside
+                .write("package.json", br#"{"name":"tool","version":"1.0.0"}"#)
+                .unwrap();
+            let linked = serde_json::json!({"name":"app","version":"1.0.0","workspaces":["packages/*"],
+                "dependencies":{"tool":format!("file:../{}", outside.path().file_name().unwrap().to_string_lossy())}});
             project
                 .write(
                     "package.json",
-                    br#"{"name":"app","version":"1.0.0","workspaces":["packages/*"]}"#,
+                    if mutation == "linked_folder" {
+                        linked.to_string()
+                    } else {
+                        r#"{"name":"app","version":"1.0.0","workspaces":["packages/*"]}"#.to_owned()
+                    }
+                    .as_bytes(),
                 )
                 .unwrap();
             for name in ["selected", "unselected"] {
@@ -510,6 +523,11 @@ mod tests {
                 Some(&project.path().join("registry.json")),
                 false,
                 || match mutation {
+                    "linked_folder" => {
+                        outside
+                            .write("package.json", br#"{"name":"tool","version":"2.0.0"}"#)
+                            .unwrap();
+                    }
                     "root" => {
                         project
                             .write("package.json", br#"{"name":"changed","version":"1.0.0"}"#)
